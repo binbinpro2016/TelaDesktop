@@ -482,7 +482,9 @@ export function Modal({
               </DialogPrimitive.Close>
             )}
           </div>
-          <div className="dialog-body">{children}</div>
+          {/* Skip the body entirely when there is nothing to show: the padded
+              container would otherwise render as a stray blank band. */}
+          {children ? <div className="dialog-body">{children}</div> : null}
           {footer && <div className="dialog-footer">{footer}</div>}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

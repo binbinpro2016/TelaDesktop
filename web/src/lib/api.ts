@@ -14,6 +14,7 @@ import type {
   LibraryItem,
   LibraryList,
   LibraryQuery,
+  LibraryScan,
   ModelCatalog,
   PreviewResult,
   ProbeResult,
@@ -197,6 +198,7 @@ export const api = {
     return request<LibraryList>(`/api/library?${search.toString()}`);
   },
   libraryItem: (id: string) => request<{ item: LibraryItem }>(`/api/library/${encodeURIComponent(id)}`),
+  libraryScan: () => request<{ scan: LibraryScan }>("/api/library/scan", { method: "POST" }),
   libraryUpdate: (id: string, patch: { favorite?: boolean; tags?: string[] }) =>
     request<{ item: LibraryItem }>(`/api/library/${encodeURIComponent(id)}`, {
       method: "PATCH",

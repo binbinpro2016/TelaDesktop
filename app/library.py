@@ -76,6 +76,11 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS idx_items_created ON items(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_items_kind ON items(kind);
 CREATE INDEX IF NOT EXISTS idx_items_fav ON items(favorite);
+CREATE TABLE IF NOT EXISTS dismissed (
+    path         TEXT PRIMARY KEY,
+    mtime_ns     INTEGER NOT NULL DEFAULT 0,
+    dismissed_at TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -207,6 +212,13 @@ class LibraryStore:
 
         key = item_id(target)
         with self._lock, self._db() as conn:
+            # A removed item stays removed while the file is byte-identical.
+            # Re-rendering the same filename (new mtime) brings it back.
+            dismissed = conn.execute(
+                "SELECT mtime_ns FROM dismissed WHERE path = ?", (str(target.resolve()),)
+            ).fetchone()
+            if dismissed is not None and int(dismissed["mtime_ns"]) == stat.st_mtime_ns:
+                return "skipped"
             row = conn.execute("SELECT mtime_ns, size_bytes FROM items WHERE id = ?", (key,)).fetchone()
             if row and int(row["mtime_ns"]) == stat.st_mtime_ns and int(row["size_bytes"]) == stat.st_size:
                 # Unchanged bytes; still fill in job metadata if we learned it later.
@@ -465,6 +477,19 @@ class LibraryStore:
                 raise OSError(f"无法删除文件：{exc}") from exc
         with self._lock, self._db() as conn:
             conn.execute("DELETE FROM items WHERE id = ?", (key,))
+            if delete_file:
+                conn.execute("DELETE FROM dismissed WHERE path = ?", (str(path.resolve()),))
+            else:
+                # Remember the dismissal so the next scan does not resurrect it.
+                mtime = 0
+                try:
+                    mtime = path.stat().st_mtime_ns
+                except OSError:
+                    pass
+                conn.execute(
+                    "INSERT OR REPLACE INTO dismissed (path, mtime_ns, dismissed_at) VALUES (?,?,?)",
+                    (str(path.resolve()), mtime, now_iso()),
+                )
         return {"ok": True, "id": key, "fileDeleted": removed}
 
     def spec_for(self, key: str, jobs: Iterable[dict[str, Any]] = ()) -> dict[str, Any] | None:

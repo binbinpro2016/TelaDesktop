@@ -54,6 +54,8 @@ export function LibraryPage({
 
   const listQuery = useQuery({
     queryKey: ["library", { query: debounced, kind, mode, favorite, sort, limit }],
+    // No per-request rescan: the server indexes on startup, and a rescan here
+    // would immediately re-add an item the user just removed.
     queryFn: () =>
       api.library({
         query: debounced,
@@ -62,7 +64,6 @@ export function LibraryPage({
         favorite: favorite ? true : undefined,
         sort,
         limit,
-        refresh: true,
       }),
     staleTime: 5_000,
   });
@@ -83,6 +84,18 @@ export function LibraryPage({
     staleTime: 5_000,
   });
   const detail = detailQuery.data?.item ?? selected;
+
+  const rescan = useMutation({
+    mutationFn: () => api.libraryScan(),
+    onSuccess: (result) => {
+      toast.success(
+        "扫描完成",
+        `新增 ${result.scan.added} · 更新 ${result.scan.updated} · 跳过 ${result.scan.skipped}`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["library"] });
+    },
+    onError: (error) => toast.error("扫描失败", error instanceof ApiError ? error.message : String(error)),
+  });
 
   const toggleFavorite = useMutation({
     mutationFn: (item: LibraryItem) => api.libraryUpdate(item.id, { favorite: !item.favorite }),
@@ -156,9 +169,9 @@ export function LibraryPage({
           <Tooltip content="重新扫描输出目录">
             <Button
               variant="ghost"
-              icon={listQuery.isFetching ? <Spinner size={14} /> : <RefreshCw size={14} />}
-              onClick={() => void listQuery.refetch()}
-              loading={listQuery.isFetching}
+              icon={rescan.isPending ? <Spinner size={14} /> : <RefreshCw size={14} />}
+              onClick={() => rescan.mutate()}
+              loading={rescan.isPending}
             >
               重新扫描
             </Button>

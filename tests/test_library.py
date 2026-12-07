@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import struct
+import time
 import zlib
 from pathlib import Path
 
@@ -124,6 +126,36 @@ def test_delete_keeps_file_by_default(store: LibraryStore, tmp_path: Path) -> No
     assert result["fileDeleted"] is False
     assert image.is_file()
     assert store.list()["total"] == 0
+
+
+def test_removed_item_stays_removed_after_rescan(store: LibraryStore, tmp_path: Path) -> None:
+    """Removal must not be undone by the next scan of an unchanged file."""
+    out = tmp_path / "out"
+    out.mkdir()
+    image = make_png(out / "shot.png")
+    store.scan([out], [make_job(image)])
+    key = store.list()["items"][0]["id"]
+    store.delete(key)
+
+    store.scan([out], [make_job(image)])
+    assert store.list()["total"] == 0, "removed artefact came back after rescan"
+
+
+def test_rerendered_file_returns_after_removal(store: LibraryStore, tmp_path: Path) -> None:
+    """A new render (new mtime) at the same path is a different artefact."""
+    out = tmp_path / "out"
+    out.mkdir()
+    image = make_png(out / "shot.png")
+    store.scan([out], [make_job(image)])
+    key = store.list()["items"][0]["id"]
+    store.delete(key)
+
+    time.sleep(0.01)
+    make_png(out / "shot.png", 80, 60)  # rewritten -> new mtime
+    stat = os.stat(image)
+    os.utime(image, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+    store.scan([out], [])
+    assert store.list()["total"] == 1
 
 
 def test_delete_with_file_removes_it(store: LibraryStore, tmp_path: Path) -> None:

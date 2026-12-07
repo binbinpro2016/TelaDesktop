@@ -482,8 +482,7 @@ export interface LibraryList {
   modes: string[];
 }
 
-export interface LibraryQuery {
-  query?: string;
+export interface LibraryQuery {  query?: string;
   kind?: string;
   mode?: string;
   favorite?: boolean;
@@ -494,3 +493,10 @@ export interface LibraryQuery {
 }
 
 export type LibrarySort = "newest" | "oldest" | "largest" | "name";
+
+export interface LibraryScan {
+  added: number;
+  updated: number;
+  skipped: number;
+  removed: number;
+}
