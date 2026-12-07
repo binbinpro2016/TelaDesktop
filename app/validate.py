@@ -11,7 +11,7 @@ from typing import Any
 
 from .command import build_args
 from .models import missing_models
-from .spec import make_issue, normalize_size_expr, snap_dimension
+from .spec import MODE_META, make_issue, normalize_size_expr, snap_dimension
 from .util import version_key
 
 MIN_CUDA = "12.8"
@@ -534,7 +534,13 @@ def _rule_dialogue(spec: dict[str, Any], ctx: ValidationContext, issues: list[di
 
 
 def _rule_models(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    mode = str(spec.get("mode") or "")
+    meta = MODE_META.get(mode)
+    # Unknown modes stay conservative; refmod/quantize have no render checkpoint.
+    requires = set(meta["requires"]) if meta else {"checkpoint"}
     for item in missing_models(spec, ctx.models):
+        if item["field"] == "model.checkpoint" and "checkpoint" not in requires:
+            continue
         _add(
             issues,
             "V22_MODEL_MISSING",
