@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
+import { specKey } from "./spec";
+import type { Spec } from "./types";
 
 export function useBootstrap() {
   return useQuery({
@@ -39,5 +41,42 @@ export function useHardware(enabled = true) {
     queryFn: () => api.hardware(false),
     enabled,
     staleTime: 15_000,
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* workbench (M1-B)                                                    */
+/* ------------------------------------------------------------------ */
+export function useModes() {
+  return useQuery({ queryKey: ["modes"], queryFn: api.modes, staleTime: Infinity });
+}
+
+export function useModels(enabled = true) {
+  return useQuery({ queryKey: ["models"], queryFn: api.models, staleTime: 10_000, enabled });
+}
+
+export function useDrafts() {
+  return useQuery({ queryKey: ["drafts"], queryFn: api.drafts, staleTime: 5_000 });
+}
+
+export function useValidation(spec: Spec | null) {
+  return useQuery({
+    queryKey: ["validate", specKey(spec)],
+    queryFn: () => api.validate(spec as Spec),
+    enabled: Boolean(spec),
+    staleTime: 10_000,
+    retry: 0,
+    placeholderData: (previous) => previous,
+  });
+}
+
+export function useCommandPreview(spec: Spec | null, enabled = true) {
+  return useQuery({
+    queryKey: ["preview", specKey(spec)],
+    queryFn: () => api.preview(spec as Spec),
+    enabled: Boolean(spec) && enabled,
+    staleTime: 10_000,
+    retry: 0,
+    placeholderData: (previous) => previous,
   });
 }

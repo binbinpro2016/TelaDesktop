@@ -11,6 +11,7 @@ import { Toaster } from "./components/Toaster";
 import { Logo } from "./components/Logo";
 import { Button, Card, CardBody, PageMetaProvider, Spinner, TooltipProvider } from "./components/ui";
 import { OverviewPage } from "./pages/Overview";
+import { GeneratePage } from "./pages/Generate";
 import { SettingsPage } from "./pages/Settings";
 import { SoonPage } from "./pages/Soon";
 
@@ -82,6 +83,8 @@ export default function App() {
 
   const page = (() => {
     switch (route.name) {
+      case "generate":
+        return <GeneratePage bootstrap={bootstrap} onNavigate={navigate} />;
       case "settings":
         return <SettingsPage tab={route.tab} bootstrap={bootstrap} onNavigate={navigate} />;
       case "soon":
@@ -94,7 +97,7 @@ export default function App() {
             <Card>
               <CardBody>
                 <h2>页面不存在</h2>
-                <p className="muted">未知路由：{route.hash}</p>
+                <p className="muted">未知路由：{route.name === "notfound" ? route.hash : ""}</p>
                 <Button onClick={() => navigate("#/")}>返回总览</Button>
               </CardBody>
             </Card>

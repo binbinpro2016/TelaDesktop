@@ -1,0 +1,67 @@
+import clsx from "clsx";
+import { Check, ImageIcon, Layers, Sparkles, Video } from "lucide-react";
+import type { SpecModeMeta } from "../../lib/types";
+import { Badge } from "../ui";
+
+const GROUPS: { title: string; ids: string[] }[] = [
+  { title: "核心模式", ids: ["ref2va-swap", "i2v", "image-16mp"] },
+  { title: "扩展视频", ids: ["t2v", "fl2va-keyframes", "ref2va-multi", "long-video", "pih3-fast"] },
+  { title: "专业工具", ids: ["storyboard", "inpaint", "viggle-remake", "image-4-8mp", "refmod", "quantize"] },
+];
+
+export function ModePicker({
+  modes,
+  current,
+  onSelect,
+  disabled = false,
+}: {
+  modes: SpecModeMeta[];
+  current: string;
+  onSelect?: (mode: string) => void;
+  disabled?: boolean;
+}) {
+  const byId = new Map(modes.map((mode) => [mode.id, mode]));
+  return (
+    <section className="wb-card" aria-label="生成模式">
+      <header className="wb-card-head">
+        <Layers size={15} />
+        <h3>生成模式</h3>
+        <span className="muted small">切换会套用该模式的推荐默认值</span>
+      </header>
+      {GROUPS.map((group) => (
+        <div key={group.title} className="mode-group">
+          <div className="mode-group-title">{group.title}</div>
+          <div className="mode-grid" role="group" aria-label={group.title}>
+            {group.ids.map((id) => {
+              const meta = byId.get(id);
+              if (!meta) return null;
+              const active = current === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={clsx("mode-card", active && "is-active")}
+                  onClick={() => onSelect?.(id)}
+                  disabled={disabled}
+                  aria-pressed={active}
+                >
+                  <span className="mode-card-top">
+                    {meta.output === "png" ? <ImageIcon size={14} /> : <Video size={14} />}
+                    <span className="mode-card-label">{meta.label}</span>
+                    {meta.p0 && <Badge tone="accent">P0</Badge>}
+                    {active && <Check size={14} className="mode-card-check" />}
+                  </span>
+                  <span className="mode-card-desc">{meta.description}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+      <div className="mode-hint">
+        <Sparkles size={13} />
+        <span>已填写的素材与提示词在切换模式时保留；采样与输出参数回到该模式推荐值。</span>
+      </div>
+    </section>
+  );
+}

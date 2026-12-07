@@ -1,0 +1,287 @@
+import clsx from "clsx";
+import {
+  ArrowDown,
+  ArrowUp,
+  FileAudio,
+  Film,
+  ImageIcon,
+  Plus,
+  Trash2,
+  TriangleAlert,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { api, ApiError } from "../../lib/api";
+import type { AssetProbe, Spec } from "../../lib/types";
+import { countPictureRefs } from "../../lib/spec";
+import { bytes } from "../../lib/format";
+import { toast } from "../../stores/toasts";
+import { Button, IconButton, Input, Tooltip } from "../ui";
+
+const IMAGE_FILTERS = [{ label: "图片", pattern: "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff" }];
+const VIDEO_FILTERS = [{ label: "视频", pattern: "*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v" }];
+const AUDIO_FILTERS = [{ label: "音频", pattern: "*.wav;*.mp3;*.flac;*.m4a;*.aac;*.ogg;*.opus" }];
+const ANY_MEDIA = [...IMAGE_FILTERS, ...VIDEO_FILTERS, ...AUDIO_FILTERS];
+
+function kindOf(path: string): "image" | "video" | "audio" {
+  const suffix = path.split(".").pop()?.toLowerCase() ?? "";
+  if (["mp4", "mov", "mkv", "webm", "avi", "m4v"].includes(suffix)) return "video";
+  if (["wav", "mp3", "flac", "m4a", "aac", "ogg", "opus"].includes(suffix)) return "audio";
+  return "image";
+}
+
+export function AssetSlots({
+  spec,
+  onChange,
+  disabled = false,
+}: {
+  spec: Spec;
+  onChange: (spec: Spec) => void;
+  disabled?: boolean;
+}) {
+  const [probes, setProbes] = useState<Record<string, AssetProbe>>({});
+  const [busy, setBusy] = useState(false);
+
+  const refs = spec.refs;
+  const pictureCount = refs.filter((ref) => ref.kind === "image" || ref.kind === "video").length;
+  const referenced = countPictureRefs(spec.prompt.text);
+
+  // Probe every path we do not have a result for yet (survives draft reloads).
+  useEffect(() => {
+    const missing = refs
+      .map((ref) => ref.path)
+      .concat([spec.firstFrame, spec.lastFrame].filter(Boolean))
+      .filter((path) => path && !probes[path]);
+    if (missing.length === 0) return;
+    let cancelled = false;
+    api
+      .probeAssets(missing)
+      .then((result) => {
+        if (cancelled) return;
+        setProbes((current) => {
+          const next = { ...current };
+          for (const asset of result.assets) next[asset.path] = asset;
+          return next;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [probes, refs, spec.firstFrame, spec.lastFrame]);
+
+  const pick = useCallback(
+    async (kind: "media" | "image") => {
+      setBusy(true);
+      try {
+        const result = await api.pick({
+          kind: "file",
+          title: kind === "media" ? "添加参考素材" : "选择图片",
+          filters: kind === "media" ? ANY_MEDIA : IMAGE_FILTERS,
+        });
+        if (result.paths.length === 0) return;
+        const probed = await api.probeAssets(result.paths);
+        const usable = probed.assets.filter((asset) => {
+          if (asset.kind) return true;
+          toast.warn("已跳过不支持的素材", `${asset.name} 不是图片 / 视频 / 音频`);
+          return false;
+        });
+        if (usable.length === 0) return;
+        setProbes((current) => {
+          const next = { ...current };
+          for (const asset of usable) next[asset.path] = asset;
+          return next;
+        });
+        const nextRefs = [...refs];
+        for (const asset of usable) {
+          nextRefs.push({
+            id: `r${nextRefs.length + 1}`,
+            kind: asset.kind || kindOf(asset.path),
+            path: asset.path,
+          });
+        }
+        onChange({ ...spec, refs: nextRefs.map((ref, index) => ({ ...ref, id: `r${index + 1}` })) });
+      } catch (error) {
+        toast.error("无法添加素材", error instanceof ApiError ? error.message : String(error));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onChange, refs, spec],
+  );
+
+  const pickFrame = useCallback(
+    async (which: "firstFrame" | "lastFrame") => {
+      setBusy(true);
+      try {
+        const result = await api.pick({
+          kind: "file",
+          title: which === "firstFrame" ? "选择首帧" : "选择尾帧",
+          filters: IMAGE_FILTERS,
+        });
+        if (result.paths.length === 0) return;
+        const probed = await api.probeAssets([result.paths[0]]);
+        const asset = probed.assets[0];
+        if (asset?.kind !== "image") {
+          toast.warn("请选择图片文件");
+          return;
+        }
+        setProbes((current) => ({ ...current, [asset.path]: asset }));
+        onChange({ ...spec, [which]: asset.path });
+      } catch (error) {
+        toast.error("无法选择首尾帧", error instanceof ApiError ? error.message : String(error));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onChange, spec],
+  );
+
+  const removeRef = (index: number) => {
+    const next = refs.filter((_, position) => position !== index);
+    onChange({ ...spec, refs: next.map((ref, position) => ({ ...ref, id: `r${position + 1}` })) });
+  };
+
+  const move = (index: number, delta: number) => {
+    const target = index + delta;
+    if (target < 0 || target >= refs.length) return;
+    const next = [...refs];
+    [next[index], next[target]] = [next[target], next[index]];
+    onChange({ ...spec, refs: next.map((ref, position) => ({ ...ref, id: `r${position + 1}` })) });
+  };
+
+  const setSizeExpr = (index: number, value: string) => {
+    const next = refs.map((ref, position) =>
+      position === index ? { ...ref, sizeExpr: value.trim() || undefined } : ref,
+    );
+    onChange({ ...spec, refs: next });
+  };
+
+  const renderThumb = (path: string, kind: "image" | "video" | "audio") => {
+    const probe = probes[path];
+    if (kind === "image" && probe?.exists) {
+      return <img className="asset-thumb" src={api.mediaUrl(path)} alt="" loading="lazy" />;
+    }
+    return (
+      <span className={clsx("asset-thumb is-icon", kind === "audio" && "is-audio")}>
+        {kind === "video" ? <Film size={18} /> : kind === "audio" ? <FileAudio size={18} /> : <ImageIcon size={18} />}
+      </span>
+    );
+  };
+
+  return (
+    <section className="wb-card" aria-label="参考素材">
+      <header className="wb-card-head">
+        <ImageIcon size={15} />
+        <h3>素材槽</h3>
+        <span className="muted small">
+          顺序即 <code>&lt;Picture 1..N&gt;</code> / <code>&lt;Video 1&gt;</code> / <code>&lt;Audio 1&gt;</code>
+        </span>
+      </header>
+      <div className="wb-card-body">
+        <div className="row gap-2 wrap">
+          <Button variant="secondary" size="sm" icon={<Plus size={14} />} loading={busy} onClick={() => void pick("media")} disabled={disabled}>
+            添加素材
+          </Button>
+          <Button variant="ghost" size="sm" icon={<ImageIcon size={14} />} onClick={() => void pickFrame("firstFrame")} disabled={disabled || busy}>
+            首帧
+          </Button>
+          <Button variant="ghost" size="sm" icon={<ImageIcon size={14} />} onClick={() => void pickFrame("lastFrame")} disabled={disabled || busy}>
+            尾帧
+          </Button>
+          <span className="spacer" />
+          <span className="muted small">
+            图片/视频槽 {pictureCount} · 提示词引用 {referenced.length > 0 ? referenced.join(", ") : "—"}
+          </span>
+        </div>
+
+        {(spec.firstFrame || spec.lastFrame) && (
+          <div className="frame-row">
+            {(["firstFrame", "lastFrame"] as const).map((which) =>
+              spec[which] ? (
+                <div key={which} className="frame-chip">
+                  {renderThumb(spec[which], "image")}
+                  <span className="frame-chip-text">
+                    <span className="frame-chip-label">{which === "firstFrame" ? "首帧" : "尾帧"}</span>
+                    <span className="truncate small mono">{spec[which].split(/[\\/]/).pop()}</span>
+                  </span>
+                  <IconButton label={`移除${which === "firstFrame" ? "首帧" : "尾帧"}`} onClick={() => onChange({ ...spec, [which]: "" })}>
+                    <X size={13} />
+                  </IconButton>
+                </div>
+              ) : null,
+            )}
+          </div>
+        )}
+
+        {refs.length === 0 ? (
+          <div className="asset-empty">
+            <ImageIcon size={16} />
+            <span>还没有素材。Ref2VA 与 I2V 至少需要 1 个参考图 / 视频。</span>
+          </div>
+        ) : (
+          <ol className="asset-list">
+            {refs.map((ref, index) => {
+              const probe = probes[ref.path];
+              const pictureIndex = ref.kind === "audio" ? null : refs.slice(0, index + 1).filter((item) => item.kind !== "audio").length;
+              return (
+                <li key={`${ref.path}-${index}`} className="asset-row" data-field={`refs.${index}`}>
+                  <span className="asset-slot-no">{ref.kind === "audio" ? "A" : `P${pictureIndex}`}</span>
+                  {renderThumb(ref.path, ref.kind)}
+                  <span className="asset-main">
+                    <span className="asset-name truncate">{ref.path.split(/[\\/]/).pop()}</span>
+                    <span className="asset-meta">
+                      <span className="badge badge-neutral">{ref.kind}</span>
+                      {probe ? (
+                        <>
+                          {probe.width && probe.height ? <span>{probe.width}×{probe.height}</span> : null}
+                          {probe.sizeBytes > 0 ? <span>{bytes(probe.sizeBytes)}</span> : null}
+                          {probe.durationS ? <span>{probe.durationS.toFixed(1)}s</span> : null}
+                          {probe.error ? (
+                            <Tooltip content={probe.error}>
+                              <span className="warn-text row gap-1">
+                                <TriangleAlert size={11} /> {probe.error}
+                              </span>
+                            </Tooltip>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span className="muted">读取中…</span>
+                      )}
+                    </span>
+                  </span>
+                  <Input
+                    className="input compact asset-size-input"
+                    placeholder="尺寸修饰"
+                    defaultValue={ref.sizeExpr ?? ""}
+                    onBlur={(event) => setSizeExpr(index, event.target.value)}
+                    disabled={disabled || ref.kind === "audio"}
+                    aria-label="尺寸修饰"
+                  />
+                  <span className="asset-actions">
+                    <IconButton label="上移" onClick={() => move(index, -1)} disabled={index === 0}>
+                      <ArrowUp size={13} />
+                    </IconButton>
+                    <IconButton label="下移" onClick={() => move(index, 1)} disabled={index === refs.length - 1}>
+                      <ArrowDown size={13} />
+                    </IconButton>
+                    <IconButton label="移除" tone="danger" onClick={() => removeRef(index)} disabled={disabled}>
+                      <Trash2 size={13} />
+                    </IconButton>
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+
+        {pictureCount > 0 && referenced.some((index) => index > pictureCount) && (
+          <p className="warn-text small row gap-1">
+            <TriangleAlert size={12} />
+            提示词引用了超出 {pictureCount} 个槽位的编号，校验会阻断。
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}

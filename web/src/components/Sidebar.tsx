@@ -30,9 +30,9 @@ interface NavEntry {
 }
 
 const workspaceNav: NavEntry[] = [
-  { key: "generate", label: "生成", icon: <Sparkles size={17} />, href: "#/soon/generate", badge: "M1" },
-  { key: "queue", label: "队列", icon: <ListVideo size={17} />, href: "#/soon/queue", badge: "M2" },
-  { key: "library", label: "作品库", icon: <Images size={17} />, href: "#/soon/library", badge: "M2" },
+  { key: "generate", label: "生成", icon: <Sparkles size={17} />, href: "#/generate" },
+  { key: "queue", label: "队列", icon: <ListVideo size={17} />, href: "#/soon/queue", badge: "M1-C" },
+  { key: "library", label: "作品库", icon: <Images size={17} />, href: "#/soon/library", badge: "M1-D" },
   { key: "assets", label: "资产", icon: <Boxes size={17} />, href: "#/soon/assets", badge: "M3" },
   { key: "tools", label: "工具", icon: <Wrench size={17} />, href: "#/soon/tools", badge: "M5" },
 ];
@@ -58,6 +58,7 @@ export function Sidebar({
 
   const renderItem = (item: NavEntry) => {
     const active =
+      (route.name === "generate" && item.key === "generate") ||
       (route.name === "soon" && route.key === item.key) ||
       (item.key === "settings" && route.name === "settings") ||
       (item.key === "overview" && route.name === "overview");

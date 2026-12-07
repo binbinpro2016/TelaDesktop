@@ -125,6 +125,40 @@ export function parseSections(text: string): Record<SixSection, string> {
   return result;
 }
 
+/**
+ * Split a prompt into free text that sits before the first section header and
+ * the six sections. Editing a section must never discard that preamble.
+ */
+export function splitPrompt(text: string): { preamble: string; sections: Record<SixSection, string> } {
+  const lines = (text || "").split(/\r?\n/);
+  let firstSection = -1;
+  const body: Partial<Record<SixSection, string[]>> = {};
+  let current: SixSection | null = null;
+  lines.forEach((line, index) => {
+    const match = SECTION_HEAD_RE.exec(line);
+    if (match) {
+      if (firstSection < 0) firstSection = index;
+      current = match[1].toLowerCase() as SixSection;
+      body[current] = [line.slice(match[0].length).trim()];
+      return;
+    }
+    if (current) body[current]!.push(line);
+  });
+  const sections = {} as Record<SixSection, string>;
+  for (const section of SIX_SECTIONS) {
+    const collected = body[section];
+    sections[section] = collected ? collected.join("\n").trim() : "";
+  }
+  const preamble = firstSection > 0 ? lines.slice(0, firstSection).join("\n").trim() : "";
+  return { preamble, sections };
+}
+
+export function joinPrompt(preamble: string, sections: Record<SixSection, string>): string {
+  const body = serializeSections(sections);
+  const head = (preamble || "").trim();
+  return head ? `${head}\n\n${body}` : body;
+}
+
 export function serializeSections(sections: Record<SixSection, string>): string {
   return SIX_SECTIONS.map((section) => `${section}: ${(sections[section] ?? "").trim()}`).join("\n\n");
 }
@@ -134,12 +168,10 @@ export function sectionSkeleton(): string {
   return serializeSections(empty);
 }
 
-/** Insert only the sections that are missing from the prompt text. */
+/** Insert only the sections that are missing, keeping any preamble text. */
 export function mergeSkeleton(text: string): string {
-  const existing = parseSections(text);
-  const merged = {} as Record<SixSection, string>;
-  for (const section of SIX_SECTIONS) merged[section] = existing[section];
-  return serializeSections(merged);
+  const parsed = splitPrompt(text);
+  return joinPrompt(parsed.preamble, parsed.sections);
 }
 
 export function presentSections(text: string): SixSection[] {
