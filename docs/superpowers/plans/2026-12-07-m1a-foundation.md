@@ -8,6 +8,8 @@
 
 **Tech Stack:** Python 3.12+、FastAPI、pytest、标准库 `pathlib` / `re` / `tempfile` / `sqlite3`（本阶段不建库）。
 
+> **实施记录（2026-12-07）：** Task 1 在代码质量复审后增加了恶意 JSON 防护、模式默认回退、部分宽高处理与 `_json_safe`；Task 3 增加了 `format_mask` 等格式化函数的容错；Task 4 增加 `_cuda_key` 兼容两段式 CUDA 上限，并补全未覆盖规则的测试。最终 `tests/` 共 **147 passed**，具体提交见主计划 Phase A 状态。
+
 ---
 
 ## 文件结构

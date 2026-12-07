@@ -166,6 +166,13 @@ jobs\ library\
 | POST | `/api/engine/verify` | 校验 `{version?}` |
 | DELETE | `/api/engine/versions/{version}` | 删除非活动版本 |
 | GET | `/api/engine/capabilities` | flags / 子命令 |
+| GET | `/api/spec/modes` | 生成模式元数据与默认输出类型 |
+| GET | `/api/spec/defaults?mode=` | 指定模式的默认 Spec |
+| POST | `/api/spec/normalize` | 归一化 Spec，返回自动吸附提示 |
+| POST | `/api/validate` | 27 条硬约束校验（后端权威） |
+| POST | `/api/command/preview` | 生成 argv、展示串、`.ps1` / `.bat` |
+| GET | `/api/models` | 模型目录扫描（缓存 10 秒） |
+| POST | `/api/models/scan` | 强制刷新模型扫描 |
 | GET/PUT | `/api/settings` | 读取 / 深合并设置 |
 | POST | `/api/fs/pick`、`probe`、`reveal`、`open` | 原生文件操作 |
 | POST | `/api/system/diagnostics` | 生成诊断 zip |

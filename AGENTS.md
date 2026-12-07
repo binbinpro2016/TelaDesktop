@@ -6,7 +6,7 @@
 2. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
 3. `features.md` —— 产品功能清单与 MVP 边界。
 
-当前仓库处于 **M0（外壳 + 引擎运维）**，不是完整产品。生成、队列、作品库、资产、工具、服务等页面是占位页，后端也还没有 JobRunner / ModelManager / SQLite 等 M1+ 模块；不要假设这些模块已经存在。
+当前仓库处于 **M1-A（后端权威层）**，已具备 Spec 归一化、模型扫描、命令构建、27 条硬约束校验与只读 API；生成工作台、JobRunner、队列、作品库、结果预览等仍属于后续 Phase B–D，相关页面仍是占位页，后端也还没有 SQLite / JobRunner。不要把这些后续能力描述成已实现。
 
 ---
 
@@ -20,15 +20,16 @@
   - 完整引擎生命周期：发现、检查更新、下载/续传、SHA256、安全解压、`--version` 冒烟、原子落位、激活、单备份回滚、删除、外部只读链接、能力探测。
   - 设置、路径选择、诊断包、日志查看、首次启动向导。
   - PyInstaller onedir + NSIS 安装包；可选内置 tela 引擎；卸载保留用户数据。
+  - M1-A：Spec 归一化、模型扫描、命令构建、27 条硬约束校验与只读 API（`/api/spec/*`、`/api/validate`、`/api/command/preview`、`/api/models*`）。
 - 验证状态（最近一次）：
-  - `python -m pytest -q`：**41 passed**。
+  - `python -m pytest -q`：**147 passed**。
   - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
   - PyInstaller 冒烟、安装/卸载、假引擎升级/回滚已人工验证。
 - 产物：
   - `dist\TelaStudio\TelaStudio.exe` —— 免安装目录版。
   - `dist\TelaStudio-Setup-0.1.0.exe` —— NSIS 安装包。
   - `F:\TelaStudio-发布\TelaStudio-Setup-0.1.0.exe` —— 工作区外的发布副本。
-- **当前目录不是 git 仓库（没有 `.git`）**，所有文件都是未提交的工作区文件；不要依赖 `git diff` / `git log`，也不要在未确认的情况下执行破坏性 git 命令。
+- **当前目录是 git 仓库。** `main` 保留 M0 基线；M1-A 在 `m1-a-foundation` 分支上开发。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
 
 ---
@@ -53,6 +54,10 @@
 app/                     Python 后端
   main.py                入口：参数、单实例、启动 uvicorn、WebView2 窗口
   server.py              FastAPI 工厂、鉴权中间件、REST、SSE、SPA、诊断 zip
+  spec.py                Spec 模式元数据、默认值、归一化与自动吸附
+  models.py              模型根扫描、角色分组、精度推断、缺失文件检测
+  command.py             Spec → tela argv、命令预览与 .ps1/.bat 格式化
+  validate.py            27 条硬约束规则、Issue 分级与修复建议
   engine.py              引擎发现/下载/校验/解压/落位/激活/回滚/删除/doctor
   services.py            后台安装线程、进度状态机、SSE 事件
   events.py              线程安全事件总线 + SSE 流（心跳/重放）
