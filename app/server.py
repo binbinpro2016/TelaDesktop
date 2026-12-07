@@ -22,12 +22,16 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, instance, paths
+from .command import preview_command
 from .config import SettingsStore
 from .dialogs import pick as pick_dialog
 from .engine import EngineError, EngineManager
 from .events import EventBus
 from .hardware import collect as collect_hardware
+from .models import ModelCatalog
 from .services import EngineService
+from .spec import MODE_META, SPEC_VERSION, SpecError, default_spec, prepare_spec
+from .validate import ValidationContext, summarize, validate_spec
 from .util import (
     directory_size,
     human_bytes,
@@ -91,6 +95,15 @@ class OpenPayload(BaseModel):
 class DiagnosticsPayload(BaseModel):
     includeSettings: bool = True
     includeLogs: bool = True
+
+
+class SpecPayload(BaseModel):
+    spec: dict[str, Any] = Field(default_factory=dict)
+    mode: str | None = None
+
+
+class PreviewPayload(SpecPayload):
+    engineExe: str | None = None
 
 
 # ----------------------------------------------------------------------
@@ -225,6 +238,7 @@ class AppContext:
         self.external_engine = external_engine
         self.doctor = DoctorCache(engine)
         self.hardware = HardwareCache()
+        self.models = ModelCatalog(settings.models_dir)
         self.shutting_down = False
 
 
@@ -297,6 +311,10 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.exception_handler(EngineError)
     async def engine_error_handler(_request: Request, exc: EngineError):
         return JSONResponse(_error_payload(exc.code, exc.message, exc.detail), status_code=_status_for(exc.code))
+
+    @app.exception_handler(SpecError)
+    async def spec_error_handler(_request: Request, exc: SpecError):
+        return JSONResponse(_error_payload(exc.code, exc.message, ""), status_code=400)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error_handler(_request: Request, exc: StarletteHTTPException):
@@ -483,6 +501,74 @@ def create_app(ctx: AppContext) -> FastAPI:
     async def engine_capabilities(version: str = "", refresh: bool = False) -> dict[str, Any]:
         data = await run_in_threadpool(ctx.engine.capabilities, version or None, refresh)
         return {"capabilities": data}
+
+    # ------------------------------------------------------------------
+    # spec / validation / command / models
+    # ------------------------------------------------------------------
+    async def _validation_context() -> ValidationContext:
+        hardware = await run_in_threadpool(ctx.hardware.get)
+        catalog = await run_in_threadpool(ctx.models.scan)
+        capabilities = None
+        version = ctx.engine.active_version()
+        if version:
+            capabilities = ctx.engine.cached_capabilities(version)
+            if capabilities is None:
+                try:
+                    capabilities = await run_in_threadpool(ctx.engine.capabilities)
+                except EngineError:
+                    capabilities = None
+        return ValidationContext(
+            hardware=hardware,
+            models=catalog,
+            capabilities=capabilities,
+            serve_running=False,
+            output_dir=ctx.settings.output_dir(),
+        )
+
+    @app.get("/api/spec/modes")
+    async def spec_modes() -> dict[str, Any]:
+        return {
+            "version": SPEC_VERSION,
+            "modes": [{"id": key, **value} for key, value in MODE_META.items()],
+        }
+
+    @app.get("/api/spec/defaults")
+    async def spec_defaults(mode: str = "ref2va-swap") -> dict[str, Any]:
+        return {"spec": default_spec(mode)}
+
+    @app.post("/api/spec/normalize")
+    async def spec_normalize(payload: SpecPayload) -> dict[str, Any]:
+        raw = payload.spec if payload.spec else {"mode": payload.mode or "ref2va-swap"}
+        spec, issues = prepare_spec(raw)
+        return {"spec": spec, "issues": issues, "summary": summarize(issues)}
+
+    @app.post("/api/validate")
+    async def validate_endpoint(payload: SpecPayload) -> dict[str, Any]:
+        raw = payload.spec if payload.spec else {"mode": payload.mode or "ref2va-swap"}
+        spec, issues = prepare_spec(raw)
+        issues.extend(validate_spec(spec, await _validation_context()))
+        return {"spec": spec, "issues": issues, "summary": summarize(issues)}
+
+    @app.post("/api/command/preview")
+    async def command_preview(payload: PreviewPayload) -> dict[str, Any]:
+        raw = payload.spec if payload.spec else {"mode": payload.mode or "ref2va-swap"}
+        spec, issues = prepare_spec(raw)
+        issues.extend(validate_spec(spec, await _validation_context()))
+        preview = preview_command(spec, engine_exe=payload.engineExe or "tela.exe")
+        return {
+            "spec": spec,
+            "issues": issues,
+            "summary": summarize(issues),
+            "preview": preview,
+        }
+
+    @app.get("/api/models")
+    async def models_get() -> dict[str, Any]:
+        return {"models": await run_in_threadpool(ctx.models.scan)}
+
+    @app.post("/api/models/scan")
+    async def models_scan() -> dict[str, Any]:
+        return {"models": await run_in_threadpool(ctx.models.scan, True)}
 
     # ------------------------------------------------------------------
     # settings / filesystem
