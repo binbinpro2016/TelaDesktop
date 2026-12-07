@@ -82,7 +82,24 @@ Phase C 尚未开始。
 
 另有一处安全加固：`JobRunner._assert_runnable` 原本在构造 `ValidationContext` 失败时 `except Exception: return`，这会**静默跳过运行前校验**；现在改为拒绝入队（`JOB_VALIDATION_UNAVAILABLE`），fail closed。
 
-Phase D 尚未开始。
+**Phase D 状态：已完成（2026-12-07）。** 计划文件 `2026-12-07-m1d-results-library.md`；提交前缀 `M1-D:`。`python -m pytest -q` → **312 passed**；`tsc --noEmit` 与 `pnpm build` 通过；浏览器端到端验证了「卡片 → 详情 → 一键复现 → 工作台」。
+
+相对计划的四处偏差，均有实际原因：
+
+1. **索引用 SQLite 而不是计划里的 `library/index.json`。** 需要按 mtime/size 增量、按类型/模式/收藏/关键词过滤、并记录标签与墓碑；JSON 单文件在并发写与多条件查询上都不合适。
+2. **不是虚拟滚动**，改为分页 + 加载更多；`/api/files/thumb` 对视频/音频返回 415（没有 ffmpeg 抽帧），前端显示占位。
+3. **移除采用墓碑表。** 只删索引后，列表请求会重扫并把它重新索引回来（实测复现）。墓碑按 path + mtime 记录：文件未变则保持移除，文件被重新渲染（mtime 变化）时才允许再次入库。
+4. **一键复现的 spec 先在接口层归一化。** 任务快照里可能是非归一化的部分 spec（缺 `refs/sampling/loras`），直接交给工作台会让编辑器崩溃（实测整页白屏）。
+
+**Phase E 状态：已完成（2026-12-07），版本升到 `0.2.0`。**
+
+- `python -m pytest -q` → **314 passed**；`pnpm exec tsc --noEmit` 与 `pnpm build` 通过。
+- 假引擎路径（入队 / 进度 / 成功 / 取消 / 失败诊断 / 中断恢复 / 复现）由自动化测试覆盖。
+- 真实引擎 `sfumato tela 0.4.27 (abi v2)` 以外部链接方式接入：doctor 正常返回（驱动、CUDA 12.8、ffmpeg、缓存目录均 ok；`models` 为 warn `MODELS_MISSING`）；`/api/command/preview` 输出 `--width/--height`，不再出现遗留的 `--size`。
+- 真实产物索引：`C:\Users\mailz\tela-output` 的历史 mp4 被索引为 video（704×1280，5.167s），`/api/files/meta` 正常。
+- 验收场景 §12-5（首帧 + `--ref` 图片冲突）通过：`V06_FIRSTLAST_REF_CONFLICT` 定位到 `refs.0`。
+- **环境限制，未验证**：§12-1（本机没有任何模型文件，无法完成真实出片，doctor 报 `MODELS_MISSING`）与 §12-2（本机只有 RTX 5090，无法验证不支持硬件的启动阻断）。
+
 
 ---
 
@@ -97,7 +114,7 @@ Phase D 尚未开始。
     run.log                  # 合并 stdout/stderr
     assets/prompt.txt        # UTF-8 无 BOM
     assets/prompt-neg.txt    # 可选
-  library/index.json         # 作品索引（<1 万条用 JSON）
+  library/index.sqlite3      # 作品索引（SQLite：增量、过滤、收藏、墓碑）
   library/thumbs/            # 缩略图缓存
   config/specs/<id>.json     # 草稿 / 配方
 ```

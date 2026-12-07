@@ -6,13 +6,13 @@
 2. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
 3. `features.md` —— 产品功能清单与 MVP 边界。
 
-当前仓库处于 **M1-D（结果预览与作品库）**：在 M1-A 后端权威层、M1-B 工作台、M1-C 任务队列之上，已交付 `/api/files/*`（Range 流 + 磁盘缓存缩略图）、`/api/library*`（索引 / 过滤 / 收藏 / 删除 / 取 spec）、`#/library` 作品库页与一键复现。**还没有** 虚拟滚动、标签批量编辑、tela serve 控制台 —— 这些属于 M2+。
+当前仓库处于 **M1-E（整体验收，已完成）**：M1-A/B/C/D 全部交付，版本升到 **`0.2.0`**。假引擎闭环由自动化测试覆盖；真实 `tela 0.4.27` 以外部链接验证了 doctor 与命令预览。**未验证**：真实出片（本机无模型，doctor 报 `MODELS_MISSING`）、不支持硬件的启动阻断（本机只有 RTX 5090）。下一个里程碑是 M2（资产与全模式）。
 
 ---
 
 ## 1. 当前状态（2026-12-07）
 
-- 应用版本：`0.1.0`（`app/__init__.py`、`web/package.json`、构建参数、安装器资源需要一致）。
+- 应用版本：`0.2.0`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
 - 已完成：
   - WebView2 桌面外壳（pywebview + edgechromium），失败时降级到默认浏览器。
   - FastAPI 本地 API、会话 Cookie、Origin 白名单、CSP、单实例、日志、SSE。
@@ -24,16 +24,18 @@
   - M1-B：`#/generate` 工作台（模式卡片、素材槽与排序、六段式/纯文本双向同步编辑器、参数面板、分级校验与一键修复、命令预览、草稿自动保存），以及 `/api/specs*`（草稿）、`/api/media/probe`、`/api/media/preview`（白名单媒体流）。
   - M1-C：`app/runner.py` 串行 JobRunner（子进程 + Job Object + 取消兜底）、`app/jobs.py` 任务索引与快照、`app/jobprobe.py` 进度解析、`app/diagnose.py` 失败诊断；`/api/jobs*` 六个端点；`#/queue` 队列页；启动时把中断任务标记为 `interrupted`。
   - M1-D：`app/library.py` 作品库索引（SQLite + 元数据旁车 + 收藏标签）、`app/thumbs.py` GDI+ 缩略图与磁盘缓存；`/api/files/*`（Range 流 / 缩略图 / meta，只放行索引内路径）、`/api/library*`（列表过滤、详情、PATCH、删除、重扫、取归一化 spec）；`#/library` 作品库页与一键复现；启动时自动扫描索引。
+  - M1-E：整体验收通过，版本升到 `0.2.0`；真实 `tela 0.4.27` 外部链接验证 doctor 与命令预览，历史 mp4 被正确索引（video / 704×1280 / 5.167s）。
 - 验证状态（最近一次）：
-  - `python -m pytest -q`：**312 passed**（连续 3 次全绿）。
+  - `python -m pytest -q`：**314 passed**（连续 3 次全绿）。
   - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
-  - 端到端（假引擎）：成功 / OOM 诊断 / 取消 / 重试 / 中断恢复 五条路径均验证通过。
-  - PyInstaller 冒烟、安装/卸载、假引擎升级/回滚已人工验证。
+  - 端到端（假引擎）：成功 / OOM 诊断 / 取消 / 重试 / 中断恢复 / 复现 六条路径。
+  - 真实引擎：doctor 返回（驱动/CUDA/ffmpeg ok，`models` 为 warn `MODELS_MISSING`）；`--version` = `sfumato tela 0.4.27 (abi v2)`。
+  - 安装包：静默安装 / 静默卸载保留用户数据 已验证。
 - 产物（最近一次打包：产品改名 Tela Desktop + 新图标）：
   - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版。
-  - `dist\TelaDesktop-Setup-0.1.0.exe` —— NSIS 安装包。
-  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.1.0.exe` —— 工作区外的发布副本。
-- **当前目录是 git 仓库。** M1-A/B/C 均以 `M1-x:` 前缀提交在 `main` 之上。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
+  - `dist\TelaDesktop-Setup-0.2.0.exe` —— NSIS 安装包。
+  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.2.0.exe` —— 工作区外的发布副本。
+- **当前目录是 git 仓库。** M1-A/B/C/D/E 均以 `M1-x:` 前缀提交在 `main` 之上。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
 
 ---
@@ -391,6 +393,7 @@ pnpm build
 - 作品库索引的**文件访问白名单只认索引行**（外加任务产物）：手工放进输出目录的文件必须先 `scan` 才可流式访问，否则 403。
 - `.ps1` / `.bat` 命令导出仍未接写文件端点（只能复制）。
 - 素材拖放导入未实现：WebView2 的 HTML5 drop 拿不到真实本地路径，统一走原生选择对话框。
+- **真实出片未验证**：本机 `~/.tela/models` 与常见 ComfyUI 目录都没有模型文件，`tela doctor` 报 `MODELS_MISSING`，因此 features.md §12-1（首次闭环出 mp4）无法验证；§12-2（不支持的硬件启动阻断）也因为只有 RTX 5090 无法验证。拿到模型后需要补跑一次真实 16.82 MP 静图。
 - 真实 tela 的进度输出格式未在真机验证：`jobprobe` 只认 `step n/m`、`frame n/m`、`NN %`；如果上游格式不同，进度会显示为「未知」而不是错误百分比。真实引擎接上后需要校准一次。
 - 当前是 git 仓库，`main` 已包含 M1-A / M1-B / M1-C / M1-D；不要假设可以随意 `git checkout` 回滚未提交改动。
 - `dist\` 中的 exe/安装包是上次构建的产物；源码或 `web/dist` 改动后不会自动更新。
