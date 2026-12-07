@@ -1,0 +1,95 @@
+import { useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "../stores/toasts";
+import { useLiveStore } from "../stores/live";
+
+interface EngineEventPayload {
+  state?: string;
+  phase?: string | null;
+  message?: string;
+  pct?: number | null;
+  version?: string | null;
+  operation?: string | null;
+  active?: { version?: string } | null;
+  error?: { code?: string; message?: string; detail?: string } | null;
+}
+
+export function useServerEvents(): void {
+  const queryClient = useQueryClient();
+  const setConnected = useLiveStore((state) => state.setConnected);
+  const applyInstallEvent = useLiveStore((state) => state.applyInstallEvent);
+
+  useEffect(() => {
+    const source = new EventSource("/api/events");
+    source.onopen = () => setConnected(true);
+    source.onerror = () => setConnected(false);
+
+    const onState = (event: MessageEvent) => {
+      try {
+        const payload = JSON.parse(event.data) as EngineEventPayload;
+        applyInstallEvent(payload as Record<string, unknown>);
+      } catch {
+        /* ignore malformed event */
+      }
+    };
+
+    const onStarted = () => {
+      applyInstallEvent({ state: "running", phase: "prepare", message: "准备中…", pct: null });
+    };
+
+    const onFinished = (event: MessageEvent) => {
+      try {
+        const payload = JSON.parse(event.data) as EngineEventPayload;
+        applyInstallEvent({
+          state: "succeeded",
+          phase: "done",
+          pct: 100,
+          message: "引擎已更新",
+          version: payload.active?.version ?? payload.version ?? null,
+        });
+        const version = payload.active?.version;
+        toast.success("引擎更新完成", version ? `当前版本 ${version}` : undefined);
+      } catch {
+        toast.success("引擎更新完成");
+      }
+      void queryClient.invalidateQueries({ queryKey: ["engine"] });
+      void queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      void queryClient.invalidateQueries({ queryKey: ["doctor"] });
+    };
+
+    const onFailed = (event: MessageEvent) => {
+      let message = "请查看日志后重试";
+      try {
+        const payload = JSON.parse(event.data) as EngineEventPayload;
+        message = payload.error?.message || payload.message || message;
+      } catch {
+        /* ignore */
+      }
+      applyInstallEvent({ state: "failed", message, error: { code: "ENGINE_FAILED", message, detail: "" } });
+      toast.error("引擎更新失败", message);
+      void queryClient.invalidateQueries({ queryKey: ["engine"] });
+    };
+
+    const onCancelled = () => {
+      applyInstallEvent({ state: "cancelled", message: "已取消引擎更新", busy: false });
+      toast.warn("已取消引擎更新");
+      void queryClient.invalidateQueries({ queryKey: ["engine"] });
+    };
+
+    source.addEventListener("engine.state", onState as EventListener);
+    source.addEventListener("engine.install.started", onStarted as EventListener);
+    source.addEventListener("engine.install.finished", onFinished as EventListener);
+    source.addEventListener("engine.install.failed", onFailed as EventListener);
+    source.addEventListener("engine.install.cancelled", onCancelled as EventListener);
+
+    return () => {
+      source.removeEventListener("engine.state", onState as EventListener);
+      source.removeEventListener("engine.install.started", onStarted as EventListener);
+      source.removeEventListener("engine.install.finished", onFinished as EventListener);
+      source.removeEventListener("engine.install.failed", onFailed as EventListener);
+      source.removeEventListener("engine.install.cancelled", onCancelled as EventListener);
+      source.close();
+      setConnected(false);
+    };
+  }, [applyInstallEvent, queryClient, setConnected]);
+}

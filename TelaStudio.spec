@@ -1,0 +1,83 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller spec for Tela Studio (onedir, windowed).
+
+Run through ``build.ps1``; it passes ``--distpath dist`` and the spec computes
+the repo root from ``SPECPATH`` so it works from any working directory.
+"""
+
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+ROOT = Path(SPECPATH).resolve()
+DIST = ROOT / "web" / "dist"
+VERSION_FILE = ROOT / "build" / "version_info.txt"
+
+if not (DIST / "index.html").is_file():
+    raise SystemExit("web/dist/index.html is missing - run `pnpm build` in web/ first")
+
+webview_datas, webview_binaries, webview_hidden = collect_all("webview")
+
+datas = [
+    (str(DIST), "web/dist"),
+    *webview_datas,
+]
+
+hiddenimports = [
+    *webview_hidden,
+    *collect_submodules("uvicorn"),
+    "webview.platforms.edgechromium",
+    "webview.platforms.winforms",
+    "clr",
+    "clr_loader",
+    "pythonnet",
+    "uvicorn.logging",
+    "uvicorn.loops.auto",
+    "uvicorn.protocols.http.auto",
+    "uvicorn.protocols.websockets.auto",
+    "uvicorn.lifespan.on",
+]
+
+a = Analysis(
+    [str(ROOT / "main.py")],
+    pathex=[str(ROOT)],
+    binaries=webview_binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["tkinter", "matplotlib", "pytest"],
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="TelaStudio",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    version=str(VERSION_FILE) if VERSION_FILE.is_file() else None,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="TelaStudio",
+)

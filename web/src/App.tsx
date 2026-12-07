@@ -1,0 +1,135 @@
+import { useEffect } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ApiError } from "./lib/api";
+import { useBootstrap } from "./lib/queries";
+import { useRoute, settingsHash } from "./lib/router";
+import { useServerEvents } from "./lib/useEvents";
+import { useUiStore } from "./stores/ui";
+import { AppShell } from "./components/AppShell";
+import { Onboarding } from "./components/Onboarding";
+import { Toaster } from "./components/Toaster";
+import { Logo } from "./components/Logo";
+import { Button, Card, CardBody, PageMetaProvider, Spinner, TooltipProvider } from "./components/ui";
+import { OverviewPage } from "./pages/Overview";
+import { SettingsPage } from "./pages/Settings";
+import { SoonPage } from "./pages/Soon";
+
+export default function App() {
+  const bootstrapQuery = useBootstrap();
+  const reduceMotion = useUiStore((state) => state.reduceMotion);
+  const wizardDismissed = useUiStore((state) => state.wizardDismissed);
+  const dismissWizard = useUiStore((state) => state.dismissWizard);
+  const { route, navigate } = useRoute();
+  useServerEvents();
+
+  useEffect(() => {
+    document.documentElement.dataset.reduceMotion = reduceMotion ? "true" : "false";
+  }, [reduceMotion]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === ",") {
+        event.preventDefault();
+        navigate(settingsHash("general"));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [navigate]);
+
+  if (bootstrapQuery.isLoading) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-logo">
+          <Logo size={56} />
+        </div>
+        <h1>Tela Studio</h1>
+        <div className="boot-status">
+          <Spinner size={16} />
+          正在连接本地服务…
+        </div>
+        <p className="muted small">首次启动会读取硬件与引擎状态。</p>
+      </div>
+    );
+  }
+
+  if (bootstrapQuery.isError || !bootstrapQuery.data) {
+    const error = bootstrapQuery.error;
+    const message = error instanceof ApiError ? error.message : error instanceof Error ? error.message : "无法连接到本地服务";
+    const detail = error instanceof ApiError ? error.detail : "";
+    return (
+      <div className="boot-screen">
+        <Card className="boot-error">
+          <CardBody>
+            <h1>加载失败</h1>
+            <p className="muted">本地 API 未响应。请检查应用日志后重试。</p>
+            <pre className="boot-error-detail">{message}{detail ? `\n${detail}` : ""}</pre>
+            <div className="row gap-2">
+              <Button variant="primary" onClick={() => void bootstrapQuery.refetch()}>
+                重试
+              </Button>
+              <Button variant="ghost" onClick={() => window.location.reload()}>
+                重新加载界面
+              </Button>
+            </div>
+          </CardBody>
+        </Card>
+      </div>
+    );
+  }
+
+  const bootstrap = bootstrapQuery.data;
+
+  const page = (() => {
+    switch (route.name) {
+      case "settings":
+        return <SettingsPage tab={route.tab} bootstrap={bootstrap} onNavigate={navigate} />;
+      case "soon":
+        return <SoonPage pageKey={route.key} onNavigate={navigate} />;
+      case "overview":
+        return <OverviewPage bootstrap={bootstrap} onNavigate={navigate} />;
+      default:
+        return (
+          <div className="page">
+            <Card>
+              <CardBody>
+                <h2>页面不存在</h2>
+                <p className="muted">未知路由：{route.hash}</p>
+                <Button onClick={() => navigate("#/")}>返回总览</Button>
+              </CardBody>
+            </Card>
+          </div>
+        );
+    }
+  })();
+
+  return (
+    <TooltipProvider>
+      <PageMetaProvider>
+        <AppShell bootstrap={bootstrap} route={route} onNavigate={navigate}>
+          {page}
+        </AppShell>
+        <Onboarding open={bootstrap.firstRun && !wizardDismissed} bootstrap={bootstrap} onClose={dismissWizard} />
+        <Toaster />
+      </PageMetaProvider>
+    </TooltipProvider>
+  );
+}
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 15_000,
+      retry: 1,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
+export function Root() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <App />
+    </QueryClientProvider>
+  );
+}

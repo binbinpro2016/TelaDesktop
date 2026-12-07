@@ -1,0 +1,737 @@
+"""Local HTTP API + static SPA host for Tela Studio."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import socket
+import threading
+import time
+import webbrowser
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from . import __version__, instance, paths
+from .config import SettingsStore
+from .dialogs import pick as pick_dialog
+from .engine import EngineError, EngineManager
+from .events import EventBus
+from .hardware import collect as collect_hardware
+from .services import EngineService
+from .util import (
+    directory_size,
+    human_bytes,
+    now_iso,
+    tail_text,
+)
+from .window_util import focus as focus_window
+
+log = logging.getLogger(__name__)
+
+COOKIE_NAME = "tela_session"
+STARTED_AT = time.time()
+
+
+# ----------------------------------------------------------------------
+# payload models
+# ----------------------------------------------------------------------
+class InstallPayload(BaseModel):
+    version: str | None = None
+    zipPath: str | None = None
+    expectedVersion: str | None = None
+
+
+class VersionPayload(BaseModel):
+    version: str
+
+
+class VerifyPayload(BaseModel):
+    version: str | None = None
+
+
+class CheckPayload(BaseModel):
+    force: bool = False
+
+
+class SettingsPayload(BaseModel):
+    settings: dict[str, Any] = Field(default_factory=dict)
+    patch: dict[str, Any] | None = None
+
+
+class PickPayload(BaseModel):
+    kind: str = "file"
+    title: str = ""
+    initialDir: str = ""
+    filters: list[dict[str, str]] | None = None
+    defaultName: str = ""
+
+
+class ProbePayload(BaseModel):
+    path: str
+
+
+class RevealPayload(BaseModel):
+    path: str
+
+
+class OpenPayload(BaseModel):
+    url: str
+
+
+class DiagnosticsPayload(BaseModel):
+    includeSettings: bool = True
+    includeLogs: bool = True
+
+
+# ----------------------------------------------------------------------
+# helpers
+# ----------------------------------------------------------------------
+def _error_payload(code: str, message: str, detail: str = "", actions: list[dict[str, Any]] | None = None) -> dict:
+    body: dict[str, Any] = {"code": code, "message": message, "detail": detail}
+    if actions:
+        body["actions"] = actions
+    return {"error": body}
+
+
+def _status_for(code: str) -> int:
+    if code in {"ENGINE_BUSY"}:
+        return 409
+    if code in {"ENGINE_NOT_FOUND", "ENGINE_NO_BACKUP", "ENGINE_ZIP_MISSING"}:
+        return 404
+    if code in {
+        "ENGINE_OFFLINE",
+        "ENGINE_RATE_LIMIT",
+        "ENGINE_DOWNLOAD_FAILED",
+        "ENGINE_UPDATE_FAILED",
+        "ENGINE_ASSET_MISSING",
+        "ENGINE_SMOKE_FAILED",
+        "DOCTOR_PARSE_FAILED",
+    }:
+        return 502
+    if code.endswith("_CANCELLED"):
+        return 409
+    return 400
+
+
+def _redact(value: Any) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if any(word in key.lower() for word in ("token", "secret", "password", "apikey", "api_key")):
+                out[key] = "***"
+            else:
+                out[key] = _redact(item)
+        return out
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    return value
+
+
+def _port_free(port: int) -> bool:
+    if not port or port < 1 or port > 65535:
+        return False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+
+
+class DoctorCache:
+    def __init__(self, engine: EngineManager, ttl: float = 45.0) -> None:
+        self.engine = engine
+        self.ttl = ttl
+        self._lock = threading.Lock()
+        self._at = 0.0
+        self._data: dict[str, Any] | None = None
+
+    def get(self, refresh: bool = False) -> dict[str, Any]:
+        with self._lock:
+            if not refresh and self._data and time.time() - self._at < self.ttl:
+                return self._data
+            try:
+                data = self.engine.doctor()
+                data["available"] = True
+            except EngineError as exc:
+                data = {
+                    "available": False,
+                    "ok": False,
+                    "error": exc.as_dict(),
+                    "checks": [],
+                    "issues": [
+                        {"code": exc.code, "severity": "error", "message": exc.message}
+                    ],
+                    "ranAt": now_iso(),
+                }
+            self._data = data
+            self._at = time.time()
+            return data
+
+    def cached(self) -> dict[str, Any] | None:
+        return self._data
+
+
+class HardwareCache:
+    def __init__(self, ttl: float = 10.0) -> None:
+        self.ttl = ttl
+        self._at = 0.0
+        self._data: dict[str, Any] | None = None
+        self._lock = threading.Lock()
+
+    def get(self, refresh: bool = False) -> dict[str, Any]:
+        with self._lock:
+            if not refresh and self._data and time.time() - self._at < self.ttl:
+                return self._data
+            data = collect_hardware()
+            self._data = data
+            self._at = time.time()
+            return data
+
+
+# ----------------------------------------------------------------------
+# app factory
+# ----------------------------------------------------------------------
+class AppContext:
+    def __init__(
+        self,
+        *,
+        settings: SettingsStore,
+        engine: EngineManager,
+        bus: EventBus,
+        service: EngineService,
+        token: str,
+        port: int,
+        dev: bool = False,
+        external_engine: bool = False,
+    ) -> None:
+        self.settings = settings
+        self.engine = engine
+        self.bus = bus
+        self.service = service
+        self.token = token
+        self.port = port
+        self.dev = dev
+        self.external_engine = external_engine
+        self.doctor = DoctorCache(engine)
+        self.hardware = HardwareCache()
+        self.shutting_down = False
+
+
+def create_app(ctx: AppContext) -> FastAPI:
+    app = FastAPI(
+        title="Tela Studio Local API",
+        version=__version__,
+        docs_url="/api/docs" if ctx.dev else None,
+        redoc_url=None,
+        openapi_url="/api/openapi.json" if ctx.dev else None,
+    )
+    allowed_origins = {
+        f"http://127.0.0.1:{ctx.port}",
+        f"http://localhost:{ctx.port}",
+    }
+
+    @app.on_event("startup")
+    async def _bind_event_loop() -> None:
+        import asyncio
+
+        ctx.bus.bind_loop(asyncio.get_running_loop())
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        path = request.url.path
+        origin = request.headers.get("origin")
+        if request.method == "OPTIONS":
+            return Response(status_code=204)
+        if origin and origin not in allowed_origins:
+            if not (ctx.dev and origin.startswith("http://localhost:")):
+                return JSONResponse(_error_payload("CSRF_ORIGIN", "请求来源不被允许", origin), status_code=403)
+
+        if not ctx.dev and path.startswith("/api") and path != "/api/health":
+            cookie = request.cookies.get(COOKIE_NAME)
+            header = request.headers.get("x-tela-token")
+            if cookie != ctx.token and header != ctx.token:
+                return JSONResponse(
+                    _error_payload("AUTH_REQUIRED", "缺少会话凭证，请从应用内访问"),
+                    status_code=403,
+                )
+
+        response = await call_next(request)
+
+        if not path.startswith("/api") or path in {"/", "/index.html"}:
+            response.set_cookie(
+                COOKIE_NAME,
+                ctx.token,
+                httponly=True,
+                samesite="strict",
+                path="/",
+            )
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()"
+        )
+        if path == "/" or path.endswith(".html"):
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; "
+                "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            )
+            response.headers.setdefault("Cache-Control", "no-store")
+        elif path.startswith("/assets/"):
+            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        return response
+
+    @app.exception_handler(EngineError)
+    async def engine_error_handler(_request: Request, exc: EngineError):
+        return JSONResponse(_error_payload(exc.code, exc.message, exc.detail), status_code=_status_for(exc.code))
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error_handler(_request: Request, exc: StarletteHTTPException):
+        detail = exc.detail
+        if not isinstance(detail, str):
+            detail = json.dumps(detail, ensure_ascii=False)
+        return JSONResponse(
+            _error_payload("HTTP_ERROR", detail or "请求失败", ""),
+            status_code=exc.status_code,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(_request: Request, exc: RequestValidationError):
+        return JSONResponse(
+            _error_payload("VALIDATION", "请求参数不合法", str(exc)),
+            status_code=422,
+        )
+
+    @app.exception_handler(Exception)
+    async def unhandled_handler(_request: Request, exc: Exception):
+        log.exception("unhandled API error")
+        return JSONResponse(
+            _error_payload("INTERNAL", "发生未预期的错误", str(exc)), status_code=500
+        )
+
+    # ------------------------------------------------------------------
+    # basics
+    # ------------------------------------------------------------------
+    @app.get("/api/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "app": "TelaStudio",
+            "version": __version__,
+            "pid": os.getpid(),
+            "port": ctx.port,
+            "uptimeS": round(time.time() - STARTED_AT, 1),
+            "dev": ctx.dev,
+        }
+
+    @app.get("/api/bootstrap")
+    async def bootstrap() -> dict[str, Any]:
+        hardware = ctx.hardware.get()
+        settings_public = ctx.settings.public()
+        engine_state = ctx.engine.public_state()
+        doctor = ctx.doctor.cached()
+        settings_data = settings_public.get("settings", {})
+        ui = settings_data.get("ui", {}) if isinstance(settings_data, dict) else {}
+        return {
+            "app": {
+                "name": "Tela Studio",
+                "version": __version__,
+                "pid": os.getpid(),
+                "port": ctx.port,
+                "dev": ctx.dev,
+                "startedAt": STARTED_AT,
+                "dataRoot": str(paths.data_root()),
+                "externalEngine": ctx.external_engine,
+            },
+            "hardware": hardware,
+            "engine": engine_state,
+            "engineInstall": ctx.service.snapshot(),
+            "settings": settings_public,
+            "doctor": {
+                "available": bool(doctor and doctor.get("available")),
+                "ok": bool(doctor and doctor.get("ok")),
+                "ranAt": doctor.get("ranAt") if doctor else None,
+                "issues": doctor.get("issues") if doctor else [],
+                "checks": doctor.get("checks") if doctor else [],
+            },
+            "firstRun": not bool(ui.get("onboarded")),
+            "features": {
+                "generation": False,
+                "library": False,
+                "models": False,
+                "serve": False,
+                "engineManagement": not ctx.external_engine,
+            },
+        }
+
+    @app.get("/api/system/hardware")
+    async def system_hardware(refresh: bool = False) -> dict[str, Any]:
+        return await run_in_threadpool(ctx.hardware.get, refresh)
+
+    @app.get("/api/system/doctor")
+    async def system_doctor(refresh: bool = False) -> dict[str, Any]:
+        return await run_in_threadpool(ctx.doctor.get, refresh)
+
+    @app.get("/api/system/ports")
+    async def system_ports(port: int = 8765) -> dict[str, Any]:
+        free = _port_free(port)
+        return {"port": port, "free": free, "inUse": not free}
+
+    @app.post("/api/system/open-external")
+    async def open_external(payload: OpenPayload) -> dict[str, Any]:
+        url = (payload.url or "").strip()
+        if not url.lower().startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="仅允许打开 http(s) 链接")
+        ok = webbrowser.open(url)
+        return {"ok": bool(ok), "url": url}
+
+    @app.get("/api/logs/tail")
+    async def logs_tail(file: str = "", lines: int = 200) -> dict[str, Any]:
+        logs_dir = paths.logs_dir().resolve()
+        if file:
+            target = (logs_dir / file).resolve()
+            if logs_dir not in target.parents:
+                raise HTTPException(status_code=403, detail="非法的日志路径")
+        else:
+            candidates = sorted(logs_dir.glob("app-*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if not candidates:
+                return {"file": "", "lines": []}
+            target = candidates[0]
+        text = await run_in_threadpool(tail_text, target, max(1, min(lines, 2000)))
+        return {
+            "file": target.name,
+            "path": str(target),
+            "lines": text.splitlines(),
+            "sizeBytes": target.stat().st_size if target.is_file() else 0,
+        }
+
+    @app.post("/api/system/diagnostics")
+    async def diagnostics(payload: DiagnosticsPayload | None = None) -> dict[str, Any]:
+        options = payload or DiagnosticsPayload()
+        target = await run_in_threadpool(_build_diagnostics, ctx, options)
+        return {"path": str(target), "sizeBytes": target.stat().st_size, "createdAt": now_iso()}
+
+    # ------------------------------------------------------------------
+    # engine
+    # ------------------------------------------------------------------
+    @app.get("/api/engine")
+    async def engine_state() -> dict[str, Any]:
+        state = await run_in_threadpool(ctx.engine.public_state)
+        return {"engine": state, "install": ctx.service.snapshot()}
+
+    @app.post("/api/engine/check")
+    async def engine_check(payload: CheckPayload | None = None) -> dict[str, Any]:
+        force = bool((payload or CheckPayload()).force)
+        result = await run_in_threadpool(ctx.engine.check_update, force)
+        return {"check": result}
+
+    @app.post("/api/engine/install")
+    async def engine_install(payload: InstallPayload) -> dict[str, Any]:
+        ctx.service.guard_idle("开始新的更新")
+        if ctx.external_engine or not ctx.engine.public_state().get("installable", True):
+            raise EngineError("ENGINE_LINKED", "当前为外部引擎，无法安装或更新")
+        if payload.zipPath:
+            zip_path = Path(payload.zipPath).expanduser()
+            state = ctx.service.start_zip(str(zip_path), payload.expectedVersion)
+        else:
+            state = ctx.service.start_release(payload.version)
+        return {"install": state}
+
+    @app.post("/api/engine/install/cancel")
+    async def engine_install_cancel() -> dict[str, Any]:
+        return {"install": ctx.service.cancel()}
+
+    @app.post("/api/engine/activate")
+    async def engine_activate(payload: VersionPayload) -> dict[str, Any]:
+        ctx.service.guard_idle("切换版本")
+        state = await run_in_threadpool(ctx.engine.activate, payload.version)
+        return {"engine": state}
+
+    @app.post("/api/engine/rollback")
+    async def engine_rollback() -> dict[str, Any]:
+        ctx.service.guard_idle("回滚版本")
+        state = await run_in_threadpool(ctx.engine.rollback)
+        return {"engine": state}
+
+    @app.post("/api/engine/verify")
+    async def engine_verify(payload: VerifyPayload | None = None) -> dict[str, Any]:
+        ctx.service.guard_idle("校验版本")
+        version = payload.version if payload else None
+        result = await run_in_threadpool(ctx.engine.verify, version)
+        return {"verify": result, "engine": ctx.engine.public_state()}
+
+    @app.delete("/api/engine/versions/{version}")
+    async def engine_remove(version: str) -> dict[str, Any]:
+        ctx.service.guard_idle("删除版本")
+        state = await run_in_threadpool(ctx.engine.remove, version)
+        return {"engine": state}
+
+    @app.get("/api/engine/capabilities")
+    async def engine_capabilities(version: str = "", refresh: bool = False) -> dict[str, Any]:
+        data = await run_in_threadpool(ctx.engine.capabilities, version or None, refresh)
+        return {"capabilities": data}
+
+    # ------------------------------------------------------------------
+    # settings / filesystem
+    # ------------------------------------------------------------------
+    @app.get("/api/settings")
+    async def settings_get() -> dict[str, Any]:
+        return ctx.settings.public()
+
+    @app.put("/api/settings")
+    async def settings_put(payload: SettingsPayload) -> dict[str, Any]:
+        patch = payload.patch if payload.patch is not None else payload.settings
+        if not isinstance(patch, dict):
+            raise HTTPException(status_code=400, detail="settings 必须是对象")
+        data = await run_in_threadpool(ctx.settings.update, patch)
+        return {"settings": data, "resolved": ctx.settings.public()["resolved"], "env": ctx.settings.env_for_engine()}
+
+    @app.post("/api/fs/pick")
+    async def fs_pick(payload: PickPayload) -> dict[str, Any]:
+        paths_out = await run_in_threadpool(
+            pick_dialog,
+            payload.kind,
+            title=payload.title,
+            initial_dir=payload.initialDir,
+            filters=payload.filters,
+            default_name=payload.defaultName,
+        )
+        return {"paths": paths_out}
+
+    @app.post("/api/fs/probe")
+    async def fs_probe(payload: ProbePayload) -> dict[str, Any]:
+        return await run_in_threadpool(_probe_path, payload.path)
+
+    @app.post("/api/fs/reveal")
+    async def fs_reveal(payload: RevealPayload) -> dict[str, Any]:
+        target = Path(os.path.expandvars(os.path.expanduser(payload.path or "")))
+        if not target.exists():
+            raise HTTPException(status_code=404, detail="路径不存在")
+        ok = await run_in_threadpool(_reveal_path, target)
+        return {"ok": ok, "path": str(target)}
+
+    @app.post("/api/fs/open")
+    async def fs_open(payload: ProbePayload) -> dict[str, Any]:
+        target = Path(os.path.expandvars(os.path.expanduser(payload.path or "")))
+        if not target.exists():
+            raise HTTPException(status_code=404, detail="路径不存在")
+        ok = await run_in_threadpool(_open_path, target)
+        return {"ok": ok, "path": str(target)}
+
+    # ------------------------------------------------------------------
+    # events / window
+    # ------------------------------------------------------------------
+    @app.get("/api/events")
+    async def events(request: Request) -> StreamingResponse:
+        last_id = request.headers.get("last-event-id") or request.query_params.get("since")
+        since = int(last_id) if last_id and last_id.isdigit() else None
+
+        async def gen():
+            try:
+                async for chunk in ctx.bus.stream(since):
+                    yield chunk
+            except Exception:  # pragma: no cover - client disconnect
+                return
+
+        return StreamingResponse(
+            gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.post("/api/window/focus")
+    async def window_focus() -> dict[str, Any]:
+        ok = await run_in_threadpool(focus_window, paths.APP_TITLE)
+        return {"ok": ok}
+
+    @app.get("/api/instance")
+    async def instance_info() -> dict[str, Any]:
+        return {
+            "pid": os.getpid(),
+            "port": ctx.port,
+            "token": ctx.token,
+            "dataRoot": str(paths.data_root()),
+            "externalEngine": ctx.external_engine,
+        }
+
+    @app.post("/api/shutdown")
+    async def shutdown() -> dict[str, Any]:
+        ctx.shutting_down = True
+        return {"ok": True, "message": "后端将在窗口关闭后退出"}
+
+    # ------------------------------------------------------------------
+    # static SPA
+    # ------------------------------------------------------------------
+    dist = paths.web_dist()
+    if dist.is_dir() and (dist / "index.html").is_file():
+        from fastapi.staticfiles import StaticFiles
+
+        app.mount("/", StaticFiles(directory=str(dist), html=True), name="web")
+    else:
+
+        @app.get("/", response_class=HTMLResponse)
+        async def dev_placeholder() -> str:
+            return _placeholder_html(dist)
+
+        @app.get("/{asset:path}")
+        async def dev_fallback(asset: str):
+            candidate = paths.web_dist() / asset
+            if candidate.is_file():
+                return FileResponse(candidate)
+            return HTMLResponse(_placeholder_html(dist), status_code=200)
+
+    return app
+
+
+# ----------------------------------------------------------------------
+# diagnostics
+# ----------------------------------------------------------------------
+def _build_diagnostics(ctx: AppContext, options: DiagnosticsPayload) -> Path:
+    out_dir = paths.data_root() / "diagnostics"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target = out_dir / f"tela-diagnostics-{stamp}.zip"
+
+    meta = {
+        "app": {"version": __version__, "pid": os.getpid(), "port": ctx.port},
+        "platform": {
+            "os": os.environ.get("OS", ""),
+            "arch": os.environ.get("PROCESSOR_ARCHITECTURE", ""),
+        },
+        "paths": {
+            "dataRoot": str(paths.data_root()),
+            "engineRoot": str(paths.engine_root()),
+            "models": str(ctx.settings.models_dir()),
+            "output": str(ctx.settings.output_dir()),
+            "logs": str(paths.logs_dir()),
+        },
+        "settings": _redact(ctx.settings.data) if options.includeSettings else "<omitted>",
+        "engine": ctx.engine.public_state(),
+        "createdAt": now_iso(),
+    }
+    doctor = ctx.doctor.cached()
+    if doctor is None:
+        try:
+            doctor = ctx.engine.doctor()
+        except EngineError as exc:
+            doctor = {"available": False, "error": exc.as_dict()}
+
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+        if options.includeSettings:
+            zf.writestr(
+                "settings.redacted.json",
+                json.dumps(_redact(ctx.settings.data), ensure_ascii=False, indent=2),
+            )
+        zf.writestr("doctor.json", json.dumps(doctor, ensure_ascii=False, indent=2))
+        zf.writestr(
+            "README.txt",
+            "Tela Studio 诊断包\n\n"
+            "包含应用/引擎/硬件状态与设置（已脱敏）。\n"
+            "提示词、模型权重与作品不包含在此包中。\n",
+        )
+        if options.includeLogs:
+            logs_dir = paths.logs_dir()
+            for log_file in sorted(logs_dir.glob("app-*.log"), key=lambda p: p.stat().st_mtime, reverse=True)[:2]:
+                try:
+                    zf.write(log_file, arcname=f"logs/{log_file.name}")
+                except OSError:
+                    pass
+    return target
+
+
+def _reveal_path(path: Path) -> bool:
+    try:
+        if path.is_dir():
+            os.startfile(str(path))  # type: ignore[attr-defined]
+        else:
+            import subprocess
+
+            subprocess.Popen(["explorer", "/select,", str(path)])
+        return True
+    except OSError:
+        return False
+
+
+def _open_path(path: Path) -> bool:
+    try:
+        os.startfile(str(path))  # type: ignore[attr-defined]
+        return True
+    except OSError:
+        return False
+
+
+def _probe_path(raw: str) -> dict[str, Any]:
+    if not raw:
+        raise HTTPException(status_code=400, detail="缺少路径")
+    expanded = os.path.expandvars(os.path.expanduser(raw))
+    path = Path(expanded)
+    if not path.is_absolute():
+        path = (Path.cwd() / path).resolve()
+    exists = path.exists()
+    is_dir = path.is_dir()
+    size = directory_size(path) if is_dir else (path.stat().st_size if path.is_file() else 0)
+    writable = False
+    if exists:
+        test_dir = path if is_dir else path.parent
+        try:
+            probe = test_dir / f".tela-write-{os.getpid()}.tmp"
+            probe.write_bytes(b"ok")
+            probe.unlink(missing_ok=True)
+            writable = True
+        except OSError:
+            writable = False
+    try:
+        usage = shutil.disk_usage(path if exists else path.anchor or "C:\\")
+        disk = {"totalBytes": usage.total, "freeBytes": usage.free}
+    except OSError:
+        disk = {"totalBytes": 0, "freeBytes": 0}
+    return {
+        "path": str(path),
+        "exists": exists,
+        "isDir": is_dir,
+        "isFile": path.is_file(),
+        "sizeBytes": size,
+        "sizeText": human_bytes(size),
+        "writable": writable,
+        "disk": disk,
+        "name": path.name,
+    }
+
+
+def _placeholder_html(dist: Path) -> str:
+    return f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>Tela Studio · 前端未构建</title>
+<style>
+ body {{ background:#0B0E14; color:#E8EDF5; font:14px/1.7 "Segoe UI","Microsoft YaHei UI",sans-serif;
+        display:flex; min-height:100vh; align-items:center; justify-content:center; margin:0; }}
+ main {{ max-width:720px; padding:40px; border:1px solid #2E3746; border-radius:14px; background:#11151D; }}
+ code {{ font-family:"Cascadia Mono",Consolas,monospace; background:#090C11; padding:2px 6px; border-radius:4px; }}
+ h1 {{ font-size:20px; margin:0 0 12px; }}
+ .hint {{ color:#9AA6B8; }}
+</style></head>
+<body><main>
+<h1>Tela Studio 前端尚未构建</h1>
+<p class="hint">后端已在运行，但未找到静态资源目录：</p>
+<p><code>{dist}</code></p>
+<p>开发时请在 <code>web/</code> 执行 <code>pnpm install &amp;&amp; pnpm dev</code>；打包前执行 <code>pnpm build</code> 生成 <code>web/dist</code>。</p>
+<p class="hint">API 文档（仅开发模式）：<code>/api/docs</code> · 健康检查：<code>/api/health</code></p>
+</main></body></html>"""

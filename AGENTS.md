@@ -1,0 +1,371 @@
+# AGENTS.md
+
+本文件面向在此仓库工作的 AI 编码代理。开始修改前先读：
+
+1. `README.md` —— 用户向说明、启动/构建命令、API 概览。
+2. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
+3. `features.md` —— 产品功能清单与 MVP 边界。
+
+当前仓库处于 **M0（外壳 + 引擎运维）**，不是完整产品。生成、队列、作品库、资产、工具、服务等页面是占位页，后端也还没有 JobRunner / ModelManager / SQLite 等 M1+ 模块；不要假设这些模块已经存在。
+
+---
+
+## 1. 当前状态（2026-12-07）
+
+- 应用版本：`0.1.0`（`app/__init__.py`、`web/package.json`、构建参数、安装器资源需要一致）。
+- 已完成：
+  - WebView2 桌面外壳（pywebview + edgechromium），失败时降级到默认浏览器。
+  - FastAPI 本地 API、会话 Cookie、Origin 白名单、CSP、单实例、日志、SSE。
+  - GPU / 驱动 / 计算能力 / CUDA 上限 / 内存检测，以及 `tela doctor --json` 映射。
+  - 完整引擎生命周期：发现、检查更新、下载/续传、SHA256、安全解压、`--version` 冒烟、原子落位、激活、单备份回滚、删除、外部只读链接、能力探测。
+  - 设置、路径选择、诊断包、日志查看、首次启动向导。
+  - PyInstaller onedir + NSIS 安装包；可选内置 tela 引擎；卸载保留用户数据。
+- 验证状态（最近一次）：
+  - `python -m pytest -q`：**41 passed**。
+  - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
+  - PyInstaller 冒烟、安装/卸载、假引擎升级/回滚已人工验证。
+- 产物：
+  - `dist\TelaStudio\TelaStudio.exe` —— 免安装目录版。
+  - `dist\TelaStudio-Setup-0.1.0.exe` —— NSIS 安装包。
+  - `F:\TelaStudio-发布\TelaStudio-Setup-0.1.0.exe` —— 工作区外的发布副本。
+- **当前目录不是 git 仓库（没有 `.git`）**，所有文件都是未提交的工作区文件；不要依赖 `git diff` / `git log`，也不要在未确认的情况下执行破坏性 git 命令。
+- `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
+
+---
+
+## 2. 技术栈与运行形态
+
+- 平台：Windows 10/11 x64；WebView2 Runtime（Win11 通常内置）。
+- 后端：Python 3.12+（开发环境使用 3.14）、FastAPI、uvicorn、httpx、pywebview 6.x。
+- 前端：React 18、TypeScript 5.7（strict）、Vite 6、Tailwind CSS v4、Radix Primitives、TanStack Query、Zustand、lucide-react。
+- 打包：PyInstaller onedir（windowed）、NSIS 3.x。
+- 运行模型：
+  - 单个桌面进程；uvicorn 单 worker 绑定 `127.0.0.1` 的随机端口。
+  - SPA 与 API 同源，由 FastAPI 托管 `web/dist`；没有独立前端服务器（开发时 Vite 代理 `/api`）。
+  - GUI 不加载 tela 动态库，只通过子进程调用 `tela.exe`；不要引入“内嵌推理”或 ABI 绑定。
+  - 不使用 tkinter；原生文件框用 ctypes + COM 实现。
+
+---
+
+## 3. 目录地图
+
+```text
+app/                     Python 后端
+  main.py                入口：参数、单实例、启动 uvicorn、WebView2 窗口
+  server.py              FastAPI 工厂、鉴权中间件、REST、SSE、SPA、诊断 zip
+  engine.py              引擎发现/下载/校验/解压/落位/激活/回滚/删除/doctor
+  services.py            后台安装线程、进度状态机、SSE 事件
+  events.py              线程安全事件总线 + SSE 流（心跳/重放）
+  config.py              JSON 设置、深合并、路径解析、引擎环境变量
+  paths.py               frozen / source 数据目录布局、资源定位
+  hardware.py            nvidia-smi / 注册表 / 内存 / 就绪度判定
+  instance.py            instance.json、PID/端口检查、单实例聚焦
+  dialogs.py             ctypes 原生文件/文件夹对话框
+  window_util.py         深色标题栏、窗口查找/聚焦
+  util.py                子进程、原子写、SHA256、安全 zip 解压
+tests/                   pytest；假 tela.exe，不依赖 GPU/真实引擎
+web/                     React + TypeScript 前端
+  src/App.tsx            QueryClient、首屏 bootstrap、路由分发、Onboarding
+  src/pages/             Overview / Settings / Soon 占位
+  src/components/        AppShell、Sidebar、TopBar、Toaster、设置分区
+  src/lib/api.ts         fetch 封装与 ApiError
+  src/lib/queries.ts     TanStack Query hooks
+  src/lib/useEvents.ts   EventSource + SSE 事件到 store/query 的桥接
+  src/lib/router.ts      手写 hash 路由
+  src/stores/            Zustand：ui / live / toasts
+  src/styles.css         Tailwind v4 + 设计令牌 + 全局样式
+installer/               installer.nsi、LICENSE、version_info.txt 模板
+build.ps1                前端 → PyInstaller → 冒烟 → NSIS 流水线
+TelaStudio.spec          PyInstaller 配置（onedir、windowed）
+main.py                  PyInstaller 入口（窗口版异常落盘）
+design.md                架构与里程碑（权威设计文档）
+features.md              功能清单与产品边界
+README.md                用户向说明、命令、API 表、排障
+```
+
+### 前端路由
+
+手写 hash 路由，不要引入 React Router：
+
+- `#/` → 总览
+- `#/settings` 或 `#/settings/<tab>` → 设置；tab 为 `general`、`paths`、`engine`、`appearance`、`diagnostics`、`about`
+- `#/soon/<key>` → M1–M6 占位页（`generate`、`queue`、`library`、`assets`、`tools`、`serve`）
+- 其他 → 404 页
+
+---
+
+## 4. 常用命令
+
+在仓库根目录执行（PowerShell）：
+
+```powershell
+# 依赖
+python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
+cd web; pnpm install; cd ..
+
+# 启动后端 + WebView2
+python -m app.main
+
+# 前端热更新：后端固定 8765，Vite 5173 代理 /api
+python -m app.main --no-window --dev --port 8765
+cd web; pnpm dev
+
+# 链接本机已有 tela（只读，不参与版本管理）
+python -m app.main --engine-dir "F:\Workspace\tela-windows-x86_64"
+
+# 其他入口
+python -m app.main --browser
+python -m app.main --no-window
+python -m app.main --smoke-test
+python -m app.main --smoke-test --smoke-out build\smoke.json
+
+# 测试
+python -m pytest -q
+
+# 前端类型检查 + 构建
+cd web
+pnpm exec tsc --noEmit
+pnpm build
+
+# 构建
+.\build.ps1
+.\build.ps1 -SkipWeb
+.\build.ps1 -EngineDir "F:\Workspace\tela-windows-x86_64"
+.\build.ps1 -NoInstaller
+.\build.ps1 -Clean
+```
+
+注意：
+
+- `pnpm build` 会先运行 `tsc --noEmit`，再运行 Vite；在 PowerShell 中直接管道到 `Select-Object` 可能把 stderr 当成错误并让 `$LASTEXITCODE` 看起来是 1。需要可靠退出码时用 `pnpm build; $LASTEXITCODE` 或 `cmd /c pnpm build`。
+- 源码模式数据目录是 `<repo>\.devdata\`；可用 `TELA_DATA_DIR` 覆盖。
+- 构建前关闭正在运行的 `TelaStudio.exe`，否则 `build.ps1` 删除 `dist\TelaStudio` 时会因为日志文件被占用而失败。
+- makensis 需要 NSIS 3.x；`build.ps1` 会在 `.tmp\nsis\Bin`、相邻项目或 `Program Files` 中查找。
+
+---
+
+## 5. 必须保持的不变量
+
+### 5.1 版本号
+
+应用版本必须同时存在于：
+
+- `app/__init__.py` 的 `__version__`
+- `web/package.json` 的 `version`
+- `build.ps1 -Version` 的默认值（或显式传参）
+- NSIS 的 `APP_VERSION` / `APP_VERSION4`
+
+`build.ps1` 只自动校验 `app/__init__.py` 与 `web/package.json` 是否等于 `-Version`；PyInstaller 版本资源由 `installer/version_info.txt` 模板替换生成 `build/version_info.txt`，NSIS 通过 `/DAPP_VERSION` 写入。改版本时四处一起改，并检查产物文件名。
+
+### 5.2 本地安全边界
+
+- 只绑定 `127.0.0.1`；**不要**改成 `0.0.0.0`。
+- 除 `/api/health` 外，`/api` 请求必须经过 `tela_session` HttpOnly Cookie 或 `X-Tela-Token` 校验。
+- `Origin` 只允许当前端口；开发模式额外允许 `http://localhost:*`。不要加 `Access-Control-Allow-Origin: *`。
+- 不要把会话 token 写进日志、诊断包或前端错误信息；诊断包通过 `_redact()` 脱敏。
+- 新增 API 时保持同源 SPA + Cookie 模型，不要另起端口或嵌入式 HTTP 服务。
+- 新增 HTML 页面时注意 CSP；当前只允许 `self`、`data:`、`blob:` 等有限来源。
+
+### 5.3 引擎生命周期（核心）
+
+受管引擎目录：
+
+```text
+engines/tela/
+  state.json
+  versions/<ver>/
+  .downloads/<version>-<asset-name>.zip
+  .downloads/<version>-<asset-name>.zip.part
+  .staging/<timestamp>-<rand>/
+  .trash/
+```
+
+安装流水线（`EngineManager.install_release` / `install_zip`）：
+
+1. 解析 GitHub release，资产名必须以 `windows-x86_64.zip` 结尾；`SHA256SUMS.txt` 可选，缺失时退回 asset digest。
+2. 下载到 `.downloads/<version>-<asset>`；已有 `.part` 时用 `Range` 续传；下载完成用 `os.replace` 落盘。
+3. **缓存复用**：若缓存文件大小等于 release 资产大小且 SHA256 匹配，直接复用，不重新下载。
+4. SHA256 不匹配：删除缓存并报 `ENGINE_HASH_MISMATCH`。
+5. 解压到 `.staging/`；`safe_extract_zip` 拒绝绝对路径、`..`、符号链接、越界路径，默认解压上限 3 GiB。
+6. 在 staging 内执行 `tela.exe --version` 冒烟；识别版本号与 `abi N`。
+7. 用 `os.replace` 把 payload 原子移动到 `versions/<ver>`；Windows 文件占用时最多重试 5 次（短退避）；跨卷 `EXDEV` 才退回 `shutil.move`。
+8. 写入 state，激活新版本；旧 active 成为唯一 backup；prune 掉其他版本目录。
+9. **只有安装并激活成功后**才删除缓存 zip；失败保留缓存，方便重试。`TELA_KEEP_ENGINE_ZIP=1` 可永久保留。
+
+硬性要求：
+
+- 安装失败不能改变当前 active；不要先删旧版本再安装。
+- 不要因为移动失败就删除已下载的 zip。
+- 不要跳过 `--version` 冒烟或 zip 安全检查。
+- `state.json` 必须原子写；不要直接 `write_text` 覆盖。
+- 外部引擎（`--engine-dir` / `TELA_ENGINE_DIR`）标记为 `source=linked`，只读，禁止安装/删除/切换；相关 API 应返回 `ENGINE_LINKED`。
+- 发现逻辑：`versions/` 下目录名是 `x.y.z` 就直接用；否则探测 `--version`。`state.json` 缺失或 active 不存在时，最高版本自动成为 active。
+- 最多保留 active + backup 两个版本；删除 active/backup 必须拒绝（`ENGINE_IN_USE`）。
+
+### 5.4 Windows 子进程
+
+- 一律使用 argv 列表，**禁止 `shell=True`**，禁止把用户输入拼进命令行字符串。
+- 子进程必须无控制台窗口；`app/util.py` 的 `run_capture()` 已设置 `CREATE_NO_WINDOW`（`0x08000000`），新增 `subprocess` 调用时沿用同样的 `creationflags`。
+- `run_capture()` 的约定：合并 stdout/stderr、UTF-8 容错、超时返回 124、找不到可执行文件返回 127、其他 OSError 返回 126。
+- 窗口版没有控制台：`_ensure_std_streams()` 会把缺失的 stdout/stderr 指向 `os.devnull`；uvicorn 必须 `log_config=None`，日志交给应用自己的文件日志。不要删除这两个保护。
+- `main.py` 会把未捕获异常写到 `%TEMP%\TelaStudio-crash.log`；保留此行为。
+
+### 5.5 打包与安装器
+
+- `TelaStudio.spec` 使用 onedir + `console=False`（windowed）；`web/dist` 作为 `web/dist` 数据打入 `_internal`。
+- PyInstaller 通过 `build.ps1` 调用；`build/version_info.txt` 由模板生成，不要手写进 spec。
+- 安装器按用户安装到 `%LOCALAPPDATA%\TelaStudio`，与 `app/paths.py` 的 frozen 布局一致。
+- 内置引擎可选：只有 `build\payload\engines\tela` 存在时，NSIS 才编译“内置 tela 引擎”组件；安装到 `$INSTDIR\engines\tela`。
+- 卸载：
+  - 交互式询问是否保留 `config / jobs / library / logs`。
+  - 静默卸载（`/S`）没有交互机会，**默认保留**用户数据；不要改成默认删除。
+  - 引擎与 WebView 数据随应用删除；模型、输出、缓存不在安装目录内，永不删除。
+- `installer/installer.nsi` 与 `build.ps1` 必须是 **UTF-8 with BOM**（前三个字节 `EF BB BF`）。编辑工具可能去掉 BOM；改完要检查并恢复。
+- makensis 在当前离线沙箱中从工作区直接运行会报 mmap / 输出文件错误；`build.ps1` 会把 NSIS 复制到系统临时目录、并把 `TEMP`/`TMP` 指到工作区外再运行。不要“简化”成原地调用。
+- 安装包会同步一份到工作区外的 `F:\TelaStudio-发布`（可用 `TELASTUDIO_RELEASE_DIR` 覆盖）；工作区内双击安装包可能触发 NSIS 临时文件错误。
+- `-EngineDir` 也可由 `TELA_ENGINE_SOURCE` 环境变量提供。
+- 新增运行时依赖时同步更新 `requirements.txt`、`TelaStudio.spec` 的 hidden imports（如需要）并重新验证打包。
+
+### 5.6 SSE / 事件总线
+
+- `EventBus` 是进程内、线程安全的；publish 可以在任意线程调用，通过事件循环 `call_soon_threadsafe` 分发。
+- SSE 心跳每 15 秒发送 `: ping`。
+- **新连接**（没有 `Last-Event-ID` / `since`）只回放最近一条 `engine.state`，不要重放历史通知；否则每次打开窗口会重复弹出旧的“更新完成”提示。
+- **断线重连**带 `Last-Event-ID` 时补发该 id 之后的事件。
+- 安装事件：`engine.install.started`、`engine.state`、`engine.install.finished`、`engine.install.failed`、`engine.install.cancelled`、`engine.changed`。
+- 前端 `useServerEvents()` 负责把 SSE 映射到 Zustand live store 与 TanStack Query 失效；不要在多个组件里重复创建 EventSource。
+
+### 5.7 设置与用户数据
+
+- 设置保存在 `config/settings.json`，`SettingsStore` 做深合并并原子写；默认值在 `app/config.py` 的 `DEFAULT_SETTINGS`。
+- 设置结构变更时同步更新 `web/src/lib/types.ts` 的 `SettingsFile`。
+- 默认路径：模型 `~/.tela/models`、缓存 `~/.cache/h3`、输出 `~/tela-output`；ComfyUI 自动探测 `~/ComfyUI/models`、`~/Documents/ComfyUI/models`。
+- 引擎环境变量：`TELA_MODELS`、`TELA_CACHE`、`TELA_OUTPUT_DIR`、`COMFYUI_MODELS`、`NO_COLOR`、以及可选 `HTTP_PROXY` / `HTTPS_PROXY`。
+- 路径探测（`/api/fs/probe`）会尝试写一个临时文件判断可写；不要把用户路径限制在某个固定根，除非新需求明确要求。
+- 用户数据、日志、诊断包不要随意删除；卸载逻辑见 5.5。
+
+---
+
+## 6. 后端约定
+
+### 6.1 错误格式
+
+所有业务错误返回：
+
+```json
+{ "error": { "code": "ENGINE_...", "message": "给用户看的中文", "detail": "给排查用的细节" } }
+```
+
+`EngineError` 由 `server.py` 统一处理。新增错误码时同时更新 `_status_for()`：
+
+- `ENGINE_BUSY`、`*_CANCELLED` → 409
+- `ENGINE_NOT_FOUND`、`ENGINE_NO_BACKUP`、`ENGINE_ZIP_MISSING` → 404
+- 下载/上游/冒烟类 → 502
+- 其他 → 400
+
+### 6.2 API
+
+完整表见 `README.md` 的“API 概览”。修改/新增端点时：
+
+- 同步 `README.md` 的 API 表；
+- 同步 `web/src/lib/api.ts` 与 `web/src/lib/types.ts`；
+- 保持返回信封形状稳定（如 `{ engine }`、`{ install }`、`{ check }`、`{ settings }`）；
+- 长操作走后台线程 + SSE，不要阻塞 HTTP 请求。
+
+### 6.3 引擎状态机
+
+`EngineService` 同一时间只允许一个安装/导入：
+
+- 状态：`idle` → `running` → `succeeded` / `failed` / `cancelled`
+- `guard_idle()` 在切换/回滚/校验/删除前调用；忙碌时返回 `ENGINE_BUSY`。
+- 取消通过 `threading.Event` 传递；下载在 chunk 循环检查，解压在条目循环检查。
+- 进度事件会节流；不要移除节流，否则 SSE/前端会被高频日志淹没。
+
+---
+
+## 7. 前端约定
+
+- 使用 `web/src/lib/api.ts` 的 `request()`，不要直接写散落的 `fetch`；错误统一为 `ApiError`，界面展示 `message` + `detail`。
+- 服务端状态用 TanStack Query（`lib/queries.ts`）；UI 状态用 Zustand（`stores/ui.ts`）；实时安装状态用 `stores/live.ts`。
+- 新增页面先接入 `App.tsx` 的 `Route` 与 `Sidebar`；M0 中未实现的功能继续放 `SoonPage`，不要伪造已实现功能。
+- 路由是 hash 路由；不要引入 React Router，也不要依赖服务端 history fallback。
+- 样式使用 `styles.css` 中的设计令牌/类名与 Tailwind v4；保持深色电影感 + 琥珀强调色；正文密度按桌面工具（约 13px）而不是移动端 16px。
+- 图标统一用 `lucide-react`；不要用 emoji 当结构图标；不要引入 MUI/AntD 等重型 UI 套件。
+- 可访问性：Radix 组件、`aria-*`、键盘焦点、Tooltip；新增交互不要只靠 hover。
+- TypeScript 开启 `strict`、`noUnusedLocals`、`noUnusedParameters`；`pnpm build` 必须通过。
+- 没有前端单元测试/Vitest/ESLint 配置；不要声称这些检查已通过。需要新增测试时先补配置。
+
+---
+
+## 8. 测试
+
+```powershell
+python -m pytest -q
+```
+
+测试特点：
+
+- 不需要 GPU、真实 600 MB 引擎或网络。
+- `tests/conftest.py` 用 `make_engine_zip()` 生成带假 `tela.exe` 的 release 结构；monkeypatch `run_capture`，让 `--version` 读取假 exe 里的版本标记。
+- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试。
+
+改引擎安装逻辑时，至少补：
+
+- 缓存命中不重新下载；
+- 成功安装后删除缓存；
+- 失败安装保留缓存且 active 不变；
+- 移动被占用时重试；
+- 重试耗尽后错误包含 source/target；
+- 版本不一致 / 冒烟失败 / 解压失败不污染当前版本。
+
+改前端后至少运行：
+
+```powershell
+cd web
+pnpm exec tsc --noEmit
+pnpm build
+```
+
+打包改动后建议完整跑：
+
+```powershell
+.\build.ps1 -SkipWeb   # 复用已构建前端，重打应用 + 冒烟 + 安装包
+```
+
+并验证：
+
+- 免安装版可启动，标题为 `Tela Studio`。
+- 安装版安装/卸载正常；静默卸载保留用户数据。
+- 有内置引擎时能被发现并激活；无内置引擎时首次启动可下载。
+
+---
+
+## 9. 已知缺口 / 易踩坑
+
+- `settings.engine.keepZip` 目前只是设置结构里的字段，**没有接到** `EngineManager`；实际生效的是环境变量 `TELA_KEEP_ENGINE_ZIP=1`。若要接线，把设置传入引擎层并补测试。
+- `design.md` 中的 SQLite、JobRunner、Downloader、ModelManager、ServeManager、Vitest、Playwright、ruff 等是 M1+ 目标；M0 代码里没有这些模块或配置。
+- 没有 git 仓库；不要假设可以 `git checkout` 回滚。改动前自行备份关键文件。
+- `dist\` 中的 exe/安装包是上次构建的产物；源码或 `web/dist` 改动后不会自动更新。
+- 构建时如果 `dist\TelaStudio\logs\*.log` 被运行中的实例占用，`Remove-Item` 会失败；先关闭应用。
+- 真实引擎更新可能被杀毒软件/索引服务短暂锁定文件；当前实现会重试并保留缓存，但不要因此跳过错误处理。
+- 安装包未签名，SmartScreen 可能拦截；正式发布需要 Authenticode。
+- WebView2 缺失时可用 `--browser` 兜底；安装器支持 `installer\assets\MicrosoftEdgeWebView2Setup.exe` 离线包，但仓库里默认没有该文件。
+- GitHub release 资产名按 `*windows-x86_64.zip` 识别；`SHA256SUMS.txt` 可选。改上游命名规则时要同步 `WINDOWS_ASSET_SUFFIX` 与测试。
+- 引擎包解压上限目前是 3 GiB（`safe_extract_zip` 默认值），与 design.md 早期写的 1.5 GB 不一致；以代码为准。
+
+---
+
+## 10. 修改检查清单
+
+提交/交付前：
+
+- [ ] 版本号四处一致（app / web / build 参数 / NSIS）。
+- [ ] `python -m pytest -q` 全绿。
+- [ ] `cd web; pnpm exec tsc --noEmit` 通过，`pnpm build` 通过。
+- [ ] 涉及后端 API：`README.md` 表、`api.ts`、`types.ts` 已同步。
+- [ ] 涉及引擎：失败不改变 active；缓存只在成功后删除；外部引擎仍只读；补了对应测试。
+- [ ] 涉及打包：`build.ps1` / `installer.nsi` 仍是 UTF-8 BOM；makensis 仍从工作区外临时目录运行；`--windowed` 未改回控制台。
+- [ ] 涉及前端：hash 路由、错误展示、加载/空/失败状态、键盘可访问性都检查过。
+- [ ] 没有手改 `build/`、`dist/`、`web/dist/`、`.devdata/`、`node_modules/`。
+- [ ] 没有把 M1–M6 的占位功能描述成已实现。

@@ -1,0 +1,163 @@
+import clsx from "clsx";
+import {
+  Boxes,
+  ChevronLeft,
+  ChevronRight,
+  Cpu,
+  Images,
+  LayoutDashboard,
+  ListVideo,
+  Server,
+  Settings,
+  Sparkles,
+  Wrench,
+} from "lucide-react";
+import type { ReactNode } from "react";
+import type { Bootstrap } from "../lib/types";
+import type { Route } from "../lib/router";
+import { settingsHash } from "../lib/router";
+import { gb } from "../lib/format";
+import { useUiStore } from "../stores/ui";
+import { BrandMark } from "./Logo";
+import { Tooltip } from "./ui";
+
+interface NavEntry {
+  key: string;
+  label: string;
+  icon: ReactNode;
+  href: string;
+  badge?: string;
+}
+
+const workspaceNav: NavEntry[] = [
+  { key: "generate", label: "生成", icon: <Sparkles size={17} />, href: "#/soon/generate", badge: "M1" },
+  { key: "queue", label: "队列", icon: <ListVideo size={17} />, href: "#/soon/queue", badge: "M2" },
+  { key: "library", label: "作品库", icon: <Images size={17} />, href: "#/soon/library", badge: "M2" },
+  { key: "assets", label: "资产", icon: <Boxes size={17} />, href: "#/soon/assets", badge: "M3" },
+  { key: "tools", label: "工具", icon: <Wrench size={17} />, href: "#/soon/tools", badge: "M5" },
+];
+
+const systemNav: NavEntry[] = [
+  { key: "serve", label: "服务", icon: <Server size={17} />, href: "#/soon/serve", badge: "M6" },
+  { key: "settings", label: "设置", icon: <Settings size={17} />, href: settingsHash("general") },
+];
+
+export function Sidebar({
+  route,
+  bootstrap,
+  onNavigate,
+}: {
+  route: Route;
+  bootstrap: Bootstrap;
+  onNavigate: (hash: string) => void;
+}) {
+  const collapsed = useUiStore((state) => state.sidebarCollapsed);
+  const toggle = useUiStore((state) => state.toggleSidebar);
+  const engine = bootstrap.engine.active;
+  const readiness = bootstrap.hardware.readiness;
+
+  const renderItem = (item: NavEntry) => {
+    const active =
+      (route.name === "soon" && route.key === item.key) ||
+      (item.key === "settings" && route.name === "settings") ||
+      (item.key === "overview" && route.name === "overview");
+    const content = (
+      <button
+        key={item.key}
+        type="button"
+        className={clsx("nav-item", active && "is-active", collapsed && "is-icon-only")}
+        onClick={() => onNavigate(item.href)}
+        aria-current={active ? "page" : undefined}
+      >
+        <span className="nav-icon">{item.icon}</span>
+        {!collapsed && <span className="nav-label">{item.label}</span>}
+        {!collapsed && item.badge && <span className="nav-badge">{item.badge}</span>}
+      </button>
+    );
+    return collapsed ? (
+      <Tooltip key={item.key} content={`${item.label}${item.badge ? ` · ${item.badge}` : ""}`} side="right">
+        {content}
+      </Tooltip>
+    ) : (
+      content
+    );
+  };
+
+  return (
+    <aside className={clsx("sidebar", collapsed && "is-collapsed")}>
+      <div className="sidebar-head">
+        <button type="button" className="brand" onClick={() => onNavigate("#/")} aria-label="回到总览">
+          <BrandMark />
+          {!collapsed && (
+            <span className="brand-text">
+              <span className="brand-name">Tela Studio</span>
+              <span className="brand-sub">Local H3 Workbench</span>
+            </span>
+          )}
+        </button>
+      </div>
+
+      <nav className="sidebar-nav" aria-label="主导航">
+        <div className="nav-group">
+          {!collapsed && <div className="nav-group-title">工作区</div>}
+          <button
+            type="button"
+            className={clsx("nav-item", route.name === "overview" && "is-active", collapsed && "is-icon-only")}
+            onClick={() => onNavigate("#/")}
+            aria-current={route.name === "overview" ? "page" : undefined}
+          >
+            <span className="nav-icon">
+              <LayoutDashboard size={17} />
+            </span>
+            {!collapsed && <span className="nav-label">总览</span>}
+            {!collapsed && <span className="nav-badge is-dot" aria-hidden />}
+          </button>
+          {workspaceNav.map(renderItem)}
+        </div>
+        <div className="nav-group">
+          {!collapsed && <div className="nav-group-title">系统</div>}
+          {systemNav.map(renderItem)}
+        </div>
+      </nav>
+
+      <div className="sidebar-foot">
+        {!collapsed ? (
+          <>
+            <button type="button" className="sidebar-status" onClick={() => onNavigate(settingsHash("engine"))}>
+              <span className="sidebar-status-row">
+                <Cpu size={14} />
+                <span className="truncate">{bootstrap.hardware.gpu.name || "未检测到 GPU"}</span>
+              </span>
+              <span className="sidebar-status-meta">
+                {bootstrap.hardware.gpu.smArch || "—"} · {gb(bootstrap.hardware.gpu.memoryMb)}
+              </span>
+            </button>
+            <button type="button" className="sidebar-status" onClick={() => onNavigate(settingsHash("engine"))}>
+              <span className="sidebar-status-row">
+                <span className={clsx("status-dot", readiness.level === "ok" ? "is-ok" : readiness.level === "warn" ? "is-warn" : "is-error")} />
+                <span className="truncate">{engine ? `tela ${engine.version}` : "未安装引擎"}</span>
+              </span>
+              <span className="sidebar-status-meta">
+                {engine ? (bootstrap.engine.external ? "外部链接" : "版本管理已启用") : "前往设置安装"}
+              </span>
+            </button>
+          </>
+        ) : (
+          <div className="sidebar-foot-dots">
+            <span className={clsx("status-dot", readiness.level === "ok" ? "is-ok" : readiness.level === "warn" ? "is-warn" : "is-error")} />
+            <span className={clsx("status-dot", engine ? "is-ok" : "is-error")} />
+          </div>
+        )}
+        <button
+          type="button"
+          className="collapse-btn"
+          onClick={toggle}
+          aria-label={collapsed ? "展开侧边栏" : "折叠侧边栏"}
+        >
+          {collapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}
+          {!collapsed && <span>折叠</span>}
+        </button>
+      </div>
+    </aside>
+  );
+}

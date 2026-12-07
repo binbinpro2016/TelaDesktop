@@ -1,0 +1,116 @@
+import type {
+  ApiErrorBody,
+  Bootstrap,
+  Capabilities,
+  DoctorResult,
+  EngineCheck,
+  EngineEnvelope,
+  Hardware,
+  ProbeResult,
+  SettingsPublic,
+} from "./types";
+
+export class ApiError extends Error {
+  code: string;
+  detail: string;
+  status: number;
+
+  constructor(message: string, code = "INTERNAL", detail = "", status = 0) {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+    this.detail = detail;
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const response = await fetch(path, { ...init, headers, credentials: "same-origin" });
+  const text = await response.text();
+  let payload: unknown = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = text;
+    }
+  }
+  if (!response.ok) {
+    const body = payload as ApiErrorBody | null;
+    const error = body && typeof body === "object" && "error" in body ? body.error : null;
+    throw new ApiError(
+      error?.message || `请求失败（HTTP ${response.status}）`,
+      error?.code || "HTTP_ERROR",
+      error?.detail || (typeof payload === "string" ? payload : ""),
+      response.status,
+    );
+  }
+  return payload as T;
+}
+
+export const api = {
+  bootstrap: () => request<Bootstrap>("/api/bootstrap"),
+  hardware: (refresh = false) => request<Hardware>(`/api/system/hardware${refresh ? "?refresh=1" : ""}`),
+  doctor: (refresh = false) => request<DoctorResult>(`/api/system/doctor${refresh ? "?refresh=1" : ""}`),
+  engine: () => request<EngineEnvelope>("/api/engine"),
+  checkUpdate: (force = true) =>
+    request<{ check: EngineCheck }>("/api/engine/check", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+  install: (payload: { version?: string; zipPath?: string; expectedVersion?: string }) =>
+    request<{ install: EngineEnvelope["install"] }>("/api/engine/install", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  cancelInstall: () =>
+    request<{ install: EngineEnvelope["install"] }>("/api/engine/install/cancel", { method: "POST" }),
+  activate: (version: string) =>
+    request<{ engine: EngineEnvelope["engine"] }>("/api/engine/activate", {
+      method: "POST",
+      body: JSON.stringify({ version }),
+    }),
+  rollback: () => request<{ engine: EngineEnvelope["engine"] }>("/api/engine/rollback", { method: "POST" }),
+  verify: (version?: string) =>
+    request<{ verify: { ok: boolean; version: string; expected: string; output: string }; engine: EngineEnvelope["engine"] }>(
+      "/api/engine/verify",
+      { method: "POST", body: JSON.stringify(version ? { version } : {}) },
+    ),
+  removeVersion: (version: string) =>
+    request<{ engine: EngineEnvelope["engine"] }>(`/api/engine/versions/${encodeURIComponent(version)}`, {
+      method: "DELETE",
+    }),
+  capabilities: (version?: string, refresh = false) =>
+    request<{ capabilities: Capabilities }>(
+      `/api/engine/capabilities?${new URLSearchParams({
+        ...(version ? { version } : {}),
+        ...(refresh ? { refresh: "1" } : {}),
+      })}`,
+    ),
+  settings: () => request<SettingsPublic>("/api/settings"),
+  saveSettings: (patch: Record<string, unknown>) =>
+    request<{ settings: SettingsPublic["settings"]; resolved: SettingsPublic["resolved"]; env: Record<string, string> }>(
+      "/api/settings",
+      { method: "PUT", body: JSON.stringify({ patch }) },
+    ),
+  pick: (payload: { kind: "file" | "dir" | "save"; title?: string; initialDir?: string; filters?: { label: string; pattern: string }[]; defaultName?: string }) =>
+    request<{ paths: string[] }>("/api/fs/pick", { method: "POST", body: JSON.stringify(payload) }),
+  probe: (path: string) => request<ProbeResult>("/api/fs/probe", { method: "POST", body: JSON.stringify({ path }) }),
+  reveal: (path: string) => request<{ ok: boolean }>("/api/fs/reveal", { method: "POST", body: JSON.stringify({ path }) }),
+  openPath: (path: string) => request<{ ok: boolean }>("/api/fs/open", { method: "POST", body: JSON.stringify({ path }) }),
+  openExternal: (url: string) =>
+    request<{ ok: boolean }>("/api/system/open-external", { method: "POST", body: JSON.stringify({ url }) }),
+  diagnostics: (options?: { includeSettings?: boolean; includeLogs?: boolean }) =>
+    request<{ path: string; sizeBytes: number; createdAt: string }>("/api/system/diagnostics", {
+      method: "POST",
+      body: JSON.stringify(options || {}),
+    }),
+  logs: (file = "", lines = 200) =>
+    request<{ file: string; path?: string; lines: string[]; sizeBytes?: number }>(
+      `/api/logs/tail?${new URLSearchParams({ file, lines: String(lines) })}`,
+    ),
+};

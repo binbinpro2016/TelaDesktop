@@ -1,0 +1,33 @@
+Tela Studio
+Copyright (c) 2026 Tela Studio Project
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+Tela Studio bundles or downloads the following third-party components:
+
+  * tela inference engine — see the license distributed with the engine
+    (https://github.com/sfumato-ai/tela).
+  * Microsoft Edge WebView2 Runtime — subject to the Microsoft Edge
+    WebView2 Runtime license terms.
+  * Python runtime and Python packages (FastAPI, uvicorn, pywebview/WebView2,
+    and their dependencies) — each under its own license.
+
+Models, outputs and caches created by the user are not part of this package.

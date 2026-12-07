@@ -1,0 +1,230 @@
+from __future__ import annotations
+
+import json
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import server as server_module
+from app.config import SettingsStore
+from app.engine import EngineManager
+from app.events import EventBus
+from app.server import AppContext, create_app
+from app.services import EngineService
+from tests.conftest import make_engine_zip
+
+TOKEN = "test-token"
+
+
+def fake_hardware() -> dict:
+    return {
+        "gpu": {
+            "present": True,
+            "name": "NVIDIA GeForce RTX 5090",
+            "driver": "621.47",
+            "memoryMb": 32607,
+            "computeCap": 12.0,
+            "smArch": "sm_120",
+            "deviceCount": 1,
+            "source": "test",
+            "notes": [],
+        },
+        "driverCudaCeiling": "13.5",
+        "host": {"totalMb": 65536, "availableMb": 50000, "loadPercent": 12.0},
+        "readiness": {
+            "supported": True,
+            "level": "ok",
+            "title": "就绪",
+            "detail": "硬件满足 tela 要求",
+            "reasons": [],
+        },
+        "platform": {"os": "Windows 11", "python": "3.14"},
+    }
+
+
+@pytest.fixture()
+def app_env(tmp_path: Path, monkeypatch, fake_probe):
+    monkeypatch.setenv("TELA_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(server_module, "collect_hardware", fake_hardware)
+
+    settings = SettingsStore(tmp_path / "config" / "settings.json")
+    engine = EngineManager(root=tmp_path / "engines" / "tela")
+    bus = EventBus()
+    service = EngineService(engine, bus)
+    ctx = AppContext(
+        settings=settings,
+        engine=engine,
+        bus=bus,
+        service=service,
+        token=TOKEN,
+        port=8791,
+    )
+    app = create_app(ctx)
+    with TestClient(app) as client:
+        yield client, ctx, tmp_path
+
+
+def test_requires_session_cookie(app_env) -> None:
+    client, _ctx, _tmp = app_env
+    assert client.get("/api/bootstrap").status_code == 403
+    # Loading the SPA issues the HttpOnly session cookie.
+    assert client.get("/").status_code == 200
+    assert client.get("/api/bootstrap").status_code == 200
+
+
+def test_bootstrap_shape(app_env) -> None:
+    client, ctx, _tmp = app_env
+    client.get("/")
+    payload = client.get("/api/bootstrap").json()
+
+    assert payload["app"]["name"] == "Tela Studio"
+    assert payload["app"]["port"] == 8791
+    assert payload["hardware"]["gpu"]["smArch"] == "sm_120"
+    assert payload["engine"]["active"] is None
+    assert payload["engine"]["installable"] is True
+    assert payload["firstRun"] is True
+    assert payload["features"]["generation"] is False
+    assert payload["settings"]["resolved"]["dataRoot"].endswith("data")
+
+
+def test_settings_patch_deep_merges(app_env) -> None:
+    client, _ctx, tmp_path = app_env
+    client.get("/")
+    models = tmp_path / "models"
+
+    response = client.put(
+        "/api/settings",
+        json={"patch": {"ui": {"onboarded": True}, "paths": {"models": str(models)}}},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["settings"]["ui"]["onboarded"] is True
+    assert body["settings"]["ui"]["language"] == "zh-CN"
+    assert body["settings"]["engine"]["channel"] == "stable"
+    assert body["resolved"]["models"] == str(models)
+
+    bootstrap = client.get("/api/bootstrap").json()
+    assert bootstrap["firstRun"] is False
+
+
+def test_engine_install_endpoint_runs_pipeline(app_env) -> None:
+    client, ctx, tmp_path = app_env
+    client.get("/")
+    zip_path = make_engine_zip(tmp_path / "tela-1.0.0.zip", "1.0.0")
+
+    response = client.post("/api/engine/install", json={"zipPath": str(zip_path)})
+    assert response.status_code == 200
+    assert response.json()["install"]["state"] == "running"
+
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        state = client.get("/api/engine").json()
+        if state["install"]["state"] != "running":
+            break
+        time.sleep(0.05)
+
+    assert state["install"]["state"] == "succeeded", state["install"]
+    assert state["engine"]["active"]["version"] == "1.0.0"
+    assert state["engine"]["active"]["exists"] is True
+
+
+def test_engine_install_rejects_symlink_zip(app_env) -> None:
+    client, _ctx, tmp_path = app_env
+    client.get("/")
+    bad = tmp_path / "evil.zip"
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr("../escape.txt", "nope")
+
+    response = client.post("/api/engine/install", json={"zipPath": str(bad)})
+    assert response.status_code == 200
+
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        state = client.get("/api/engine").json()["install"]
+        if state["state"] != "running":
+            break
+        time.sleep(0.05)
+
+    assert state["state"] == "failed"
+    assert state["error"]["code"] == "ENGINE_EXTRACT_FAILED"
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def test_verify_accepts_empty_payload(app_env) -> None:
+    client, ctx, tmp_path = app_env
+    client.get("/")
+    manager = ctx.engine
+    manager.install_zip(make_engine_zip(tmp_path / "tela-1.0.0.zip", "1.0.0"))
+
+    response = client.post("/api/engine/verify", json={})
+    assert response.status_code == 200
+    assert response.json()["verify"]["ok"] is True
+    assert response.json()["verify"]["version"] == "1.0.0"
+
+
+def test_error_envelope_for_missing_engine(app_env) -> None:
+    client, _ctx, _tmp = app_env
+    client.get("/")
+    response = client.post("/api/engine/verify", json={})
+    assert response.status_code == 404
+    error = response.json()["error"]
+    assert error["code"] == "ENGINE_NOT_FOUND"
+    assert error["message"]
+
+
+def test_external_engine_blocks_install(tmp_path: Path, monkeypatch, fake_probe) -> None:
+    monkeypatch.setenv("TELA_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(server_module, "collect_hardware", fake_hardware)
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "tela.exe").write_text("0.4.27")
+
+    settings = SettingsStore(tmp_path / "config" / "settings.json")
+    engine = EngineManager(root=tmp_path / "engines", external_dir=external)
+    bus = EventBus()
+    ctx = AppContext(
+        settings=settings,
+        engine=engine,
+        bus=bus,
+        service=EngineService(engine, bus),
+        token=TOKEN,
+        port=8792,
+        external_engine=True,
+    )
+    with TestClient(create_app(ctx)) as client:
+        client.get("/")
+        response = client.post("/api/engine/install", json={"version": "1.0.0"})
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "ENGINE_LINKED"
+        assert client.get("/api/bootstrap").json()["features"]["engineManagement"] is False
+
+
+def test_diagnostics_zip(app_env) -> None:
+    client, _ctx, _tmp = app_env
+    client.get("/")
+    response = client.post("/api/system/diagnostics", json={"includeSettings": True, "includeLogs": False})
+    assert response.status_code == 200
+    target = Path(response.json()["path"])
+    assert target.is_file()
+    with zipfile.ZipFile(target) as zf:
+        names = set(zf.namelist())
+        assert {"meta.json", "settings.redacted.json", "doctor.json", "README.txt"} <= names
+
+
+def test_logs_tail_empty(app_env) -> None:
+    client, _ctx, _tmp = app_env
+    client.get("/")
+    response = client.get("/api/logs/tail?lines=50")
+    assert response.status_code == 200
+    assert response.json()["lines"] == []
+
+
+def test_spa_is_served(app_env) -> None:
+    client, _ctx, _tmp = app_env
+    response = client.get("/")
+    assert response.status_code == 200
+    assert '<div id="root">' in response.text
+    assert "Content-Security-Policy" in response.headers

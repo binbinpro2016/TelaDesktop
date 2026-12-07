@@ -1,0 +1,163 @@
+"""Filesystem layout for Tela Studio.
+
+Frozen layout (per-user install)::
+
+    %LOCALAPPDATA%\\TelaStudio\\
+        TelaStudio.exe
+        _internal\\            PyInstaller onedir payload
+        engines\\tela\\...     managed engine versions
+        config\\ jobs\\ library\\ logs\\
+
+Source layout uses ``<repo>/.devdata`` for the same tree, overridable with
+``TELA_DATA_DIR``.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+APP_NAME = "TelaStudio"
+APP_TITLE = "Tela Studio"
+APP_ID = "TelaStudio"
+
+ENGINE_ID = "tela"
+
+
+def is_frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def app_dir() -> Path:
+    """Directory that contains the executable (install root when frozen)."""
+    if is_frozen():
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def install_root() -> Path:
+    override = os.environ.get("TELA_INSTALL_ROOT")
+    if override:
+        return Path(override).expanduser().resolve()
+    return app_dir()
+
+
+def data_root() -> Path:
+    """Writable per-user data root.
+
+    Frozen builds install per-user, so the install root doubles as the data
+    root. Source runs keep data inside the repo for easy inspection.
+    """
+    override = os.environ.get("TELA_DATA_DIR")
+    if override:
+        return Path(override).expanduser().resolve()
+    if is_frozen():
+        return install_root()
+    return install_root() / ".devdata"
+
+
+def engine_root() -> Path:
+    return data_root() / "engines" / ENGINE_ID
+
+
+def engine_versions_dir() -> Path:
+    return engine_root() / "versions"
+
+
+def engine_state_path() -> Path:
+    return engine_root() / "state.json"
+
+
+def engine_downloads_dir() -> Path:
+    return engine_root() / ".downloads"
+
+
+def engine_staging_dir() -> Path:
+    return engine_root() / ".staging"
+
+
+def engine_trash_dir() -> Path:
+    return engine_root() / ".trash"
+
+
+def config_dir() -> Path:
+    return data_root() / "config"
+
+
+def settings_path() -> Path:
+    return config_dir() / "settings.json"
+
+
+def secrets_path() -> Path:
+    return config_dir() / "secrets.dat"
+
+
+def capabilities_dir() -> Path:
+    return config_dir() / "capabilities"
+
+
+def instance_path() -> Path:
+    return config_dir() / "instance.json"
+
+
+def logs_dir() -> Path:
+    return data_root() / "logs"
+
+
+def webview_data_dir() -> Path:
+    return data_root() / "webview"
+
+
+def resource_root() -> Path:
+    """Read-only bundled resources (PyInstaller ``_MEIPASS`` when frozen)."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass)
+    return app_dir()
+
+
+def web_dist() -> Path:
+    bundled = resource_root() / "web" / "dist"
+    if bundled.is_dir():
+        return bundled
+    return app_dir() / "web" / "dist"
+
+
+def home_models_dir() -> Path:
+    return Path.home() / ".tela" / "models"
+
+
+def home_cache_dir() -> Path:
+    return Path.home() / ".cache" / "h3"
+
+
+def home_output_dir() -> Path:
+    return Path.home() / "tela-output"
+
+
+def comfyui_candidates() -> list[Path]:
+    home = Path.home()
+    return [
+        home / "ComfyUI" / "models",
+        home / "Documents" / "ComfyUI" / "models",
+    ]
+
+
+def ensure_runtime_dirs() -> None:
+    for p in (
+        data_root(),
+        config_dir(),
+        capabilities_dir(),
+        logs_dir(),
+        engine_root(),
+        engine_versions_dir(),
+        engine_downloads_dir(),
+        engine_staging_dir(),
+        engine_trash_dir(),
+    ):
+        p.mkdir(parents=True, exist_ok=True)
+
+
+def display_path(path: Path | str) -> str:
+    return str(path)
