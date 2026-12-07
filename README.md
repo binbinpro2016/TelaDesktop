@@ -216,6 +216,7 @@ jobs\ library\
 | POST | `/api/media/probe` | 素材探测（类型、尺寸、时长） |
 | GET | `/api/media/preview?path=` | 白名单内媒体流（图片 / 视频 / 音频） |
 | POST | `/api/jobs` | 校验通过后入队，返回 `{ job }` |
+| POST | `/api/jobs/batch` | 同一 Spec 按递增 seed 批量入队（≤50），返回 `{ jobs }` |
 | GET | `/api/jobs?status=&limit=` | 队列列表（可按状态过滤） |
 | GET | `/api/jobs/{id}` | 任务详情（含 spec、argv、诊断） |
 | GET | `/api/jobs/{id}/logs?after=&limit=` | 增量日志分页 |

@@ -6,13 +6,13 @@
 2. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
 3. `features.md` —— 产品功能清单与 MVP 边界。
 
-当前仓库处于 **M1-E（整体验收，已完成）**：M1-A/B/C/D 全部交付，版本升到 **`0.2.0`**。假引擎闭环由自动化测试覆盖；真实 `tela 0.4.27` 以外部链接验证了 doctor 与命令预览。**未验证**：真实出片（本机无模型，doctor 报 `MODELS_MISSING`）、不支持硬件的启动阻断（本机只有 RTX 5090）。下一个里程碑是 M2（资产与全模式）。
+当前仓库处于 **M2 完结**：M1 全链路 + M2 的模型资产页、引擎互斥、显存/耗时预估、批量 seed、任务通知与启动检查更新均已交付，版本 **`0.3.0`**。下载中心（M2-C）按决定**推后**，界面上相关入口统一标注为「后续里程碑」。**未验证**：真实出片（本机无模型，doctor 报 `MODELS_MISSING`）、不支持硬件的启动阻断（本机只有 RTX 5090）。
 
 ---
 
 ## 1. 当前状态（2026-12-07）
 
-- 应用版本：`0.2.0`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
+- 应用版本：`0.3.0`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
 - 已完成：
   - WebView2 桌面外壳（pywebview + edgechromium），失败时降级到默认浏览器。
   - FastAPI 本地 API、会话 Cookie、Origin 白名单、CSP、单实例、日志、SSE。
@@ -26,17 +26,21 @@
   - M1-D：`app/library.py` 作品库索引（SQLite + 元数据旁车 + 收藏标签）、`app/thumbs.py` GDI+ 缩略图与磁盘缓存；`/api/files/*`（Range 流 / 缩略图 / meta，只放行索引内路径）、`/api/library*`（列表过滤、详情、PATCH、删除、重扫、取归一化 spec）；`#/library` 作品库页与一键复现；启动时自动扫描索引。
   - M1-E：整体验收通过，版本升到 `0.2.0`；真实 `tela 0.4.27` 外部链接验证 doctor 与命令预览，历史 mp4 被正确索引（video / 704×1280 / 5.167s）。
   - M2-A：`#/assets` 模型资产页（按角色分组、精度/量化徽标、空角色与关键缺失提示、定位/复制路径、ComfyUI 目录只读说明、重新扫描）；bootstrap `features.models = true`；同时清理了 M0/M1 遗留的过时占位文案（Soon 仅保留 tools/serve、Overview/Onboarding/设置页口径同步）。
+  - M2-B：引擎安装/切换/回滚/校验/删除在**有任务运行**时返回 409 `ENGINE_BUSY`（`_assert_no_running_job`），避免切换引擎打断渲染。
+  - M2-D：`app/estimate.py` 显存/耗时预估（按量化档位与像素/帧数估算，`/api/validate` 返回 `estimate`，工作台底部显示胶囊）；`POST /api/jobs/batch` 批量 seed 入队（上限 50，整批共用一次 `prepare_spec`，任一条阻断则整批拒绝）。
+  - M2-E：`job.finished/failed/cancelled` 的应用内通知；启动时检查引擎更新（`ui.checkOnStart`，默认开，走 12h 缓存，只提示不自动安装）。
 - 验证状态（最近一次）：
-  - `python -m pytest -q`：**314 passed**（连续 3 次全绿）。
+  - `python -m pytest -q`：**326 passed**（连续 3 次全绿）。
   - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
   - 端到端（假引擎）：成功 / OOM 诊断 / 取消 / 重试 / 中断恢复 / 复现 六条路径。
   - 真实引擎：doctor 返回（驱动/CUDA/ffmpeg ok，`models` 为 warn `MODELS_MISSING`）；`--version` = `sfumato tela 0.4.27 (abi v2)`。
   - 安装包：静默安装 / 静默卸载保留用户数据 已验证。
+  - M2 新增：预估随帧数/步数/分辨率/精度单调变化并有上限分级；批量 seed 序列与上限夹取；引擎互斥 5 个端点全部 409。
 - 产物（最近一次打包：产品改名 Tela Desktop + 新图标）：
   - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版。
-  - `dist\TelaDesktop-Setup-0.2.0.exe` —— NSIS 安装包。
-  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.2.0.exe` —— 工作区外的发布副本。
-- **当前目录是 git 仓库。** M1-A/B/C/D/E 均以 `M1-x:` 前缀提交在 `main` 之上。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
+  - `dist\TelaDesktop-Setup-0.3.0.exe` —— NSIS 安装包。
+  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.0.exe` —— 工作区外的发布副本。
+- **当前目录是 git 仓库。** M1-A/B/C/D/E 与 M2-A/B/D/E 均以里程碑前缀提交在 `main` 之上。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
 
 ---
@@ -354,7 +358,7 @@ python -m pytest -q
 
 - 不需要 GPU、真实 600 MB 引擎或网络。
 - `tests/conftest.py` 用 `make_engine_zip()` 生成带假 `tela.exe` 的 release 结构；monkeypatch `run_capture`，让 `--version` 读取假 exe 里的版本标记。
-- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、27 条校验规则、Spec/模型/校验/命令 API；M1-B 另含草稿存储（id 校验、体积上限、损坏容忍、往返）、媒体探测（PNG/JPEG/GIF/BMP 头解析、缺失/未知类型）、预览白名单（允许根、原生选择记忆、跨根拒绝、草稿引用回灌）、草稿与媒体 API；M1-C 另含进度解析（step/frame/百分比、不伪造、不越界）、失败诊断（9 类映射 + 未知回退 + 取消退出码）、任务存储（快照/日志序号/分页/恢复/索引重建/同秒排序/并发读写不 404/UTC 耗时）、JobRunner（成功/OOM/参数错/取消/排队取消/串行/缺引擎/重试/阻断/事件/关闭清理）、jobs API（形状/鉴权/校验 400/取消 409/重试新 id）；M1-D 另含作品库存储（增量扫描/幂等/隐藏文件跳过/缺失清理/收藏标签/搜索/删除语义/旁车/spec 往返/路径白名单）、files API（Range 206、缩略图缓存命中、非图片 415、越权 403）、library API（列表/详情/收藏/删除/spec 归一化与 409）。
+- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、27 条校验规则、Spec/模型/校验/命令 API；M1-B 另含草稿存储（id 校验、体积上限、损坏容忍、往返）、媒体探测（PNG/JPEG/GIF/BMP 头解析、缺失/未知类型）、预览白名单（允许根、原生选择记忆、跨根拒绝、草稿引用回灌）、草稿与媒体 API；M1-C 另含进度解析（step/frame/百分比、不伪造、不越界）、失败诊断（9 类映射 + 未知回退 + 取消退出码）、任务存储（快照/日志序号/分页/恢复/索引重建/同秒排序/并发读写不 404/UTC 耗时）、JobRunner（成功/OOM/参数错/取消/排队取消/串行/缺引擎/重试/阻断/事件/关闭清理）、jobs API（形状/鉴权/校验 400/取消 409/重试新 id）；M1-D 另含作品库存储（增量扫描/幂等/隐藏文件跳过/缺失清理/收藏标签/搜索/删除语义/旁车/spec 往返/路径白名单）、files API（Range 206、缩略图缓存命中、非图片 415、越权 403）、library API（列表/详情/收藏/删除/spec 归一化与 409）；M2 另含显存/耗时预估（帧数/步数/分辨率/精度的单调性与上限分级、畸形输入回退）、批量 seed（序列/上限夹取/阻断整批拒绝/缺少 spec）、引擎互斥（运行中 409、结束后放行）。
 
 改引擎安装逻辑时，至少补：
 
@@ -395,9 +399,11 @@ pnpm build
 - 作品库索引的**文件访问白名单只认索引行**（外加任务产物）：手工放进输出目录的文件必须先 `scan` 才可流式访问，否则 403。
 - `.ps1` / `.bat` 命令导出仍未接写文件端点（只能复制）。
 - 素材拖放导入未实现：WebView2 的 HTML5 drop 拿不到真实本地路径，统一走原生选择对话框。
+- **M2-C 下载中心未做**（按决定推后）：模型下载、断点续传、SHA256 校验、镜像与离线导入都没有实现，界面上的「下载」入口统一标为「后续里程碑」，不要把它描述成可用。
+- **两个设置项仍是占位**：任务运行时阻止系统休眠（需 `SetThreadExecutionState`）、记住上次打开页面。它们在设置页标注为「后续」。
 - **真实出片未验证**：本机 `~/.tela/models` 与常见 ComfyUI 目录都没有模型文件，`tela doctor` 报 `MODELS_MISSING`，因此 features.md §12-1（首次闭环出 mp4）无法验证；§12-2（不支持的硬件启动阻断）也因为只有 RTX 5090 无法验证。拿到模型后需要补跑一次真实 16.82 MP 静图。
 - 真实 tela 的进度输出格式未在真机验证：`jobprobe` 只认 `step n/m`、`frame n/m`、`NN %`；如果上游格式不同，进度会显示为「未知」而不是错误百分比。真实引擎接上后需要校准一次。
-- 当前是 git 仓库，`main` 已包含 M1-A / M1-B / M1-C / M1-D；不要假设可以随意 `git checkout` 回滚未提交改动。
+- 当前是 git 仓库，`main` 已包含 M1-A..E 与 M2-A/B/D/E；不要假设可以随意 `git checkout` 回滚未提交改动。
 - `dist\` 中的 exe/安装包是上次构建的产物；源码或 `web/dist` 改动后不会自动更新。
 - 构建时如果 `dist\TelaDesktop\logs\*.log` 被运行中的实例占用，`Remove-Item` 会失败；先关闭应用。
 - 真实引擎更新可能被杀毒软件/索引服务短暂锁定文件；当前实现会重试并保留缓存，但不要因此跳过错误处理。

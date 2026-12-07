@@ -120,7 +120,7 @@ export function OverviewPage({
           )}
           <div className="readiness-hint">
             <Sparkles size={14} />
-            <span>生成、队列与作品库均已可用 · 模型下载在 M2 提供</span>
+            <span>生成、队列、作品库与资产扫描均已可用 · 模型下载在后续里程碑提供</span>
           </div>
         </div>
         <div className="readiness-actions">
@@ -340,7 +340,7 @@ export function OverviewPage({
                 description={
                   modelsReady
                     ? `${doctor?.models?.checkpoints.length ?? 0} 个 DiT · 文本编码器就绪`
-                    : "尚未检测到完整模型；可在「资产」页查看扫描结果（下载在 M2 提供）"
+                    : "尚未检测到完整模型；可在「资产」页查看扫描结果（下载器在后续里程碑提供）"
                 }
                 action={!modelsReady && <Badge tone="neutral">M2</Badge>}
               />
@@ -414,7 +414,7 @@ export function OverviewPage({
 
       <InlineAlert tone="info" title="当前能力">
         WebView2 桌面外壳、本地 API/SSE、硬件与 doctor 检测、引擎管理，以及生成工作台、任务队列与作品库均已可用。
-        模型下载中心与更多生成模式属于 M2。
+        模型下载中心已排入后续里程碑。
       </InlineAlert>
     </div>
   );

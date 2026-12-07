@@ -98,7 +98,7 @@ export function GeneralSettings({ bootstrap }: { bootstrap: Bootstrap }) {
               >
                 <option value="overview">总览</option>
                 <option value="last" disabled>
-                  上次打开的页面（M1）
+                  上次打开的页面（后续）
                 </option>
               </Select>
               <span className="field-hint">当前版本固定进入总览；记住上次页面与生成工作台入口属于后续里程碑。</span>
@@ -128,9 +128,9 @@ export function GeneralSettings({ bootstrap }: { bootstrap: Bootstrap }) {
             <div className="setting-row is-static">
               <div className="setting-row-text">
                 <span className="setting-label">任务运行时阻止系统休眠</span>
-                <span className="setting-desc">长任务防止系统睡眠中断，可在 M2 配置。</span>
+                <span className="setting-desc">长任务防止系统睡眠中断，尚未实现。</span>
               </div>
-              <Badge tone="neutral">M2</Badge>
+              <Badge tone="neutral">后续</Badge>
             </div>
           </div>
         </CardBody>
@@ -164,11 +164,11 @@ export function GeneralSettings({ bootstrap }: { bootstrap: Bootstrap }) {
           <CardBody>
             <div className="shortcut-list">
               <ShortcutRow keys="Ctrl + Enter" label="开始生成" hint="仅工作台" />
-              <ShortcutRow keys="Ctrl + K" label="命令面板" hint="M2" disabled />
+              <ShortcutRow keys="Ctrl + K" label="命令面板" hint="后续" disabled />
               <ShortcutRow keys="Ctrl + ," label="打开设置" />
-              <ShortcutRow keys="Ctrl + Shift + L" label="日志抽屉" hint="M2" disabled />
+              <ShortcutRow keys="Ctrl + Shift + L" label="日志抽屉" hint="后续" disabled />
               <ShortcutRow keys="F5" label="刷新当前数据" />
-              <ShortcutRow keys="Ctrl + 1…7" label="切换页面" hint="M2" disabled />
+              <ShortcutRow keys="Ctrl + 1…7" label="切换页面" hint="后续" disabled />
             </div>
           </CardBody>
           <CardFooter>
@@ -358,7 +358,7 @@ export function AboutSettings({ bootstrap }: { bootstrap: Bootstrap }) {
               每个任务记录引擎版本、参数与命令行；作品库的「一键复现」可把参数还原回工作台。
             </AboutItem>
             <AboutItem icon={<Info size={16} />} title="引擎与模型分离">
-              应用只驱动引擎，不内置模型权重；模型文件由你自己的模型根提供（下载中心在 M2 提供）。
+              应用只驱动引擎，不内置模型权重；模型文件由你自己的模型根提供；下载中心在后续里程碑提供。
             </AboutItem>
             <AboutItem icon={<BadgeInfo size={16} />} title="第三方组件">
               tela（上游）、FFmpeg（LGPL 构建，仅用于缩略图与媒体探测）、React、FastAPI、pywebview。

@@ -122,7 +122,7 @@ export function AssetsPage({
 
       {catalog?.exists && catalog.count === 0 && (
         <InlineAlert tone="warn" title="模型根里没有模型文件">
-          把 DiT / VAE / LoRA 放进对应子目录后点「重新扫描」。下载中心将在 M2-B 提供。
+          把 DiT / VAE / LoRA 放进对应子目录后点「重新扫描」。下载中心在后续里程碑提供。
         </InlineAlert>
       )}
 
@@ -228,7 +228,7 @@ export function AssetsPage({
         </CardBody>
         <CardFooter>
           <TriangleAlert size={13} className="muted" />
-          <span className="muted small">模型文件不随应用分发；下载器与断点续传将在 M2-B 提供。</span>
+          <span className="muted small">模型文件不随应用分发；下载器与断点续传在后续里程碑提供。</span>
         </CardFooter>
       </Card>
     </div>
