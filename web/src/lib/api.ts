@@ -1,13 +1,21 @@
 import type {
   ApiErrorBody,
+  AssetProbe,
   Bootstrap,
   Capabilities,
   DoctorResult,
+  Draft,
+  DraftSummary,
   EngineCheck,
   EngineEnvelope,
   Hardware,
+  ModelCatalog,
+  PreviewResult,
   ProbeResult,
   SettingsPublic,
+  Spec,
+  SpecModeMeta,
+  SpecValidation,
 } from "./types";
 
 export class ApiError extends Error {
@@ -113,4 +121,32 @@ export const api = {
     request<{ file: string; path?: string; lines: string[]; sizeBytes?: number }>(
       `/api/logs/tail?${new URLSearchParams({ file, lines: String(lines) })}`,
     ),
+
+  // -- workbench (M1-B) ------------------------------------------------
+  modes: () => request<{ version: number; modes: SpecModeMeta[] }>("/api/spec/modes"),
+  defaults: (mode: string) =>
+    request<{ spec: Spec }>(`/api/spec/defaults?mode=${encodeURIComponent(mode)}`),
+  validate: (spec: Spec) =>
+    request<SpecValidation>("/api/validate", { method: "POST", body: JSON.stringify({ spec }) }),
+  preview: (spec: Spec, engineExe = "tela.exe") =>
+    request<PreviewResult>("/api/command/preview", {
+      method: "POST",
+      body: JSON.stringify({ spec, engineExe }),
+    }),
+  models: () => request<{ models: ModelCatalog }>("/api/models"),
+  drafts: () => request<{ drafts: DraftSummary[] }>("/api/specs"),
+  draft: (id: string) => request<{ draft: Draft }>(`/api/specs/${encodeURIComponent(id)}`),
+  saveDraft: (id: string, spec: Spec, title = "") =>
+    request<{ draft: Draft }>(`/api/specs/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ spec, title }),
+    }),
+  deleteDraft: (id: string) =>
+    request<{ ok: boolean }>(`/api/specs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  probeAssets: (paths: string[]) =>
+    request<{ assets: AssetProbe[] }>("/api/media/probe", {
+      method: "POST",
+      body: JSON.stringify({ paths }),
+    }),
+  mediaUrl: (path: string) => `/api/media/preview?path=${encodeURIComponent(path)}`,
 };

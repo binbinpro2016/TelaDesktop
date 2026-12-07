@@ -225,3 +225,156 @@ export interface ProbeResult {
 export interface ApiErrorBody {
   error: { code: string; message: string; detail?: string; actions?: { label: string; route: string }[] };
 }
+
+/* ------------------------------------------------------------------ */
+/* spec / workbench (M1-B)                                            */
+/* ------------------------------------------------------------------ */
+export type AudioMode = "forced" | "generate" | "none" | "file";
+export type LoraMode = "fold" | "branch" | "ref" | "none";
+
+export interface SpecRef {
+  id: string;
+  kind: "image" | "video" | "audio";
+  path: string;
+  sizeExpr?: string;
+  pinnedIndex?: number;
+}
+
+export interface SpecLora {
+  path: string;
+  strength?: number;
+  mode?: LoraMode;
+}
+
+export interface Spec {
+  specVersion: number;
+  mode: string;
+  engine: { version: string };
+  model: { checkpoint: string; preset: string; loras: SpecLora[]; dwdAdapter: string; imageVae: string };
+  refs: SpecRef[];
+  firstFrame: string;
+  lastFrame: string;
+  refmods: { ref: string; strength?: number; copies?: number }[];
+  prompt: { text: string; negative: string; fileMode: boolean };
+  output: {
+    dir: string;
+    name: string;
+    size?: string;
+    width?: number;
+    height?: number;
+    frames: number;
+    seed: number;
+    crf: number;
+    pixFmt: string;
+  };
+  sampling: { sampler: string; steps: number; cfg: number; shift: string; knots: string };
+  quant: Record<string, string>;
+  accel: Record<string, unknown>;
+  memory: Record<string, unknown>;
+  audio: { mode: AudioMode; path: string };
+  inpaint: Record<string, unknown>;
+  storyboard: { source: string; filePath: string; shots: unknown[] };
+  viggle: { pins: string; keyframeUntil: number | null; remake: boolean };
+  advanced: { extraArgs: string[] };
+}
+
+export interface SpecIssue {
+  code: string;
+  ruleId: number;
+  level: "block" | "warn" | "info";
+  field?: string;
+  message: string;
+  hint?: string;
+  fix?: {
+    kind: "set" | "clear" | "download" | "openSettings" | "switchMode";
+    label: string;
+    value?: unknown;
+    route?: string;
+  };
+}
+
+export interface SpecSummary {
+  block: number;
+  warn: number;
+  info: number;
+  ok: boolean;
+  total: number;
+}
+
+export interface SpecModeMeta {
+  id: string;
+  label: string;
+  description: string;
+  output: string;
+  p0: boolean;
+  requires: string[];
+}
+
+export interface SpecValidation {
+  spec: Spec;
+  issues: SpecIssue[];
+  summary: SpecSummary;
+}
+
+export interface CommandPreview {
+  argv: string[];
+  display: string;
+  ps1: string;
+  bat: string;
+  promptPath: string;
+  outputPath: string | null;
+}
+
+export interface PreviewResult extends SpecValidation {
+  preview: CommandPreview;
+}
+
+export interface ModelEntry {
+  name: string;
+  relPath: string;
+  path: string;
+  role: string;
+  sizeBytes: number;
+  precision: string;
+  quant: string;
+  modifiedAt: string;
+}
+
+export interface ModelCatalog {
+  root: string;
+  exists: boolean;
+  scannedAt: string;
+  roles: Record<string, ModelEntry[]>;
+  roleLabels: Record<string, string>;
+  count: number;
+  totalBytes: number;
+}
+
+export interface DraftSummary {
+  id: string;
+  title: string;
+  mode: string;
+  updatedAt: string;
+  createdAt: string;
+  sizeBytes: number;
+}
+
+export interface Draft {
+  id: string;
+  title: string;
+  spec: Spec;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AssetProbe {
+  path: string;
+  exists: boolean;
+  kind: "image" | "video" | "audio" | "";
+  name: string;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+  durationS: number | null;
+  error: string;
+}

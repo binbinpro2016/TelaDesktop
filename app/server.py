@@ -25,9 +25,11 @@ from . import __version__, instance, paths
 from .command import preview_command
 from .config import SettingsStore
 from .dialogs import pick as pick_dialog
+from .drafts import DraftError, DraftStore
 from .engine import EngineError, EngineManager
 from .events import EventBus
 from .hardware import collect as collect_hardware
+from .media import MediaGuard, content_type, probe_asset
 from .models import ModelCatalog
 from .services import EngineService
 from .spec import MODE_META, SPEC_VERSION, SpecError, default_spec, prepare_spec
@@ -106,6 +108,15 @@ class PreviewPayload(SpecPayload):
     engineExe: str | None = None
 
 
+class DraftPayload(BaseModel):
+    spec: dict[str, Any] = Field(default_factory=dict)
+    title: str = ""
+
+
+class MediaProbePayload(BaseModel):
+    paths: list[str] = Field(default_factory=list)
+
+
 # ----------------------------------------------------------------------
 # helpers
 # ----------------------------------------------------------------------
@@ -119,7 +130,7 @@ def _error_payload(code: str, message: str, detail: str = "", actions: list[dict
 def _status_for(code: str) -> int:
     if code in {"ENGINE_BUSY"}:
         return 409
-    if code in {"ENGINE_NOT_FOUND", "ENGINE_NO_BACKUP", "ENGINE_ZIP_MISSING"}:
+    if code in {"ENGINE_NOT_FOUND", "ENGINE_NO_BACKUP", "ENGINE_ZIP_MISSING", "DRAFT_NOT_FOUND"}:
         return 404
     if code in {
         "ENGINE_OFFLINE",
@@ -239,6 +250,8 @@ class AppContext:
         self.doctor = DoctorCache(engine)
         self.hardware = HardwareCache()
         self.models = ModelCatalog(settings.models_dir)
+        self.drafts = DraftStore(paths.config_dir() / "specs")
+        self.media = MediaGuard()
         self.shutting_down = False
 
 
@@ -316,6 +329,12 @@ def create_app(ctx: AppContext) -> FastAPI:
     async def spec_error_handler(_request: Request, exc: SpecError):
         return JSONResponse(_error_payload(exc.code, exc.message, ""), status_code=400)
 
+    @app.exception_handler(DraftError)
+    async def draft_error_handler(_request: Request, exc: DraftError):
+        return JSONResponse(
+            _error_payload(exc.code, exc.message, ""), status_code=_status_for(exc.code)
+        )
+
     @app.exception_handler(StarletteHTTPException)
     async def http_error_handler(_request: Request, exc: StarletteHTTPException):
         detail = exc.detail
@@ -387,7 +406,9 @@ def create_app(ctx: AppContext) -> FastAPI:
             },
             "firstRun": not bool(ui.get("onboarded")),
             "features": {
+                # M1-B ships the workbench; running jobs (JobRunner) is M1-C.
                 "generation": False,
+                "workbench": True,
                 "library": False,
                 "models": False,
                 "serve": False,
@@ -571,6 +592,47 @@ def create_app(ctx: AppContext) -> FastAPI:
         return {"models": await run_in_threadpool(ctx.models.scan, True)}
 
     # ------------------------------------------------------------------
+    # drafts / media
+    # ------------------------------------------------------------------
+    @app.get("/api/specs")
+    async def specs_list() -> dict[str, Any]:
+        return {"drafts": await run_in_threadpool(ctx.drafts.list)}
+
+    @app.get("/api/specs/{draft_id}")
+    async def specs_get(draft_id: str) -> dict[str, Any]:
+        return {"draft": await run_in_threadpool(ctx.drafts.load, draft_id)}
+
+    @app.put("/api/specs/{draft_id}")
+    async def specs_put(draft_id: str, payload: DraftPayload) -> dict[str, Any]:
+        # Normalize before persisting so a saved draft is always renderable.
+        base = payload.spec if payload.spec else {"mode": "ref2va-swap"}
+        spec, _issues = prepare_spec(base)
+        draft = await run_in_threadpool(ctx.drafts.save, draft_id, spec, payload.title)
+        return {"draft": draft}
+
+    @app.delete("/api/specs/{draft_id}")
+    async def specs_delete(draft_id: str) -> dict[str, Any]:
+        await run_in_threadpool(ctx.drafts.delete, draft_id)
+        return {"ok": True}
+
+    @app.post("/api/media/probe")
+    async def media_probe(payload: MediaProbePayload) -> dict[str, Any]:
+        wanted = [str(item) for item in payload.paths][:64]
+        assets = await run_in_threadpool(lambda: [probe_asset(item) for item in wanted])
+        return {"assets": assets}
+
+    @app.get("/api/media/preview")
+    async def media_preview(path: str, request: Request):
+        roots = [ctx.settings.output_dir(), ctx.settings.models_dir(), paths.data_root()]
+        allowed = ctx.media.allows(path, roots) or _draft_references(ctx, path)
+        if not allowed:
+            raise HTTPException(status_code=403, detail="该路径不在允许的素材范围内")
+        target = Path(os.path.expandvars(os.path.expanduser(path)))
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="素材不存在")
+        return FileResponse(target, media_type=content_type(target))
+
+    # ------------------------------------------------------------------
     # settings / filesystem
     # ------------------------------------------------------------------
     @app.get("/api/settings")
@@ -595,6 +657,8 @@ def create_app(ctx: AppContext) -> FastAPI:
             filters=payload.filters,
             default_name=payload.defaultName,
         )
+        # Anything the user just chose through the native dialog is previewable.
+        ctx.media.remember_many(paths_out)
         return {"paths": paths_out}
 
     @app.post("/api/fs/probe")
@@ -762,6 +826,55 @@ def _open_path(path: Path) -> bool:
         return True
     except OSError:
         return False
+
+
+def _draft_references(ctx: AppContext, raw: str) -> bool:
+    """True when a saved draft references this asset, so reopening stays previewable."""
+    wanted = _normalize_path(raw)
+    if not wanted:
+        return False
+    for item in ctx.drafts.list():
+        try:
+            draft = ctx.drafts.load(item["id"])
+        except DraftError:
+            continue
+        for candidate in _spec_asset_paths(draft.get("spec") or {}):
+            if _normalize_path(candidate) == wanted:
+                return True
+    return False
+
+
+def _spec_asset_paths(spec: dict[str, Any]) -> list[str]:
+    values: list[str] = []
+    model = spec.get("model") or {}
+    values.extend([model.get("checkpoint"), model.get("dwdAdapter"), model.get("imageVae")])
+    for lora in model.get("loras") or []:
+        if isinstance(lora, dict):
+            values.append(lora.get("path"))
+    values.extend([spec.get("firstFrame"), spec.get("lastFrame")])
+    for ref in spec.get("refs") or []:
+        if isinstance(ref, dict):
+            values.append(ref.get("path"))
+    audio = spec.get("audio") or {}
+    if str(audio.get("mode") or "") == "file":
+        values.append(audio.get("path"))
+    inpaint = spec.get("inpaint") or {}
+    values.extend([inpaint.get("canvas"), inpaint.get("mask")])
+    out = spec.get("output") or {}
+    values.append(out.get("dir"))
+    return [str(value) for value in values if str(value or "").strip()]
+
+
+def _normalize_path(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    try:
+        return os.path.normcase(
+            os.path.abspath(os.path.expandvars(os.path.expanduser(text)))
+        )
+    except (OSError, ValueError):
+        return ""
 
 
 def _probe_path(raw: str) -> dict[str, Any]:

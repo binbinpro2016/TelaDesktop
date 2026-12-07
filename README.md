@@ -173,6 +173,10 @@ jobs\ library\
 | POST | `/api/command/preview` | 生成 argv、展示串、`.ps1` / `.bat` |
 | GET | `/api/models` | 模型目录扫描（缓存 10 秒） |
 | POST | `/api/models/scan` | 强制刷新模型扫描 |
+| GET | `/api/specs` | 草稿列表 |
+| GET/PUT/DELETE | `/api/specs/{id}` | 草稿读取 / 归一化保存 / 删除 |
+| POST | `/api/media/probe` | 素材探测（类型、尺寸、时长） |
+| GET | `/api/media/preview?path=` | 白名单内媒体流（图片 / 视频 / 音频） |
 | GET/PUT | `/api/settings` | 读取 / 深合并设置 |
 | POST | `/api/fs/pick`、`probe`、`reveal`、`open` | 原生文件操作 |
 | POST | `/api/system/diagnostics` | 生成诊断 zip |
