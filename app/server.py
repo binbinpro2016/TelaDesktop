@@ -772,14 +772,21 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.post("/api/fs/pick")
     async def fs_pick(payload: PickPayload) -> dict[str, Any]:
-        paths_out = await run_in_threadpool(
-            pick_dialog,
-            payload.kind,
-            title=payload.title,
-            initial_dir=payload.initialDir,
-            filters=payload.filters,
-            default_name=payload.defaultName,
-        )
+        try:
+            paths_out = await run_in_threadpool(
+                pick_dialog,
+                payload.kind,
+                title=payload.title,
+                initial_dir=payload.initialDir,
+                filters=payload.filters,
+                default_name=payload.defaultName,
+            )
+        except Exception as exc:  # noqa: BLE001 - native dialog failures are opaque
+            log.exception("file picker failed (kind=%s)", payload.kind)
+            raise HTTPException(
+                status_code=500,
+                detail=f"无法打开系统选择框：{exc}",
+            ) from exc
         # Anything the user just chose through the native dialog is previewable.
         ctx.media.remember_many(paths_out)
         return {"paths": paths_out}

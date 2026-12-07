@@ -137,6 +137,26 @@ def test_pick_remembers_paths(client_env, monkeypatch) -> None:
     assert client.get("/api/media/preview", params={"path": str(picked)}).status_code == 200
 
 
+def test_pick_failure_is_reported_not_internal(client_env, monkeypatch) -> None:
+    """A broken native dialog must surface an actionable message.
+
+    Regression: the raised RuntimeError fell through to the generic handler,
+    so the user only saw "发生未预期的错误" with no clue what happened.
+    """
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("access violation reading 0x00000000124F9660")
+
+    client, _ctx, _tmp = client_env
+    monkeypatch.setattr(server_module, "pick_dialog", boom)
+    response = client.post("/api/fs/pick", json={"kind": "dir"})
+    assert response.status_code == 500
+    body = response.json()["error"]
+    assert body["code"] == "HTTP_ERROR"
+    assert "无法打开系统选择框" in body["message"]
+    assert "access violation" in body["message"]
+
+
 def test_draft_spec_rehydrates_preview(client_env) -> None:
     """A reference in a saved draft stays previewable after a restart."""
     client, ctx, tmp_path = client_env

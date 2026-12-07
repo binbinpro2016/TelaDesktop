@@ -2,6 +2,13 @@
 
 The dialogs are created on a dedicated thread with COM initialised, which is
 safe regardless of which HTTP worker thread asks for them.
+
+Every shell function used here has an explicit ``argtypes``/``restype``. That is
+not cosmetic: ``SHBrowseForFolderW`` returns a PIDL, a *pointer*, and ctypes'
+default ``restype`` is a 32-bit ``c_long``. On x64 the shell hands back pointers
+above 4 GiB, so the default declaration silently truncates the high half and the
+next use of that PIDL dies with an access violation — which surfaced to the user
+as "无法打开选择框 / 发生未预期的错误".
 """
 
 from __future__ import annotations
@@ -73,6 +80,39 @@ class _BrowseInfoW(ctypes.Structure):
 
 _filter_cache: dict[str, str] = {}
 
+# Explicit signatures. Without these, ctypes assumes ``int`` return values, which
+# truncates the 64-bit PIDLs the shell returns on x64.
+_SIGNATURES_SET = False
+
+
+def _init_signatures() -> None:
+    global _SIGNATURES_SET
+    if _SIGNATURES_SET or os.name != "nt":
+        return
+    comdlg32 = ctypes.windll.comdlg32
+    shell32 = ctypes.windll.shell32
+    ole32 = ctypes.windll.ole32
+
+    comdlg32.GetOpenFileNameW.argtypes = [ctypes.POINTER(_OpenFileNameW)]
+    comdlg32.GetOpenFileNameW.restype = wintypes.BOOL
+
+    # Returns a PIDL (pointer!), not an int.
+    shell32.SHBrowseForFolderW.argtypes = [ctypes.POINTER(_BrowseInfoW)]
+    shell32.SHBrowseForFolderW.restype = ctypes.c_void_p
+
+    shell32.SHGetPathFromIDListW.argtypes = [ctypes.c_void_p, wintypes.LPWSTR]
+    shell32.SHGetPathFromIDListW.restype = wintypes.BOOL
+
+    ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole32.CoTaskMemFree.restype = None
+
+    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    ole32.CoUninitialize.argtypes = []
+    ole32.CoUninitialize.restype = None
+
+    _SIGNATURES_SET = True
+
 
 def _build_filter(filters: list[dict[str, str]] | None) -> tuple[str, int]:
     if not filters:
@@ -97,14 +137,21 @@ def _run_on_thread(func):
     result: dict[str, Any] = {}
 
     def runner() -> None:
+        initialized = False
         try:
             if os.name == "nt":
-                ctypes.windll.ole32.CoInitializeEx(None, 0x2)  # STA
+                _init_signatures()
+                # S_OK / S_FALSE both mean "this thread can use COM now".
+                # RPC_E_CHANGED_MODE means someone already set a different
+                # apartment: still usable, but *we* must not uninitialise it.
+                hr = ctypes.windll.ole32.CoInitializeEx(None, 0x2)  # STA
+                initialized = hr in (0, 1)
             result["value"] = func()
         except Exception as exc:  # pragma: no cover - dialog failures
             result["error"] = str(exc)
+            result["traceback"] = __import__("traceback").format_exc()
         finally:
-            if os.name == "nt":
+            if initialized:
                 try:
                     ctypes.windll.ole32.CoUninitialize()
                 except Exception:
@@ -127,6 +174,7 @@ def pick_file(
     default_name: str = "",
 ) -> list[str]:
     def work() -> list[str]:
+        _init_signatures()
         filter_text, filter_index = _build_filter(filters)
         buffer = ctypes.create_unicode_buffer(MAX_PATH)
         if default_name:
@@ -163,26 +211,68 @@ def pick_file(
 
 def pick_folder(*, title: str = "选择文件夹", initial_dir: str = "") -> str:
     def work() -> str:
+        _init_signatures()
         shell32 = ctypes.windll.shell32
         ole32 = ctypes.windll.ole32
         display = ctypes.create_unicode_buffer(MAX_PATH)
         info = _BrowseInfoW()
         info.hwndOwner = None
-        info.pidlRoot = None
+        info.pidlRoot = _initial_dir_pidl(initial_dir)
         info.pszDisplayName = ctypes.cast(display, wintypes.LPWSTR)
         info.lpszTitle = title
         info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_USENEWUI
-        pidl = shell32.SHBrowseForFolderW(ctypes.byref(info))
-        if not pidl:
-            return ""
         try:
-            path_buf = ctypes.create_unicode_buffer(MAX_PATH)
-            shell32.SHGetPathFromIDListW(pidl, path_buf)
-            return path_buf.value
+            pidl = shell32.SHBrowseForFolderW(ctypes.byref(info))
+            if not pidl:
+                return ""
+            try:
+                path_buf = ctypes.create_unicode_buffer(MAX_PATH)
+                if not shell32.SHGetPathFromIDListW(pidl, path_buf):
+                    return ""
+                return path_buf.value
+            finally:
+                ole32.CoTaskMemFree(pidl)
         finally:
-            ole32.CoTaskMemFree(pidl)
+            if info.pidlRoot:
+                ole32.CoTaskMemFree(info.pidlRoot)
 
     return _run_on_thread(work)
+
+
+def _initial_dir_pidl(path: str) -> int | None:
+    """Turn a starting directory into a PIDL for ``BROWSEINFO.pidlRoot``.
+
+    Returns ``None`` when the path is empty or cannot be resolved, so the dialog
+    simply falls back to its default location instead of failing.
+    """
+    text = str(path or "").strip()
+    if not text:
+        return None
+    try:
+        target = Path(text).expanduser()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if not target.is_dir():
+        return None
+
+    shell32 = ctypes.windll.shell32
+    shell32.SHParseDisplayName.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    shell32.SHParseDisplayName.restype = ctypes.c_long
+    pidl = ctypes.c_void_p()
+    attrs = wintypes.DWORD(0)
+    try:
+        hr = shell32.SHParseDisplayName(str(target), None, ctypes.byref(pidl), 0, ctypes.byref(attrs))
+    except (OSError, ValueError):
+        return None
+    if hr != 0 or not pidl.value:
+        return None
+    return pidl.value
 
 
 def pick(kind: str, *, title: str = "", initial_dir: str = "", filters=None, default_name: str = "") -> list[str]:
