@@ -4761,6 +4761,18 @@ html[data-reduce-motion="true"] *::after {
 
 .library-filters {
   margin-bottom: 12px;
+  align-items: center;
+}
+
+/* `.select` is width:100% for form fields; inside the filter bar that made each
+   dropdown take a full row. Let them size to their content instead. */
+.library-filters .select {
+  width: auto;
+  min-width: 128px;
+}
+
+.library-filters .btn {
+  flex: 0 0 auto;
 }
 
 .library-layout {
