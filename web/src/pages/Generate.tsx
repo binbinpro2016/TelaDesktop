@@ -5,7 +5,7 @@ import { Command, ListChecks, Play, TriangleAlert } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import type { Bootstrap, Spec, SpecIssue } from "../lib/types";
 import { useCommandPreview, useModes, useValidation } from "../lib/queries";
-import { applyFix, isAutoFixable, specKey } from "../lib/spec";
+import { applyFix, isAutoFixable, mergeServerFixes, specKey } from "../lib/spec";
 import { queueHash } from "../lib/router";
 import { useWorkbench } from "../stores/workbench";
 import { toast } from "../stores/toasts";
@@ -46,6 +46,7 @@ export function GeneratePage({
   const [commandOpen, setCommandOpen] = useState(false);
   const [debounced, setDebounced] = useState<Spec | null>(null);
   const [recommended, setRecommended] = useState<Spec | null>(null);
+  const [switchingMode, setSwitchingMode] = useState<string | null>(null);
   const adoptedRef = useRef<string>("");
 
   // -- bootstrap: load "main" draft, else fall back to mode defaults ----
@@ -86,24 +87,35 @@ export function GeneratePage({
   const issues = validation.data?.issues ?? [];
   const summary = validation.data?.summary;
 
+  // Validation answers about `debounced`; if the user just edited the spec, that
+  // answer describes an older spec. Treat "stale" as "still checking" so the
+  // Start button cannot act on a verdict that no longer applies.
+  const validationStale = debounced === null || specKey(debounced) !== specKey(spec ?? null);
+  const validating = validationStale || validation.isFetching;
+  const effectiveSummary = validationStale ? undefined : summary;
+
   useEffect(() => {
     if (validation.data) useWorkbench.getState().setIssues(validation.data.issues);
   }, [validation.data]);
 
   // -- adopt server-side snapping exactly once per distinct result -----
-  // Only adopt when the result describes the *current* spec; otherwise a
-  // response for the previous debounce window would revert what the user is
-  // typing right now. Adopting marks the draft dirty so the snapped values
-  // are persisted by autosave.
+  // The backend snaps frames/size and fills defaults. Only adopt when the
+  // verdict describes the spec that is still on screen, and merge rather than
+  // replace: a full overwrite could drop an edit that landed while the request
+  // was in flight (another source of "had to click twice").
   useEffect(() => {
     const normalized = validation.data?.spec;
-    if (!normalized || !spec || !debounced || specKey(debounced) !== specKey(spec)) return;
+    const current = useWorkbench.getState().spec;
+    if (!normalized || !current || !debounced) return;
+    if (specKey(debounced) !== specKey(current)) return;
     const incoming = specKey(normalized);
-    if (incoming === specKey(spec)) return;
+    if (incoming === specKey(current)) return;
     if (adoptedRef.current === incoming) return;
     adoptedRef.current = incoming;
-    setSpec(normalized);
-  }, [debounced, setSpec, spec, validation.data]);
+    // Overlay only what the server changed relative to the spec we sent, so an
+    // edit made during the request is not reverted.
+    setSpec(mergeServerFixes(debounced, normalized, current));
+  }, [debounced, setSpec, validation.data]);
 
   // -- autosave: 1.2s after the last edit ------------------------------
   const save = useMutation({
@@ -131,41 +143,54 @@ export function GeneratePage({
   }, [dirty, draftId, spec, title]);
 
   // -- mode switch: adopt the mode's recommended defaults --------------
+  const switchingModeRef = useRef<string | null>(null);
   const switchMode = useCallback(
     async (mode: string) => {
-      if (!spec || mode === spec.mode) return;
+      const base = useWorkbench.getState().spec ?? spec;
+      if (!base || mode === base.mode) return;
+      // Ref, not state: the guard must see concurrent clicks immediately.
+      if (switchingModeRef.current) return;
+      switchingModeRef.current = mode;
+      setSwitchingMode(mode);
       try {
         const result = await api.defaults(mode);
         setRecommended(result.spec);
+        // Re-read: the user may have edited while the request was in flight.
+        const current = useWorkbench.getState().spec ?? base;
         // Keep assets + prompt; take the mode's sampling/output/quant defaults.
         setSpec({
           ...result.spec,
-          refs: spec.refs,
-          firstFrame: spec.firstFrame,
-          lastFrame: spec.lastFrame,
-          prompt: spec.prompt,
-          model: { ...result.spec.model, checkpoint: spec.model.checkpoint, loras: spec.model.loras },
-          output: { ...result.spec.output, dir: spec.output.dir, name: spec.output.name, seed: spec.output.seed },
+          refs: current.refs,
+          firstFrame: current.firstFrame,
+          lastFrame: current.lastFrame,
+          prompt: current.prompt,
+          model: { ...result.spec.model, checkpoint: current.model.checkpoint, loras: current.model.loras },
+          output: { ...result.spec.output, dir: current.output.dir, name: current.output.name, seed: current.output.seed },
         });
       } catch (error) {
         toast.error("切换模式失败", error instanceof ApiError ? error.message : String(error));
+      } finally {
+        switchingModeRef.current = null;
+        setSwitchingMode(null);
       }
     },
     [setSpec, spec],
   );
 
   const restoreRecommended = useCallback(() => {
-    if (!spec) return;
-    const base = recommended ?? null;
+    const base = useWorkbench.getState().spec ?? spec;
     if (!base) return;
-    setSpec({ ...spec, sampling: base.sampling });
+    const recommendedBase = recommended;
+    if (!recommendedBase) return;
+    setSpec({ ...base, sampling: recommendedBase.sampling });
     toast.info("已恢复该模式推荐的采样参数");
   }, [recommended, setSpec, spec]);
 
   const fixIssue = useCallback(
     (issue: SpecIssue) => {
-      if (!spec || !isAutoFixable(issue)) return;
-      setSpec(applyFix(spec, issue));
+      const base = useWorkbench.getState().spec ?? spec;
+      if (!base || !isAutoFixable(issue)) return;
+      setSpec(applyFix(base, issue));
       toast.info("已应用修复", issue.fix?.label);
     },
     [setSpec, spec],
@@ -197,13 +222,23 @@ export function GeneratePage({
   // -- start a render --------------------------------------------------
   const startJob = useCallback(async () => {
     if (!spec) return;
-    if ((summary?.block ?? 0) > 0) {
+    // Always validate the spec that is on screen right now. Relying on the
+    // debounced verdict meant the first click did nothing after an edit (the
+    // button still reflected the previous spec), which read as "needs two clicks".
+    let verdict = effectiveSummary;
+    if (!verdict) {
+      try {
+        const fresh = await api.validate(spec);
+        verdict = fresh.summary;
+        queryClient.setQueryData(["validate", specKey(spec)], fresh);
+      } catch (error) {
+        toast.error("无法完成校验", error instanceof ApiError ? error.message : String(error));
+        return;
+      }
+    }
+    if ((verdict.block ?? 0) > 0) {
       setIssueOpen(true);
       toast.warn("还有阻断项", "修掉阻断项后才能开始生成");
-      return;
-    }
-    if (!summary) {
-      toast.info("校验尚未完成", "稍等一秒再点开始");
       return;
     }
     try {
@@ -218,7 +253,7 @@ export function GeneratePage({
         toast.error("无法开始生成", String(error));
       }
     }
-  }, [onNavigate, queryClient, spec, summary, title]);
+  }, [effectiveSummary, onNavigate, queryClient, spec, title]);
 
   const startPending = useRef(false);
   const startOnce = useCallback(() => {
@@ -234,7 +269,7 @@ export function GeneratePage({
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
         event.preventDefault();
-        if ((summary?.block ?? 0) > 0) {
+        if (((effectiveSummary?.block) ?? 0) > 0) {
           setIssueOpen(true);
           toast.warn("还有阻断项", "修掉阻断项后才能开始生成");
           return;
@@ -244,17 +279,16 @@ export function GeneratePage({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [startOnce, summary]);
+  }, [effectiveSummary, startOnce]);
 
   const modeMeta = modesQuery.data?.modes.find((mode) => mode.id === (spec?.mode ?? ""));
-  const blockCount = summary?.block ?? 0;
-  const warnCount = summary?.warn ?? 0;
-  const infoCount = summary?.info ?? 0;
-  const valid = summary?.ok ?? false;
-  const checking = validation.isFetching || preview.isFetching;
+  const blockCount = effectiveSummary?.block ?? 0;
+  const warnCount = effectiveSummary?.warn ?? 0;
+  const infoCount = effectiveSummary?.info ?? 0;
+  const valid = effectiveSummary?.ok ?? false;
+  const checking = validating || preview.isFetching;
 
   const issueGroups = useMemo(() => summarizeLevels(issues), [issues]);
-
   if (initError) {
     return (
       <div className="page">
@@ -302,7 +336,12 @@ export function GeneratePage({
 
       <div className="workbench-grid">
         <div className="workbench-col">
-          <ModePicker modes={modesQuery.data.modes} current={spec.mode} onSelect={(mode) => void switchMode(mode)} />
+          <ModePicker
+            modes={modesQuery.data.modes}
+            current={spec.mode}
+            pending={switchingMode}
+            onSelect={(mode) => void switchMode(mode)}
+          />
           <AssetSlots spec={spec} onChange={setSpec} />
           <PromptEditor spec={spec} onChange={setSpec} />
         </div>
@@ -321,7 +360,11 @@ export function GeneratePage({
         />
         {checking && <Spinner size={13} />}
         <span className="muted small">
-          {issueGroups.block > 0 ? `${issueGroups.block} 阻断项需要修复` : "阻断项为 0 时才允许出片"}
+          {validating
+            ? "正在校验当前参数…"
+            : issueGroups.block > 0
+              ? `${issueGroups.block} 阻断项需要修复`
+              : "阻断项为 0 时才允许出片"}
         </span>
         <span className="spacer" />
         <Button variant="ghost" icon={<ListChecks size={14} />} onClick={() => setIssueOpen(true)}>
@@ -330,13 +373,24 @@ export function GeneratePage({
         <Button variant="secondary" icon={<Command size={14} />} onClick={() => setCommandOpen(true)}>
           命令预览
         </Button>
-        <Tooltip content={blockCount > 0 ? "先修掉阻断项" : "入队并跳到任务队列（Ctrl+Enter）"}>
+        {/* Only a *known* block disables the button. While a fresh verdict is
+            still arriving the click must work: startOnce validates the current
+            spec itself, so no click is swallowed. */}
+        <Tooltip
+          content={
+            blockCount > 0
+              ? "先修掉阻断项"
+              : checking
+                ? "正在校验，点击会先确认最新结果"
+                : "入队并跳到任务队列（Ctrl+Enter）"
+          }
+        >
           <span>
             <Button
               variant="primary"
-              icon={<Play size={15} />}
+              icon={checking && blockCount === 0 ? <Spinner size={14} /> : <Play size={15} />}
               onClick={startOnce}
-              disabled={blockCount > 0 || !valid}
+              disabled={blockCount > 0}
             >
               开始生成
             </Button>
@@ -370,8 +424,7 @@ export function GeneratePage({
   );
 }
 
-function summarizeLevels(issues: SpecIssue[]): { block: number; warn: number; info: number } {
-  const result = { block: 0, warn: 0, info: 0 };
+function summarizeLevels(issues: SpecIssue[]): { block: number; warn: number; info: number } {  const result = { block: 0, warn: 0, info: 0 };
   for (const issue of issues) {
     if (issue.level === "block") result.block += 1;
     else if (issue.level === "warn") result.warn += 1;

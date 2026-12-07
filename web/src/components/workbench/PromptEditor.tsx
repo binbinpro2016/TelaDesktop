@@ -15,6 +15,7 @@ import {
   type SixSection,
 } from "../../lib/spec";
 import { Badge, Button, Tooltip } from "../ui";
+import { useWorkbench } from "../../stores/workbench";
 
 type Mode = "text" | "sections";
 
@@ -36,7 +37,14 @@ export function PromptEditor({
   const wantsDialogue = hasDialogueIntent(text);
   const negativeDisabled = !(spec.sampling.cfg > 1.0);
 
-  const setText = (value: string) => onChange({ ...spec, prompt: { ...spec.prompt, text: value } });
+  // Edit against the live spec, not this render's snapshot: a section edit while
+  // a validation response is being adopted would otherwise resurrect old text.
+  const latestSpec = () => useWorkbench.getState().spec ?? spec;
+
+  const setText = (value: string) => {
+    const base = latestSpec();
+    onChange({ ...base, prompt: { ...base.prompt, text: value } });
+  };
 
   const setSection = (section: SixSection, value: string) => {
     const next = { ...parsed.sections, [section]: value };
@@ -168,7 +176,10 @@ export function PromptEditor({
                 className="input textarea"
                 data-field="prompt.negative"
                 value={spec.prompt.negative}
-                onChange={(event) => onChange({ ...spec, prompt: { ...spec.prompt, negative: event.target.value } })}
+                onChange={(event) => {
+                  const base = latestSpec();
+                  onChange({ ...base, prompt: { ...base.prompt, negative: event.target.value } });
+                }}
                 placeholder="不想出现的元素…"
                 spellCheck={false}
                 rows={3}

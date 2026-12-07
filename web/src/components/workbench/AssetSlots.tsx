@@ -10,12 +10,13 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../../lib/api";
 import type { AssetProbe, Spec } from "../../lib/types";
 import { countPictureRefs } from "../../lib/spec";
 import { bytes } from "../../lib/format";
 import { toast } from "../../stores/toasts";
+import { useWorkbench } from "../../stores/workbench";
 import { Button, IconButton, Input, Tooltip } from "../ui";
 
 const IMAGE_FILTERS = [{ label: "图片", pattern: "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff" }];
@@ -47,11 +48,26 @@ export function AssetSlots({
   const referenced = countPictureRefs(spec.prompt.text);
 
   // Probe every path we do not have a result for yet (survives draft reloads).
+  // Depend on a stable string key instead of `probes` itself: including the
+  // state we write here made the effect re-run on its own results.
+  const probeKey = useMemo(
+    () =>
+      JSON.stringify(
+        refs
+          .map((ref) => ref.path)
+          .concat([spec.firstFrame, spec.lastFrame].filter(Boolean))
+          .filter((path) => path && !probes[path]),
+      ),
+    [probes, refs, spec.firstFrame, spec.lastFrame],
+  );
+
   useEffect(() => {
-    const missing = refs
-      .map((ref) => ref.path)
-      .concat([spec.firstFrame, spec.lastFrame].filter(Boolean))
-      .filter((path) => path && !probes[path]);
+    let missing: string[] = [];
+    try {
+      missing = JSON.parse(probeKey) as string[];
+    } catch {
+      missing = [];
+    }
     if (missing.length === 0) return;
     let cancelled = false;
     api
@@ -68,10 +84,11 @@ export function AssetSlots({
     return () => {
       cancelled = true;
     };
-  }, [probes, refs, spec.firstFrame, spec.lastFrame]);
+  }, [probeKey]);
 
   const pick = useCallback(
     async (kind: "media" | "image") => {
+      if (busy) return;
       setBusy(true);
       try {
         const result = await api.pick({
@@ -92,7 +109,11 @@ export function AssetSlots({
           for (const asset of usable) next[asset.path] = asset;
           return next;
         });
-        const nextRefs = [...refs];
+        // Read the freshest spec from the store: the dialog is modal, but other
+        // edits (probe results, a draft reload) can land while it is open, and
+        // this callback closes over `spec` from an earlier render.
+        const latest = useWorkbench.getState().spec ?? spec;
+        const nextRefs = [...latest.refs];
         for (const asset of usable) {
           nextRefs.push({
             id: `r${nextRefs.length + 1}`,
@@ -100,18 +121,19 @@ export function AssetSlots({
             path: asset.path,
           });
         }
-        onChange({ ...spec, refs: nextRefs.map((ref, index) => ({ ...ref, id: `r${index + 1}` })) });
+        onChange({ ...latest, refs: nextRefs.map((ref, index) => ({ ...ref, id: `r${index + 1}` })) });
       } catch (error) {
         toast.error("无法添加素材", error instanceof ApiError ? error.message : String(error));
       } finally {
         setBusy(false);
       }
     },
-    [onChange, refs, spec],
+    [busy, onChange, spec],
   );
 
   const pickFrame = useCallback(
     async (which: "firstFrame" | "lastFrame") => {
+      if (busy) return;
       setBusy(true);
       try {
         const result = await api.pick({
@@ -127,14 +149,15 @@ export function AssetSlots({
           return;
         }
         setProbes((current) => ({ ...current, [asset.path]: asset }));
-        onChange({ ...spec, [which]: asset.path });
+        const latest = useWorkbench.getState().spec ?? spec;
+        onChange({ ...latest, [which]: asset.path });
       } catch (error) {
         toast.error("无法选择首尾帧", error instanceof ApiError ? error.message : String(error));
       } finally {
         setBusy(false);
       }
     },
-    [onChange, spec],
+    [busy, onChange, spec],
   );
 
   const removeRef = (index: number) => {

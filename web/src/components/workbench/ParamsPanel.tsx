@@ -17,6 +17,7 @@ import { useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import type { ModelEntry, Spec } from "../../lib/types";
 import { formatFrames, isFrameGridValid, nearest32, nearestGrid } from "../../lib/spec";
+import { useWorkbench } from "../../stores/workbench";
 import { PathPicker } from "../PathPicker";
 import { Badge, Button, IconButton, Input, Select, Switch, Tooltip } from "../ui";
 
@@ -61,8 +62,13 @@ export function ParamsPanel({
   const framesValid = isFrameGridValid(frames);
   const snapped = nearestGrid(frames);
 
+  // Every edit must be applied to the *current* spec, not the one captured when
+  // this render was created. Two controls changed in the same tick (or one edit
+  // while a validation response is being adopted) used to overwrite each other,
+  // which is why a control sometimes needed several clicks to stick.
   const patch = (mutate: (draft: Spec) => void) => {
-    const next = JSON.parse(JSON.stringify(spec)) as Spec;
+    const base: Spec = useWorkbench.getState().spec ?? spec;
+    const next = JSON.parse(JSON.stringify(base)) as Spec;
     mutate(next);
     onChange(next);
   };
@@ -100,16 +106,26 @@ export function ParamsPanel({
       draft.quant = next;
     });
 
-  const modelOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const items: { value: string; label: string }[] = [];
-    for (const entry of [...diffusion, ...loras, ...vaes]) {
-      if (seen.has(entry.name)) continue;
-      seen.add(entry.name);
-      items.push({ value: entry.name, label: entry.name });
-    }
-    return items;
-  }, [diffusion, loras, vaes]);
+  // Each picker must only offer files from its own model directory. Mixing all
+  // roles into one list let a user select a LoRA as the checkpoint.
+  const toOptions = (entries: ModelEntry[]) =>
+    entries.map((entry) => ({
+      value: entry.name,
+      label: entry.relPath && entry.relPath !== entry.name ? `${entry.name} · ${entry.relPath}` : entry.name,
+    }));
+
+  const checkpointOptions = useMemo(() => toOptions(diffusion), [diffusion]);
+  const loraOptions = useMemo(() => toOptions(loras), [loras]);
+  const vaeOptions = useMemo(() => toOptions(vaes), [vaes]);
+
+  // Keep a selected value visible even when the scan no longer returns it
+  // (e.g. the file moved): otherwise the <select> silently shows the first item
+  // while the spec still holds the old value.
+  const withCurrent = (options: { value: string; label: string }[], current: string) => {
+    const value = (current || "").trim();
+    if (!value || options.some((item) => item.value === value)) return options;
+    return [{ value, label: `${value}（未在模型目录中）` }, ...options];
+  };
 
   return (
     <div className="wb-stack">
@@ -130,21 +146,27 @@ export function ParamsPanel({
               checkpoint
               {modelsQuery.data && !modelsQuery.data.models.exists && <Badge tone="warn">模型根不存在</Badge>}
             </span>
-            <Input
-              className="mono"
-              list="model-checkpoints"
-              value={spec.model.checkpoint}
-              onChange={(event) => setModel("checkpoint", event.target.value)}
-              placeholder="h3-image-int4.safetensors"
-              spellCheck={false}
-            />
-            <datalist id="model-checkpoints">
-              {modelOptions.map((item) => (
-                <option key={item.value} value={item.value} />
-              ))}
-            </datalist>
+            <div className="row gap-1">
+              <Select
+                className="mono"
+                value={spec.model.checkpoint}
+                onChange={(event) => setModel("checkpoint", event.target.value)}
+                aria-label="checkpoint"
+              >
+                <option value="">
+                  {checkpointOptions.length === 0 ? "（diffusion_models 里没有模型）" : "（未选择）"}
+                </option>
+                {withCurrent(checkpointOptions, spec.model.checkpoint).map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
             <span className="field-hint">
-              {modelsQuery.data ? `${modelsQuery.data.models.count} 个模型文件 · ${modelsQuery.data.models.root}` : "扫描中…"}
+              {modelsQuery.data
+                ? `diffusion_models · ${diffusion.length} 个 · 根目录 ${modelsQuery.data.models.root}`
+                : "扫描中…"}
             </span>
           </label>
 
@@ -155,7 +177,22 @@ export function ParamsPanel({
             </label>
             <label className="field" data-field="model.imageVae">
               <span className="field-label">image-vae</span>
-              <Input value={spec.model.imageVae} onChange={(event) => setModel("imageVae", event.target.value)} placeholder="auto / off / 文件名" spellCheck={false} />
+              <Select
+                className="mono"
+                value={spec.model.imageVae}
+                onChange={(event) => setModel("imageVae", event.target.value)}
+                aria-label="image-vae"
+              >
+                <option value="">（未选择）</option>
+                <option value="auto">auto</option>
+                <option value="off">off</option>
+                {withCurrent(vaeOptions, spec.model.imageVae).map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.label}
+                  </option>
+                ))}
+              </Select>
+              <span className="field-hint">vae 目录 · {vaes.length} 个</span>
             </label>
           </div>
 
@@ -172,12 +209,14 @@ export function ParamsPanel({
               </Button>
             </div>
             {spec.model.loras.length === 0 ? (
-              <p className="muted small">未挂载 LoRA。INT4 / NVFP4 checkpoint 会自动加 <code>:branch</code>。</p>
+              <p className="muted small">
+                未挂载 LoRA（loras 目录里 {loras.length} 个）。INT4 / NVFP4 checkpoint 会自动加 <code>:branch</code>。
+              </p>
             ) : (
               <div className="lora-list">
                 {spec.model.loras.map((lora, index) => (
                   <div key={index} className="lora-row" data-field={`model.loras.${index}.path`}>
-                    <Input
+                    <Select
                       className="mono"
                       value={lora.path}
                       onChange={(event) =>
@@ -185,10 +224,18 @@ export function ParamsPanel({
                           draft.model.loras[index].path = event.target.value;
                         })
                       }
-                      placeholder="lora 文件名或 none"
-                      spellCheck={false}
                       aria-label={`LoRA ${index + 1} 路径`}
-                    />
+                    >
+                      <option value="">（未选择）</option>
+                      <option value="none">none（不挂载）</option>
+                      {withCurrent(loraOptions, lora.path)
+                        .filter((item) => item.value !== "none")
+                        .map((item) => (
+                          <option key={item.value} value={item.value}>
+                            {item.label}
+                          </option>
+                        ))}
+                    </Select>
                     <Input
                       className="input-sm"
                       type="number"

@@ -214,4 +214,67 @@ export function specKey(spec: Spec | null): string {
   return spec ? JSON.stringify(spec) : "none";
 }
 
+/**
+ * Apply the server's normalization to the user's current spec.
+ *
+ * `sent` is what we validated, `normalized` is what came back, and `current` may
+ * contain edits made while the request was in flight. Anything the server
+ * changed (snapped frames/size, filled defaults, dropped conflicting fields) is
+ * copied over; fields only the user changed are left alone.
+ */
+export function mergeServerFixes(sent: Spec | null, normalized: Spec, current: Spec): Spec {
+  if (!sent) return normalized;
+  const result = JSON.parse(JSON.stringify(current)) as Record<string, unknown>;
+  const sentObj = sent as unknown as Record<string, unknown>;
+  const normalizedObj = normalized as unknown as Record<string, unknown>;
+
+  const walk = (path: string, serverVal: unknown, sentVal: unknown): void => {
+    if (serverVal === null || typeof serverVal !== "object" || Array.isArray(serverVal)) {
+      // Scalar: adopt when the server changed it.
+      if (JSON.stringify(serverVal) !== JSON.stringify(sentVal)) {
+        if (path) writePath(result, path, serverVal);
+      }
+      return;
+    }
+    const serverKeys = Object.keys(serverVal as Record<string, unknown>);
+    const sentKeys = sentVal && typeof sentVal === "object" ? Object.keys(sentVal as object) : [];
+    for (const key of serverKeys) {
+      walk(path ? `${path}.${key}` : key, (serverVal as Record<string, unknown>)[key], sentVal ? (sentVal as Record<string, unknown>)[key] : undefined);
+    }
+    // Fields the server *removed* (e.g. width/height replaced by size) follow the server.
+    for (const key of sentKeys) {
+      if (serverKeys.includes(key)) continue;
+      const dotted = path ? `${path}.${key}` : key;
+      deletePath(result, dotted);
+    }
+  };
+
+  walk("", normalizedObj, sentObj);
+  return result as unknown as Spec;
+}
+
+function writePath(target: Record<string, unknown>, path: string, value: unknown): void {
+  const keys = path.split(".");
+  let cursor: Record<string, unknown> = target;
+  for (let i = 0; i < keys.length - 1; i += 1) {
+    const next = cursor[keys[i]];
+    if (next === null || typeof next !== "object") {
+      cursor[keys[i]] = /^\d+$/.test(keys[i + 1]) ? [] : {};
+    }
+    cursor = cursor[keys[i]] as Record<string, unknown>;
+  }
+  cursor[keys[keys.length - 1]] = value;
+}
+
+function deletePath(target: Record<string, unknown>, path: string): void {
+  const keys = path.split(".");
+  let cursor: Record<string, unknown> = target;
+  for (let i = 0; i < keys.length - 1; i += 1) {
+    const next = cursor[keys[i]];
+    if (next === null || typeof next !== "object") return;
+    cursor = next as Record<string, unknown>;
+  }
+  delete cursor[keys[keys.length - 1]];
+}
+
 export const DRAFT_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;

@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { Check, ImageIcon, Layers, Sparkles, Video } from "lucide-react";
 import type { SpecModeMeta } from "../../lib/types";
-import { Badge } from "../ui";
+import { Badge, Spinner } from "../ui";
 
 const GROUPS: { title: string; ids: string[] }[] = [
   { title: "核心模式", ids: ["ref2va-swap", "i2v", "image-16mp"] },
@@ -13,11 +13,13 @@ export function ModePicker({
   modes,
   current,
   onSelect,
+  pending = null,
   disabled = false,
 }: {
   modes: SpecModeMeta[];
   current: string;
   onSelect?: (mode: string) => void;
+  pending?: string | null;
   disabled?: boolean;
 }) {
   const byId = new Map(modes.map((mode) => [mode.id, mode]));
@@ -26,7 +28,9 @@ export function ModePicker({
       <header className="wb-card-head">
         <Layers size={15} />
         <h3>生成模式</h3>
-        <span className="muted small">切换会套用该模式的推荐默认值</span>
+        <span className="muted small">
+          {pending ? "正在切换…" : "切换会套用该模式的推荐默认值"}
+        </span>
       </header>
       {GROUPS.map((group) => (
         <div key={group.title} className="mode-group">
@@ -36,20 +40,28 @@ export function ModePicker({
               const meta = byId.get(id);
               if (!meta) return null;
               const active = current === id;
+              const busy = pending === id;
               return (
                 <button
                   key={id}
                   type="button"
-                  className={clsx("mode-card", active && "is-active")}
+                  className={clsx("mode-card", active && "is-active", busy && "is-pending")}
                   onClick={() => onSelect?.(id)}
                   disabled={disabled}
                   aria-pressed={active}
+                  aria-busy={busy}
                 >
                   <span className="mode-card-top">
-                    {meta.output === "png" ? <ImageIcon size={14} /> : <Video size={14} />}
+                    {busy ? (
+                      <Spinner size={14} />
+                    ) : meta.output === "png" ? (
+                      <ImageIcon size={14} />
+                    ) : (
+                      <Video size={14} />
+                    )}
                     <span className="mode-card-label">{meta.label}</span>
                     {meta.p0 && <Badge tone="accent">P0</Badge>}
-                    {active && <Check size={14} className="mode-card-check" />}
+                    {active && !busy && <Check size={14} className="mode-card-check" />}
                   </span>
                   <span className="mode-card-desc">{meta.description}</span>
                 </button>
