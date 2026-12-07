@@ -64,7 +64,7 @@ const TABS: TabDef[] = [
     key: "about",
     label: "关于",
     icon: <Info size={16} />,
-    title: "关于 Tela Studio",
+    title: "关于 Tela Desktop",
     description: "版本、上游链接与隐私说明。",
   },
 ];

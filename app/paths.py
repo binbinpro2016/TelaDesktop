@@ -1,15 +1,20 @@
-"""Filesystem layout for Tela Studio.
+"""Filesystem layout for Tela Desktop.
 
 Frozen layout (per-user install)::
 
-    %LOCALAPPDATA%\\TelaStudio\\
-        TelaStudio.exe
+    %LOCALAPPDATA%\\TelaStudio\\        <- APP_ID, kept stable across the rename
+        TelaDesktop.exe
         _internal\\            PyInstaller onedir payload
         engines\\tela\\...     managed engine versions
         config\\ jobs\\ library\\ logs\\
 
 Source layout uses ``<repo>/.devdata`` for the same tree, overridable with
 ``TELA_DATA_DIR``.
+
+``APP_NAME``/``APP_TITLE`` are the product name shown to users. ``APP_ID`` is the
+install identity and deliberately still ``TelaStudio``: keeping the install
+directory stable upgrades an existing per-user install in place instead of
+orphaning its config, drafts and job history.
 """
 
 from __future__ import annotations
@@ -18,9 +23,11 @@ import os
 import sys
 from pathlib import Path
 
-APP_NAME = "TelaStudio"
-APP_TITLE = "Tela Studio"
+APP_NAME = "TelaDesktop"
+APP_TITLE = "Tela Desktop"
 APP_ID = "TelaStudio"
+APP_EXE = "TelaDesktop.exe"
+LEGACY_EXE = "TelaStudio.exe"
 
 ENGINE_ID = "tela"
 

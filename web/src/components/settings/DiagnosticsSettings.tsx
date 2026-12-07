@@ -92,7 +92,7 @@ export function DiagnosticsSettings({ bootstrap }: { bootstrap: Bootstrap }) {
   const engine = bootstrap.engine.active;
   const settings = bootstrap.settings;
   const supportText = [
-    `Tela Studio ${bootstrap.app.version}`,
+    `Tela Desktop ${bootstrap.app.version}`,
     `Engine ${engine ? engine.version : "none"}${engine ? ` (${engine.source})` : ""}`,
     `${bootstrap.hardware.platform.os}`,
     `${bootstrap.hardware.gpu.name || "no GPU"} · driver ${bootstrap.hardware.gpu.driver || "—"} · ${bootstrap.hardware.gpu.smArch || "—"}`,

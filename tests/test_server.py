@@ -81,7 +81,7 @@ def test_bootstrap_shape(app_env) -> None:
     client.get("/")
     payload = client.get("/api/bootstrap").json()
 
-    assert payload["app"]["name"] == "Tela Studio"
+    assert payload["app"]["name"] == "Tela Desktop"
     assert payload["app"]["port"] == 8791
     assert payload["hardware"]["gpu"]["smArch"] == "sm_120"
     assert payload["engine"]["active"] is None

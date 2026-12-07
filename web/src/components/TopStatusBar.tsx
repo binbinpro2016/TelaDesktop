@@ -23,7 +23,7 @@ export function TopStatusBar({
   return (
     <header className="topbar">
       <div className="topbar-title">
-        <h1>{meta.title || "Tela Studio"}</h1>
+        <h1>{meta.title || "Tela Desktop"}</h1>
         {meta.subtitle && <p>{meta.subtitle}</p>}
       </div>
       <div className="topbar-right">

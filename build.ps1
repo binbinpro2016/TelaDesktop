@@ -4,8 +4,8 @@
 #   .\build.ps1                          完整构建（前端 + 应用 + 安装包）
 #   .\build.ps1 -EngineDir <tela目录>    把现有 tela 引擎一并打进安装包
 #   .\build.ps1 -SkipWeb                 复用 web\dist，仅重打应用与安装包
-#   .\build.ps1 -SkipApp                 复用 dist\TelaStudio，仅重打安装包
-#   .\build.ps1 -NoInstaller             只构建 dist\TelaStudio
+#   .\build.ps1 -SkipApp                 复用 dist\TelaDesktop，仅重打安装包
+#   .\build.ps1 -NoInstaller             只构建 dist\TelaDesktop
 #   .\build.ps1 -Clean                   清理中间产物后重建
 [CmdletBinding()]
 param(
@@ -26,8 +26,8 @@ $Dist     = Join-Path $Root "dist"
 $Build    = Join-Path $Root "build"
 $Payload  = Join-Path $Build "payload"
 $EnginePayload = Join-Path $Payload "engines\tela"
-$AppDir   = Join-Path $Dist "TelaStudio"
-$Setup    = Join-Path $Dist "TelaStudio-Setup-$Version.exe"
+$AppDir   = Join-Path $Dist "TelaDesktop"
+$Setup    = Join-Path $Dist "TelaDesktop-Setup-$Version.exe"
 if (-not $EngineDir -and $env:TELA_ENGINE_SOURCE) { $EngineDir = $env:TELA_ENGINE_SOURCE }
 # 发布副本必须位于开发工作区之外：工作区目录带有沙箱 ACL，
 # 安装包在其中双击会触发 NSIS "Error writing temporary file"。
@@ -169,8 +169,8 @@ if (-not $SkipWeb) {
 # ---------------------------------------------------------------- 2. PyInstaller
 if (-not $SkipApp) {
     Write-Step "PyInstaller 打包应用"
-    $spec = Join-Path $Root "TelaStudio.spec"
-    Assert-File $spec "缺少 TelaStudio.spec"
+    $spec = Join-Path $Root "TelaDesktop.spec"
+    Assert-File $spec "缺少 TelaDesktop.spec"
 
     if (Test-Path $AppDir) { Remove-Item $AppDir -Recurse -Force }
 
@@ -188,18 +188,18 @@ if (-not $SkipApp) {
     }
     if ($pyiExit -ne 0) { throw "PyInstaller 打包失败（退出码 $pyiExit）" }
 
-    Assert-File (Join-Path $AppDir "TelaStudio.exe") "PyInstaller 未生成 TelaStudio.exe"
+    Assert-File (Join-Path $AppDir "TelaDesktop.exe") "PyInstaller 未生成 TelaDesktop.exe"
     $sizeMb = [math]::Round(((Get-ChildItem $AppDir -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB, 1)
-    Write-Ok "dist\TelaStudio 已生成（$sizeMb MB）"
+    Write-Ok "dist\TelaDesktop 已生成（$sizeMb MB）"
 } else {
     Write-Step "跳过 PyInstaller（-SkipApp）"
-    Assert-File (Join-Path $AppDir "TelaStudio.exe") "dist\TelaStudio 不存在，无法跳过打包"
-    Write-Ok "复用现有 dist\TelaStudio"
+    Assert-File (Join-Path $AppDir "TelaDesktop.exe") "dist\TelaDesktop 不存在，无法跳过打包"
+    Write-Ok "复用现有 dist\TelaDesktop"
 }
 
 # ---------------------------------------------------------------- 3. 冒烟测试
 Write-Step "冒烟测试（--smoke-test）"
-$exe = Join-Path $AppDir "TelaStudio.exe"
+$exe = Join-Path $AppDir "TelaDesktop.exe"
 $smokeJson = Join-Path $Build "smoke.json"
 if (Test-Path $smokeJson) { Remove-Item $smokeJson -Force }
 $env:TELA_DATA_DIR = Join-Path $Build "smoke-data"

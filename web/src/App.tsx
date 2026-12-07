@@ -45,7 +45,7 @@ export default function App() {
         <div className="boot-logo">
           <Logo size={56} />
         </div>
-        <h1>Tela Studio</h1>
+        <h1>Tela Desktop</h1>
         <div className="boot-status">
           <Spinner size={16} />
           正在连接本地服务…

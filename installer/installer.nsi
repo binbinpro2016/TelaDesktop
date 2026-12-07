@@ -1,10 +1,10 @@
-﻿; Tela Studio —— NSIS 安装脚本
+﻿; Tela Desktop —— NSIS 安装脚本
 ;
 ; 用法（由 build.ps1 调用）：
 ;   makensis /DAPP_VERSION=0.1.0 /DAPP_VERSION4=0.1.0.0 installer.nsi
 ;
 ; 说明：
-;   - 按用户安装到 %LOCALAPPDATA%\TelaStudio，与 app/paths.py 的冻结布局一致；
+;   - 按用户安装到 %LOCALAPPDATA%\TelaStudio（APP_ID 保持不变以便原地升级），与 app/paths.py 的冻结布局一致；
 ;   - 安装前检测 WebView2 Runtime；缺失时尝试运行 assets 下的离线安装包，
 ;     没有离线包则提示用户下载（应用仍可用 --browser 模式启动）；
 ;   - 若 build\payload\engines\tela 存在，则提供“内置 tela 引擎”可选组件；
@@ -30,10 +30,14 @@ RequestExecutionLevel user
 !endif
 
 ; ---------- 基本信息 ----------
-!define APP_NAME       "Tela Studio"
+!define APP_NAME       "Tela Desktop"
 !define APP_ID         "TelaStudio"
-!define APP_PUBLISHER  "Tela Studio Project"
-!define APP_EXE        "TelaStudio.exe"
+!define APP_PUBLISHER  "Tela Desktop Project"
+!define APP_EXE        "TelaDesktop.exe"
+; Pre-rename binary/shortcut names, removed on install and uninstall so an
+; in-place upgrade does not leave a second, stale executable behind.
+!define LEGACY_EXE     "TelaStudio.exe"
+!define LEGACY_NAME    "Tela Studio"
 !define UNINST_KEY     "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
 !define APP_KEY        "Software\${APP_ID}"
 !define WEBVIEW2_KEY   "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
@@ -44,7 +48,7 @@ RequestExecutionLevel user
 
 Name "${APP_NAME} ${APP_VERSION}"
 BrandingText "${APP_NAME} ${APP_VERSION}"
-OutFile "..\dist\TelaStudio-Setup-${APP_VERSION}.exe"
+OutFile "..\dist\TelaDesktop-Setup-${APP_VERSION}.exe"
 InstallDir "$LOCALAPPDATA\${APP_ID}"
 InstallDirRegKey HKCU "${APP_KEY}" "InstallDir"
 ShowInstDetails show
@@ -60,8 +64,8 @@ VIAddVersionKey /LANG=2052 "LegalCopyright"  "© ${APP_PUBLISHER}"
 
 ; ---------- 界面 ----------
 !define MUI_ABORTWARNING
-!define MUI_ICON   "${NSISDIR}\Contrib\Graphics\Icons\modern-install.ico"
-!define MUI_UNICON "${NSISDIR}\Contrib\Graphics\Icons\modern-uninstall.ico"
+!define MUI_ICON   "icon.ico"
+!define MUI_UNICON "icon.ico"
 
 !define MUI_WELCOMEPAGE_TITLE "欢迎安装 ${APP_NAME}"
 !define MUI_WELCOMEPAGE_TEXT "本向导将引导您完成 ${APP_NAME} ${APP_VERSION} 的安装。$\r$\n$\r$\n${APP_NAME} 是 tela 推理引擎的桌面工作台，安装完成后会自动检测显卡、CUDA 与引擎状态。$\r$\n$\r$\n点击“下一步”继续。"
@@ -176,7 +180,14 @@ Section "核心文件 (必需)" SecCore
   SetOverwrite on
 
   ; 应用本体（PyInstaller onedir 输出）
-  File /r "..\dist\TelaStudio\*.*"
+  File /r "..\dist\TelaDesktop\*.*"
+
+  ; 旧版可执行文件与快捷方式（原地升级时清理）
+  Delete "$INSTDIR\${LEGACY_EXE}"
+  Delete "$DESKTOP\${LEGACY_NAME}.lnk"
+  Delete "$SMPROGRAMS\${LEGACY_NAME}\${LEGACY_NAME}.lnk"
+  Delete "$SMPROGRAMS\${LEGACY_NAME}\卸载 ${LEGACY_NAME}.lnk"
+  RMDir "$SMPROGRAMS\${LEGACY_NAME}"
 
   ; 卸载信息
   SetOutPath "$INSTDIR"
@@ -267,9 +278,13 @@ Section "Uninstall"
 
   ; 快捷方式
   Delete "$DESKTOP\${APP_NAME}.lnk"
+  Delete "$DESKTOP\${LEGACY_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\卸载 ${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
+  Delete "$SMPROGRAMS\${LEGACY_NAME}\${LEGACY_NAME}.lnk"
+  Delete "$SMPROGRAMS\${LEGACY_NAME}\卸载 ${LEGACY_NAME}.lnk"
+  RMDir "$SMPROGRAMS\${LEGACY_NAME}"
 
   ; 配置/任务/作品索引/日志是用户数据，询问是否保留。
   ; 引擎与 webview 数据默认删除；模型、输出、缓存不在安装目录内，永不删除。
@@ -290,6 +305,7 @@ Section "Uninstall"
     RMDir /r "$INSTDIR\engines"
     RMDir /r "$INSTDIR\webview"
     Delete "$INSTDIR\${APP_EXE}"
+    Delete "$INSTDIR\${LEGACY_EXE}"
     Delete "$INSTDIR\Uninstall.exe"
     ; 没有需要保留的数据时顺手删掉空目录。
     RMDir "$INSTDIR"

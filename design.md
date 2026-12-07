@@ -1,6 +1,6 @@
-# Tela Studio · 项目设计文档
+# Tela Desktop · 项目设计文档
 
-> 项目代号：**Tela Studio**（暂定）
+> 项目代号：**Tela Desktop**（暂定）
 > 文档版本：v1.0 · 2026-12-06
 > 关联文档：[features.md](./features.md)（功能清单，本文的需求基线）
 > 上游引擎：[sfumato-ai/tela](https://github.com/sfumato-ai/tela) · 基线版本 `v0.4.34`
@@ -231,7 +231,7 @@
 ### 4.3 启动时序
 
 ```
-用户双击 TelaStudio.exe
+用户双击 TelaDesktop.exe
   ├─ 0. 设置 DPI 感知（PerMonitorV2）、加载配置（UTF-8 BOM 容错）
   ├─ 1. 获取单实例锁
   │      └─ 已存在 → 读取 instance.json → POST /window/focus（带会话令牌）→ 退出
@@ -332,7 +332,7 @@ tela-gui/
 
 ```
 %LOCALAPPDATA%\TelaStudio\
-├─ TelaStudio.exe
+├─ TelaDesktop.exe
 ├─ _internal\                         # PyInstaller onedir
 ├─ engines\
 │  ├─ tela\
@@ -370,7 +370,7 @@ tela-gui/
 %USERPROFILE%\.cache\h3\               # TELA_CACHE（可改）
 ```
 
-**卸载策略**：只删应用目录中的 `TelaStudio.exe`、`_internal`、`engines`、`webview`；询问是否保留 `config / jobs / library / logs`；模型、输出、缓存永不删除。
+**卸载策略**：只删应用目录中的 `TelaDesktop.exe`、`_internal`、`engines`、`webview`；询问是否保留 `config / jobs / library / logs`；模型、输出、缓存永不删除。
 
 ---
 
@@ -1636,7 +1636,7 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 ### 8.4 发布与版本
 
 - 应用版本遵循 SemVer；引擎版本独立记录。
-- 发布产物：`TelaStudio-Setup-<ver>.exe`、`TelaStudio-Portable-<ver>.zip`、`SHA256SUMS.txt`。
+- 发布产物：`TelaDesktop-Setup-<ver>.exe`、`TelaStudio-Portable-<ver>.zip`、`SHA256SUMS.txt`。
 - Release notes 包含：应用变更、内置引擎版本、已知问题、升级注意事项（是否需要重下模型）。
 - 自动更新（GUI 自身）为 P2；首版仅提示"有新版本"并打开下载页。
 
@@ -1713,7 +1713,7 @@ tela-diagnostics-20261206-1032.zip
 设置 → 诊断顶部固定展示可一键复制的支持块：
 
 ```
-Tela Studio 1.0.0 (build 2026.12.06)
+Tela Desktop 1.0.0 (build 2026.12.06)
 Engine 0.4.34 (stable, bundled)
 Windows 11 26100.2314 · RTX 5090 32GB · Driver 621.47 · CUDA ceiling 13.4
 Models root: C:\Users\***\.tela\models (82.1 GB)
@@ -2016,7 +2016,7 @@ data: {"jobId":"9f2c…","status":"succeeded","durationS":108.4,"peakVramMb":124
 
 | # | 问题 | 建议 |
 |---|---|---|
-| 1 | 品牌名与图标 | `Tela Studio` 需确认上游商标与品牌使用许可 |
+| 1 | 品牌名与图标 | `Tela Desktop` 需确认上游商标与品牌使用许可 |
 | 2 | 代码签名证书 | 是否有 EV 证书；无则先发布并说明 SmartScreen 提示 |
 | 3 | 是否提供"轻量包" | 建议提供，引擎首次启动下载；与完整包共用安装器组件 |
 | 4 | 英文 UI 的优先级 | 首版中文，`en-US` 资源同步维护但可不翻译全部错误文案 |

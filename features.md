@@ -1,6 +1,6 @@
 # tela GUI 功能列表（features.md）
 
-> 项目代号：**Tela Studio**（暂定名）
+> 项目代号：**Tela Desktop**（暂定名）
 > 基座：`../win-demo-app`（Windows 安装器 + PyInstaller onedir + tkinter + 硬件探测）
 > 上游引擎：[sfumato-ai/tela](https://github.com/sfumato-ai/tela) · 当前核对版本 `v0.4.34`（2026-12-06）
 > 文档版本：v0.1（功能梳理，待评审）· 编写日期：2026-12-06
@@ -40,11 +40,11 @@ tela 是零 Python、单二进制的 C++20/CUDA 推理引擎，能力都挂在�
 
 ---
 
-## 3. 技术基座与复用（win-demo-app → Tela Studio）
+## 3. 技术基座与复用（win-demo-app → Tela Desktop）
 
 ### 3.1 直接复用
 
-| win-demo-app 资产 | 原用途 | 在 Tela Studio 的用法 |
+| win-demo-app 资产 | 原用途 | 在 Tela Desktop 的用法 |
 |---|---|---|
 | `build.ps1` | 准备 payload → PyInstaller → NSIS | 保留三段式构建；去掉 torch/pip payload 阶段 |
 | `installer/installer.nsi` + `assets/` + `lang/` | 自定义目录、快捷方式、卸载、微软雅黑 | 改品牌/文案/图标；组件改为"核心 + 开始菜单"；卸载询问是否保留配置/任务记录 |
@@ -115,7 +115,7 @@ app/
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ Tela Studio   RTX 4090 24G · 驱动 621.47 · tela 0.4.34 · 模型 6/8  │
+│ Tela Desktop   RTX 4090 24G · 驱动 621.47 · tela 0.4.34 · 模型 6/8  │
 ├──────────┬───────────────────────────────────┬───────────────────────┤
 │ 生成      │  模式：角色替换 Ref2VA ▾           │  采样                 │
 │ 队列      │  ┌ 素材槽 ─────────────────────┐  │  sampler  steps  cfg  │
@@ -404,7 +404,7 @@ UI 行为：首次检测后自动选中一档，所有参数面板显示"推荐�
 
 ```
 %LOCALAPPDATA%\TelaStudio\              # 安装根目录（NSIS 默认）
-├─ TelaStudio.exe
+├─ TelaDesktop.exe
 ├─ _internal\                           # PyInstaller onedir
 ├─ bin\
 │  ├─ tela\0.4.34\tela.exe              # 版本化，可回滚
@@ -535,7 +535,7 @@ UI 行为：首次检测后自动选中一档，所有参数面板显示"推荐�
 | 5 | 模型下载默认源 | `huggingface.co` 为主，`hf-mirror.com` 可切换；首次下载前测速 |
 | 6 | 是否内置 ffmpeg？ | 建议内置（约 80 MB），避免 PATH 问题 |
 | 7 | 是否需要英文 UI？ | 先中文，资源文件预留 i18n |
-| 8 | 品牌名与图标 | `Tela Studio` / `Sfumato Studio`；需与上游品牌使用许可确认 |
+| 8 | 品牌名与图标 | `Tela Desktop` / `Sfumato Studio`；需与上游品牌使用许可确认 |
 | 9 | 最低 Windows 版本与驱动版本 | 建议 Win10 1903+（WebView2/DPI 兼容） |
 | 10 | 作品库存储 | < 1 万条用 JSON 索引；更大再上 SQLite |
 | 11 | 是否记录模型哈希用于严格复现 | 建议记录大小 + 可选 SHA256，避免每次全量哈希拖慢启动 |

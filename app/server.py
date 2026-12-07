@@ -1,4 +1,4 @@
-"""Local HTTP API + static SPA host for Tela Studio."""
+"""Local HTTP API + static SPA host for Tela Desktop."""
 
 from __future__ import annotations
 
@@ -309,7 +309,7 @@ class AppContext:
 
 def create_app(ctx: AppContext) -> FastAPI:
     app = FastAPI(
-        title="Tela Studio Local API",
+        title="Tela Desktop Local API",
         version=__version__,
         docs_url="/api/docs" if ctx.dev else None,
         redoc_url=None,
@@ -437,7 +437,7 @@ def create_app(ctx: AppContext) -> FastAPI:
     async def health() -> dict[str, Any]:
         return {
             "ok": True,
-            "app": "TelaStudio",
+            "app": "TelaDesktop",
             "version": __version__,
             "pid": os.getpid(),
             "port": ctx.port,
@@ -455,7 +455,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         ui = settings_data.get("ui", {}) if isinstance(settings_data, dict) else {}
         return {
             "app": {
-                "name": "Tela Studio",
+                "name": "Tela Desktop",
                 "version": __version__,
                 "pid": os.getpid(),
                 "port": ctx.port,
@@ -958,7 +958,7 @@ def _build_diagnostics(ctx: AppContext, options: DiagnosticsPayload) -> Path:
         zf.writestr("doctor.json", json.dumps(doctor, ensure_ascii=False, indent=2))
         zf.writestr(
             "README.txt",
-            "Tela Studio 诊断包\n\n"
+            "Tela Desktop 诊断包\n\n"
             "包含应用/引擎/硬件状态与设置（已脱敏）。\n"
             "提示词、模型权重与作品不包含在此包中。\n",
         )
@@ -1231,7 +1231,7 @@ def _probe_path(raw: str) -> dict[str, Any]:
 def _placeholder_html(dist: Path) -> str:
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
-<title>Tela Studio · 前端未构建</title>
+<title>Tela Desktop · 前端未构建</title>
 <style>
  body {{ background:#0B0E14; color:#E8EDF5; font:14px/1.7 "Segoe UI","Microsoft YaHei UI",sans-serif;
         display:flex; min-height:100vh; align-items:center; justify-content:center; margin:0; }}
@@ -1241,7 +1241,7 @@ def _placeholder_html(dist: Path) -> str:
  .hint {{ color:#9AA6B8; }}
 </style></head>
 <body><main>
-<h1>Tela Studio 前端尚未构建</h1>
+<h1>Tela Desktop 前端尚未构建</h1>
 <p class="hint">后端已在运行，但未找到静态资源目录：</p>
 <p><code>{dist}</code></p>
 <p>开发时请在 <code>web/</code> 执行 <code>pnpm install &amp;&amp; pnpm dev</code>；打包前执行 <code>pnpm build</code> 生成 <code>web/dist</code>。</p>

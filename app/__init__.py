@@ -1,3 +1,3 @@
-"""Tela Studio — Windows desktop workbench for the tela engine."""
+"""Tela Desktop — Windows desktop workbench for the tela engine."""
 
 __version__ = "0.1.0"

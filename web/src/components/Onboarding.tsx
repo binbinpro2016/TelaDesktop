@@ -207,7 +207,7 @@ export function Onboarding({
       }}
       title={
         <span className="wizard-title">
-          <Sparkles size={18} /> 欢迎使用 Tela Studio
+          <Sparkles size={18} /> 欢迎使用 Tela Desktop
         </span>
       }
       description="三步完成环境确认。之后可随时在设置中重新运行。"

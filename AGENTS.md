@@ -24,14 +24,14 @@
   - M1-B：`#/generate` 工作台（模式卡片、素材槽与排序、六段式/纯文本双向同步编辑器、参数面板、分级校验与一键修复、命令预览、草稿自动保存），以及 `/api/specs*`（草稿）、`/api/media/probe`、`/api/media/preview`（白名单媒体流）。
   - M1-C：`app/runner.py` 串行 JobRunner（子进程 + Job Object + 取消兜底）、`app/jobs.py` 任务索引与快照、`app/jobprobe.py` 进度解析、`app/diagnose.py` 失败诊断；`/api/jobs*` 六个端点；`#/queue` 队列页；启动时把中断任务标记为 `interrupted`。
 - 验证状态（最近一次）：
-  - `python -m pytest -q`：**255 passed**（连续 6 次全绿）。
+  - `python -m pytest -q`：**276 passed**（连续 3 次全绿）。
   - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
   - 端到端（假引擎）：成功 / OOM 诊断 / 取消 / 重试 / 中断恢复 五条路径均验证通过。
   - PyInstaller 冒烟、安装/卸载、假引擎升级/回滚已人工验证。
-- 产物（M1-C 后未重新打包，仍为 M1-A 时期产物）：
-  - `dist\TelaStudio\TelaStudio.exe` —— 免安装目录版。
-  - `dist\TelaStudio-Setup-0.1.0.exe` —— NSIS 安装包。
-  - `F:\TelaStudio-发布\TelaStudio-Setup-0.1.0.exe` —— 工作区外的发布副本。
+- 产物（最近一次打包：产品改名 Tela Desktop + 新图标）：
+  - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版。
+  - `dist\TelaDesktop-Setup-0.1.0.exe` —— NSIS 安装包。
+  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.1.0.exe` —— 工作区外的发布副本。
 - **当前目录是 git 仓库。** M1-A/B/C 均以 `M1-x:` 前缀提交在 `main` 之上。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
 
@@ -93,7 +93,7 @@ web/                     React + TypeScript 前端
   src/styles.css         Tailwind v4 + 设计令牌 + 全局样式
 installer/               installer.nsi、LICENSE、version_info.txt 模板
 build.ps1                前端 → PyInstaller → 冒烟 → NSIS 流水线
-TelaStudio.spec          PyInstaller 配置（onedir、windowed）
+TelaDesktop.spec          PyInstaller 配置（onedir、windowed）
 main.py                  PyInstaller 入口（窗口版异常落盘）
 design.md                架构与里程碑（权威设计文档）
 features.md              功能清单与产品边界
@@ -159,7 +159,7 @@ pnpm build
 
 - `pnpm build` 会先运行 `tsc --noEmit`，再运行 Vite；在 PowerShell 中直接管道到 `Select-Object` 可能把 stderr 当成错误并让 `$LASTEXITCODE` 看起来是 1。需要可靠退出码时用 `pnpm build; $LASTEXITCODE` 或 `cmd /c pnpm build`。
 - 源码模式数据目录是 `<repo>\.devdata\`；可用 `TELA_DATA_DIR` 覆盖。
-- 构建前关闭正在运行的 `TelaStudio.exe`，否则 `build.ps1` 删除 `dist\TelaStudio` 时会因为日志文件被占用而失败。
+- 构建前关闭正在运行的 `TelaDesktop.exe`，否则 `build.ps1` 删除 `dist\TelaDesktop` 时会因为日志文件被占用而失败。
 - makensis 需要 NSIS 3.x；`build.ps1` 会在 `.tmp\nsis\Bin`、相邻项目或 `Program Files` 中查找。
 
 ---
@@ -228,13 +228,14 @@ engines/tela/
 - 子进程必须无控制台窗口；`app/util.py` 的 `run_capture()` 已设置 `CREATE_NO_WINDOW`（`0x08000000`），新增 `subprocess` 调用时沿用同样的 `creationflags`。
 - `run_capture()` 的约定：合并 stdout/stderr、UTF-8 容错、超时返回 124、找不到可执行文件返回 127、其他 OSError 返回 126。
 - 窗口版没有控制台：`_ensure_std_streams()` 会把缺失的 stdout/stderr 指向 `os.devnull`；uvicorn 必须 `log_config=None`，日志交给应用自己的文件日志。不要删除这两个保护。
-- `main.py` 会把未捕获异常写到 `%TEMP%\TelaStudio-crash.log`；保留此行为。
+- `main.py` 会把未捕获异常写到 `%TEMP%\TelaDesktop-crash.log`；保留此行为。
 
 ### 5.5 打包与安装器
 
-- `TelaStudio.spec` 使用 onedir + `console=False`（windowed）；`web/dist` 作为 `web/dist` 数据打入 `_internal`。
+- `TelaDesktop.spec` 使用 onedir + `console=False`（windowed）；`web/dist` 作为 `web/dist` 数据打入 `_internal`。
 - PyInstaller 通过 `build.ps1` 调用；`build/version_info.txt` 由模板生成，不要手写进 spec。
-- 安装器按用户安装到 `%LOCALAPPDATA%\TelaStudio`，与 `app/paths.py` 的 frozen 布局一致。
+- 安装器按用户安装到 `%LOCALAPPDATA%\TelaStudio`，与 `app/paths.py` 的 frozen 布局一致。**`APP_ID` 保持 `TelaStudio` 不变**：安装目录就是升级身份，产品改名只影响显示名与可执行文件名（`TelaDesktop.exe`），这样老用户原地升级且草稿/队列/设置不丢。
+- 应用图标：`installer\icon.ico`（多尺寸 ICO，7 档 16–256）同时供 PyInstaller（`TelaDesktop.spec` 的 `icon=`）与 NSIS（`MUI_ICON`/`MUI_UNICON`）使用；前端 favicon 是 `web\public\icon.png`。两者由同一张源图生成，换图时一起替换。
 - 内置引擎可选：只有 `build\payload\engines\tela` 存在时，NSIS 才编译“内置 tela 引擎”组件；安装到 `$INSTDIR\engines\tela`。
 - 卸载：
   - 交互式询问是否保留 `config / jobs / library / logs`。
@@ -244,7 +245,7 @@ engines/tela/
 - makensis 在当前离线沙箱中从工作区直接运行会报 mmap / 输出文件错误；`build.ps1` 会把 NSIS 复制到系统临时目录、并把 `TEMP`/`TMP` 指到工作区外再运行。不要“简化”成原地调用。
 - 安装包会同步一份到工作区外的 `F:\TelaStudio-发布`（可用 `TELASTUDIO_RELEASE_DIR` 覆盖）；工作区内双击安装包可能触发 NSIS 临时文件错误。
 - `-EngineDir` 也可由 `TELA_ENGINE_SOURCE` 环境变量提供。
-- 新增运行时依赖时同步更新 `requirements.txt`、`TelaStudio.spec` 的 hidden imports（如需要）并重新验证打包。
+- 新增运行时依赖时同步更新 `requirements.txt`、`TelaDesktop.spec` 的 hidden imports（如需要）并重新验证打包。
 
 ### 5.6 SSE / 事件总线
 
@@ -371,7 +372,7 @@ pnpm build
 
 并验证：
 
-- 免安装版可启动，标题为 `Tela Studio`。
+- 免安装版可启动，标题为 `Tela Desktop`。
 - 安装版安装/卸载正常；静默卸载保留用户数据。
 - 有内置引擎时能被发现并激活；无内置引擎时首次启动可下载。
 
@@ -387,7 +388,7 @@ pnpm build
 - 真实 tela 的进度输出格式未在真机验证：`jobprobe` 只认 `step n/m`、`frame n/m`、`NN %`；如果上游格式不同，进度会显示为「未知」而不是错误百分比。真实引擎接上后需要校准一次。
 - 当前是 git 仓库，`main` 已包含 M1-A / M1-B / M1-C；不要假设可以随意 `git checkout` 回滚未提交改动。
 - `dist\` 中的 exe/安装包是上次构建的产物；源码或 `web/dist` 改动后不会自动更新。
-- 构建时如果 `dist\TelaStudio\logs\*.log` 被运行中的实例占用，`Remove-Item` 会失败；先关闭应用。
+- 构建时如果 `dist\TelaDesktop\logs\*.log` 被运行中的实例占用，`Remove-Item` 会失败；先关闭应用。
 - 真实引擎更新可能被杀毒软件/索引服务短暂锁定文件；当前实现会重试并保留缓存，但不要因此跳过错误处理。
 - 安装包未签名，SmartScreen 可能拦截；正式发布需要 Authenticode。
 - WebView2 缺失时可用 `--browser` 兜底；安装器支持 `installer\assets\MicrosoftEdgeWebView2Setup.exe` 离线包，但仓库里默认没有该文件。

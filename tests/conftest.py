@@ -1,4 +1,4 @@
-"""Shared fixtures for the Tela Studio backend tests.
+"""Shared fixtures for the Tela Desktop backend tests.
 
 The tests never touch a real tela build or the GPU: ``run_capture`` is
 replaced with a tiny fake that reads a ``version`` marker from the fake

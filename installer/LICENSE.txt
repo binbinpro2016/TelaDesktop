@@ -1,5 +1,5 @@
-Tela Studio
-Copyright (c) 2026 Tela Studio Project
+Tela Desktop
+Copyright (c) 2026 Tela Desktop Project
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -21,7 +21,7 @@ THE SOFTWARE.
 
 --------------------------------------------------------------------------------
 
-Tela Studio bundles or downloads the following third-party components:
+Tela Desktop bundles or downloads the following third-party components:
 
   * tela inference engine — see the license distributed with the engine
     (https://github.com/sfumato-ai/tela).

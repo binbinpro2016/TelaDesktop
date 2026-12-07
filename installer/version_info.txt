@@ -18,13 +18,13 @@ VSVersionInfo(
         StringTable(
           '080404b0',
           [
-            StringStruct('CompanyName', 'Tela Studio Project'),
-            StringStruct('FileDescription', 'Tela Studio desktop workbench'),
+            StringStruct('CompanyName', 'Tela Desktop Project'),
+            StringStruct('FileDescription', 'Tela Desktop workbench'),
             StringStruct('FileVersion', '@APP_VERSION@'),
-            StringStruct('InternalName', 'TelaStudio'),
-            StringStruct('LegalCopyright', 'Copyright (c) 2026 Tela Studio Project'),
-            StringStruct('OriginalFilename', 'TelaStudio.exe'),
-            StringStruct('ProductName', 'Tela Studio'),
+            StringStruct('InternalName', 'TelaDesktop'),
+            StringStruct('LegalCopyright', 'Copyright (c) 2026 Tela Desktop Project'),
+            StringStruct('OriginalFilename', 'TelaDesktop.exe'),
+            StringStruct('ProductName', 'Tela Desktop'),
             StringStruct('ProductVersion', '@APP_VERSION@'),
           ],
         )

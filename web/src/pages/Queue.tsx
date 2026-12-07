@@ -70,7 +70,10 @@ export function QueuePage({ initialJobId = "" }: { initialJobId?: string }) {
     mutationFn: (id: string) => api.deleteJob(id),
     onSuccess: (result) => {
       toast.success("任务已删除", result.jobId);
+      // The dialog is controlled: closing it is our job, not the mutation's.
+      setConfirmDelete(false);
       setSelectedId(null);
+      queryClient.removeQueries({ queryKey: ["job", result.jobId] });
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
     },
     onError: (error) => toast.error("删除失败", error instanceof ApiError ? error.message : String(error)),

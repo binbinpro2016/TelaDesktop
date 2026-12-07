@@ -1,6 +1,6 @@
-# Tela Studio
+# Tela Desktop
 
-Tela Studio 是 [tela](https://github.com/sfumato-ai/tela) 推理引擎的 Windows 桌面工作台。
+Tela Desktop 是 [tela](https://github.com/sfumato-ai/tela) 推理引擎的 Windows 桌面工作台。
 当前为 **M0（骨架）**：可安装的 WebView2 外壳、本地 API、硬件 / 引擎状态，以及完整的
 引擎更新、切换、回滚、导入与校验流程。
 
@@ -81,14 +81,14 @@ python -m app.main --smoke-test --smoke-out build\smoke.json
 .\build.ps1                                  # 前端 + 应用 + NSIS 安装包
 .\build.ps1 -SkipWeb                         # 复用 web\dist
 .\build.ps1 -EngineDir "F:\Workspace\tela-windows-x86_64"  # 内置该 tela 引擎
-.\build.ps1 -NoInstaller                     # 只出 dist\TelaStudio
+.\build.ps1 -NoInstaller                     # 只出 dist\TelaDesktop
 .\build.ps1 -Clean                           # 清理后重建
 ```
 
 产物：
 
-- `dist\TelaStudio\TelaStudio.exe` —— 免安装目录版
-- `dist\TelaStudio-Setup-<version>.exe` —— NSIS 安装包
+- `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版
+- `dist\TelaDesktop-Setup-<version>.exe` —— NSIS 安装包
 - `F:\TelaStudio-发布\...` —— 工作区外的发布副本（便于直接双击安装）
 
 说明：
@@ -113,14 +113,14 @@ web/                 React 18 + TypeScript + Vite 前端
   src/               页面、组件、状态、API 客户端
 installer/           NSIS 脚本、许可证、版本资源模板
 build.ps1            构建流水线
-TelaStudio.spec      PyInstaller 配置
+TelaDesktop.spec      PyInstaller 配置
 main.py              PyInstaller 入口
 ```
 
 安装后（按用户安装，`%LOCALAPPDATA%\TelaStudio`）：
 
 ```text
-TelaStudio.exe
+TelaDesktop.exe
 _internal\           运行时、web/dist
 engines\tela\        受管引擎
   versions\<ver>\
@@ -247,7 +247,7 @@ python -m pytest -q
 
 - 应用日志：`<数据目录>\logs\app-YYYY-MM-DD.log`（安装版数据目录即安装目录）。
 - 未捕获异常：`%TEMP%\TelaStudio-crash.log`。
-- 以 `TelaStudio.exe --no-window --dev` 运行可看到控制台输出；`--browser` 可绕过 WebView2。
+- 以 `TelaDesktop.exe --no-window --dev` 运行可看到控制台输出；`--browser` 可绕过 WebView2。
 - 若提示 WebView2 不可用，安装 WebView2 Runtime 或使用 `--browser` 模式。
 
 ## 已知限制 / 下一步

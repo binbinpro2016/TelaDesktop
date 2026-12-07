@@ -512,7 +512,7 @@ class EngineManager:
             follow_redirects=True,
             proxy=proxy,
             headers={
-                "User-Agent": "TelaStudio/0.1 (+https://github.com/sfumato-ai/tela)",
+                "User-Agent": "TelaDesktop/0.1 (+https://github.com/sfumato-ai/tela)",
                 "Accept": "application/vnd.github+json",
             },
         )

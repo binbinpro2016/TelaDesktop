@@ -92,7 +92,7 @@ export function Sidebar({
           <BrandMark />
           {!collapsed && (
             <span className="brand-text">
-              <span className="brand-name">Tela Studio</span>
+              <span className="brand-name">Tela Desktop</span>
               <span className="brand-sub">Local H3 Workbench</span>
             </span>
           )}

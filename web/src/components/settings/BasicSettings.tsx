@@ -334,7 +334,7 @@ export function AboutSettings({ bootstrap }: { bootstrap: Bootstrap }) {
           <div className="about-head">
             <Logo size={52} />
             <div>
-              <h2>Tela Studio</h2>
+              <h2>Tela Desktop</h2>
               <p className="muted">
                 面向 <span className="mono">tela</span> 的 Windows 本地推理工作台 · 版本 {bootstrap.app.version}
               </p>
@@ -363,7 +363,7 @@ export function AboutSettings({ bootstrap }: { bootstrap: Bootstrap }) {
           </div>
         </CardBody>
         <CardFooter>
-          <span className="muted small">© 2026 Tela Studio · 未与上游品牌方从属；名称仅为说明用途。</span>
+          <span className="muted small">© 2026 Tela Desktop · 未与上游品牌方从属；名称仅为说明用途。</span>
           <span className="spacer" />
           <span className="muted small mono">pid {bootstrap.app.pid}</span>
         </CardFooter>
@@ -400,7 +400,7 @@ export function AboutSettings({ bootstrap }: { bootstrap: Bootstrap }) {
           </CardBody>
           <CardFooter>
             <CopyButton
-              value={`Tela Studio ${bootstrap.app.version}\nEngine ${engine?.version ?? "none"}\n${bootstrap.hardware.platform.os}\n${bootstrap.hardware.gpu.name} ${bootstrap.hardware.gpu.driver}\nData ${bootstrap.app.dataRoot}`}
+              value={`Tela Desktop ${bootstrap.app.version}\nEngine ${engine?.version ?? "none"}\n${bootstrap.hardware.platform.os}\n${bootstrap.hardware.gpu.name} ${bootstrap.hardware.gpu.driver}\nData ${bootstrap.app.dataRoot}`}
               label="复制支持信息"
             />
           </CardFooter>
