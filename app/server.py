@@ -574,6 +574,7 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.post("/api/engine/install")
     async def engine_install(payload: InstallPayload) -> dict[str, Any]:
         ctx.service.guard_idle("开始新的更新")
+        _assert_no_running_job(ctx)
         if ctx.external_engine or not ctx.engine.public_state().get("installable", True):
             raise EngineError("ENGINE_LINKED", "当前为外部引擎，无法安装或更新")
         if payload.zipPath:
@@ -590,18 +591,21 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.post("/api/engine/activate")
     async def engine_activate(payload: VersionPayload) -> dict[str, Any]:
         ctx.service.guard_idle("切换版本")
+        _assert_no_running_job(ctx)
         state = await run_in_threadpool(ctx.engine.activate, payload.version)
         return {"engine": state}
 
     @app.post("/api/engine/rollback")
     async def engine_rollback() -> dict[str, Any]:
         ctx.service.guard_idle("回滚版本")
+        _assert_no_running_job(ctx)
         state = await run_in_threadpool(ctx.engine.rollback)
         return {"engine": state}
 
     @app.post("/api/engine/verify")
     async def engine_verify(payload: VerifyPayload | None = None) -> dict[str, Any]:
         ctx.service.guard_idle("校验版本")
+        _assert_no_running_job(ctx)
         version = payload.version if payload else None
         result = await run_in_threadpool(ctx.engine.verify, version)
         return {"verify": result, "engine": ctx.engine.public_state()}
@@ -609,6 +613,7 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.delete("/api/engine/versions/{version}")
     async def engine_remove(version: str) -> dict[str, Any]:
         ctx.service.guard_idle("删除版本")
+        _assert_no_running_job(ctx)
         state = await run_in_threadpool(ctx.engine.remove, version)
         return {"engine": state}
 
@@ -1095,6 +1100,22 @@ def _build_diagnostics(ctx: AppContext, options: DiagnosticsPayload) -> Path:
                 except OSError:
                     pass
     return target
+
+
+def _assert_no_running_job(ctx: AppContext) -> None:
+    """Engine changes must not race a render that is already running."""
+    try:
+        running = ctx.jobs.list("running", 1)
+    except OSError:
+        return
+    if not running:
+        return
+    job = running[0]
+    raise EngineError(
+        "ENGINE_BUSY",
+        "有任务正在运行，请先取消或等待完成后切换引擎",
+        f"{job.get('id')} · {job.get('title') or '未命名任务'}",
+    )
 
 
 def _recent_jobs(ctx: AppContext, limit: int = 200) -> list[dict[str, Any]]:

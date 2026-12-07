@@ -170,6 +170,36 @@ def test_verify_accepts_empty_payload(app_env) -> None:
     assert response.json()["verify"]["version"] == "1.0.0"
 
 
+def test_engine_change_blocked_while_job_runs(app_env) -> None:
+    """Switching the engine mid-render would kill the run; refuse with 409."""
+    client, ctx, tmp_path = app_env
+    client.get("/")
+    ctx.engine.install_zip(make_engine_zip(tmp_path / "tela-1.0.1.zip", "1.0.1"))
+
+    job = ctx.jobs.create({"mode": "i2v"}, title="busy", argv=[], display="")
+    ctx.jobs.mark_started(job["id"], pid=None, engine_version="1.0.0")
+
+    for path_, payload in (
+        ("/api/engine/verify", {}),
+        ("/api/engine/activate", {"version": "1.0.1"}),
+        ("/api/engine/rollback", None),
+        ("/api/engine/install", {"version": "1.0.1"}),
+    ):
+        response = client.post(path_, json=payload) if payload is not None else client.post(path_)
+        assert response.status_code == 409, path_
+        error = response.json()["error"]
+        assert error["code"] == "ENGINE_BUSY"
+        assert "正在运行" in error["message"]
+
+    remove = client.delete("/api/engine/versions/1.0.0")
+    assert remove.status_code == 409
+    assert remove.json()["error"]["code"] == "ENGINE_BUSY"
+
+    # Once the job is no longer running the same call goes through.
+    ctx.jobs.finish(job["id"], "cancelled")
+    assert client.post("/api/engine/verify", json={}).status_code == 200
+
+
 def test_error_envelope_for_missing_engine(app_env) -> None:
     client, _ctx, _tmp = app_env
     client.get("/")

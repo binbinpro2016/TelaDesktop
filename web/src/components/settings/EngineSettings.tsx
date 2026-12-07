@@ -541,7 +541,7 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
         <CardFooter>
           <TriangleAlert size={14} className="warn-text" />
           <span className="muted small">
-            更新或切换前请确保没有正在运行的生成任务；服务控制台（M6）尚未接入。
+            更新或切换前会自动检查是否有运行中的任务；服务控制台（M6）尚未接入。
           </span>
           <span className="spacer" />
           <span className="muted small">推荐保留至少 3 GB 可用磁盘</span>
