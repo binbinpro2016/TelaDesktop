@@ -11,10 +11,12 @@ export function JobDetail({
   job,
   logs,
   logsLoading,
+  onReveal,
 }: {
   job: Job;
   logs: JobLogLine[];
   logsLoading: boolean;
+  onReveal?: () => void;
 }) {
   const progress = job.progress;
   const pct = progress?.pct;
@@ -89,8 +91,8 @@ export function JobDetail({
           <h3>产物</h3>
         </header>
         <div className="wb-card-body">
-          <ArtifactList artifacts={job.artifacts} />
-          <p className="muted small">结果预览与作品库在 M1-D 提供；这里只列出本次任务写出的文件。</p>
+          <ArtifactList artifacts={job.artifacts} onReveal={onReveal} />
+          <p className="muted small">图片显示缩略图，视频可直接播放；更大的结果预览与作品库在 M1-D 提供。</p>
         </div>
       </section>
 

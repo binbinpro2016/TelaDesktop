@@ -66,7 +66,9 @@ export function useValidation(spec: Spec | null) {
     enabled: Boolean(spec),
     staleTime: 10_000,
     retry: 0,
-    placeholderData: (previous) => previous,
+    // No placeholderData: showing the previous spec's verdict while the new one
+    // loads makes the summary footer describe the wrong spec, and callers that
+    // adopt `data.spec` would revert the change they just made.
   });
 }
 
@@ -77,7 +79,6 @@ export function useCommandPreview(spec: Spec | null, enabled = true) {
     enabled: Boolean(spec) && enabled,
     staleTime: 10_000,
     retry: 0,
-    placeholderData: (previous) => previous,
   });
 }
 

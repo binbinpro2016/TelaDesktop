@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Command, ListChecks, Play, TriangleAlert } from "lucide-react";
+import { Command, Play, TriangleAlert } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import type { Bootstrap, Spec, SpecIssue } from "../lib/types";
 import { useCommandPreview, useModes, useValidation } from "../lib/queries";
-import { applyFix, isAutoFixable, mergeServerFixes, specKey } from "../lib/spec";
+import { applyFix, isAutoFixable, isNormalizationOf, mergeServerFixes, specKey } from "../lib/spec";
 import { queueHash } from "../lib/router";
 import { useWorkbench } from "../stores/workbench";
 import { toast } from "../stores/toasts";
@@ -14,7 +14,7 @@ import { ModePicker } from "../components/workbench/ModePicker";
 import { AssetSlots } from "../components/workbench/AssetSlots";
 import { PromptEditor } from "../components/workbench/PromptEditor";
 import { ParamsPanel } from "../components/workbench/ParamsPanel";
-import { CommandModal, IssueList, IssueModal, IssueSummary } from "../components/workbench/IssueList";
+import { CommandModal, IssueModal, IssueSummary } from "../components/workbench/IssueList";
 import { CommandPreviewPanel } from "../components/workbench/CommandPreview";
 import { DraftBar } from "../components/workbench/DraftBar";
 
@@ -99,23 +99,27 @@ export function GeneratePage({
   }, [validation.data]);
 
   // -- adopt server-side snapping exactly once per distinct result -----
-  // The backend snaps frames/size and fills defaults. Only adopt when the
-  // verdict describes the spec that is still on screen, and merge rather than
-  // replace: a full overwrite could drop an edit that landed while the request
-  // was in flight (another source of "had to click twice").
+  // The backend snaps frames/size and fills defaults. Only adopt a verdict that
+  // actually describes the spec we sent.
+  //
+  // This must ignore placeholder data: `placeholderData: previous` keeps showing
+  // the last verdict while the new key loads, so without this guard the previous
+  // spec got adopted right after a change and the UI visibly reverted (the
+  // "click once, it snaps back" bug).
   useEffect(() => {
+    if (validation.isPlaceholderData) return;
     const normalized = validation.data?.spec;
     const current = useWorkbench.getState().spec;
     if (!normalized || !current || !debounced) return;
     if (specKey(debounced) !== specKey(current)) return;
+    // The response must describe the spec we sent, not some earlier one.
+    if (specKey(normalized) !== specKey(debounced) && !isNormalizationOf(normalized, debounced)) return;
     const incoming = specKey(normalized);
     if (incoming === specKey(current)) return;
     if (adoptedRef.current === incoming) return;
     adoptedRef.current = incoming;
-    // Overlay only what the server changed relative to the spec we sent, so an
-    // edit made during the request is not reverted.
     setSpec(mergeServerFixes(debounced, normalized, current));
-  }, [debounced, setSpec, validation.data]);
+  }, [debounced, setSpec, validation.data, validation.isPlaceholderData]);
 
   // -- autosave: 1.2s after the last edit ------------------------------
   const save = useMutation({
@@ -367,9 +371,6 @@ export function GeneratePage({
               : "阻断项为 0 时才允许出片"}
         </span>
         <span className="spacer" />
-        <Button variant="ghost" icon={<ListChecks size={14} />} onClick={() => setIssueOpen(true)}>
-          校验详情
-        </Button>
         <Button variant="secondary" icon={<Command size={14} />} onClick={() => setCommandOpen(true)}>
           命令预览
         </Button>
@@ -398,22 +399,9 @@ export function GeneratePage({
         </Tooltip>
       </div>
 
-      {issues.length > 0 && (
-        <Card className="workbench-inline-issues">
-          <CardBody>
-            <IssueList issues={issues.slice(0, 4)} onFix={fixIssue} onNavigate={onNavigate} compact />
-            {issues.length > 4 && (
-              <Button variant="ghost" size="sm" onClick={() => setIssueOpen(true)}>
-                查看全部 {issues.length} 项
-              </Button>
-            )}
-          </CardBody>
-        </Card>
-      )}
-
       <p className="muted small row gap-1">
         <TriangleAlert size={12} />
-        「开始生成」会用当前 Spec 入队并跳到队列页；取消、日志与失败诊断在队列页查看。结果预览与作品库在 M1-D 提供。
+        「开始生成」会用当前 Spec 入队并跳到队列页；取消、日志与失败诊断在队列页查看。
       </p>
 
       <IssueModal open={issueOpen} onOpenChange={setIssueOpen} issues={issues} onFix={fixIssue} onNavigate={onNavigate} />

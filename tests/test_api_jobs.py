@@ -164,3 +164,84 @@ def test_jobs_require_session(client_env) -> None:
     client, _ctx, _tmp = client_env
     fresh = TestClient(client.app)  # no cookie jar
     assert fresh.get("/api/jobs").status_code == 403
+
+
+def test_delete_finished_job(client_env) -> None:
+    client, ctx, _tmp = client_env
+    job = ctx.jobs.create({"mode": "i2v"}, title="done", argv=[], display="")
+    ctx.jobs.finish(job["id"], "succeeded", exit_code=0)
+    response = client.delete(f"/api/jobs/{job['id']}")
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert client.get(f"/api/jobs/{job['id']}").status_code == 404
+
+
+def test_delete_running_job_conflicts(client_env) -> None:
+    client, ctx, _tmp = client_env
+    job = ctx.jobs.create({"mode": "i2v"}, title="busy", argv=[], display="")
+    ctx.jobs.mark_started(job["id"], pid=999_999, engine_version="0.4.27")
+    response = client.delete(f"/api/jobs/{job['id']}")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "JOB_ACTIVE"
+    # Still present.
+    assert client.get(f"/api/jobs/{job['id']}").status_code == 200
+
+
+def test_delete_missing_job(client_env) -> None:
+    client, _ctx, _tmp = client_env
+    assert client.delete("/api/jobs/20261207-000000-deadbeef").status_code == 404
+
+
+def test_artifact_preview_and_thumb(client_env) -> None:
+    """Artefacts recorded on a job are previewable even outside allowed roots."""
+    import struct
+    import zlib
+
+    client, ctx, tmp_path = client_env
+    target = tmp_path / "elsewhere" / "result.png"
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    raw = b""
+    for _ in range(8):
+        raw += b"\x00" + bytes([10, 20, 30] * 8)
+
+    def chunk(tag, data):
+        body = struct.pack(">I", len(data)) + tag + data
+        return body + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    png = b"\x89PNG\r\n\x1a\n"
+    png += chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(raw))
+    png += chunk(b"IEND", b"")
+    target.write_bytes(png)
+
+    job = ctx.jobs.create({"mode": "i2v"}, title="art", argv=[], display="")
+    ctx.jobs.finish(
+        job["id"],
+        "succeeded",
+        exit_code=0,
+        artifacts=[{"path": str(target), "sizeBytes": target.stat().st_size, "kind": "image"}],
+    )
+
+    preview = client.get("/api/media/preview", params={"path": str(target)})
+    assert preview.status_code == 200
+    assert preview.headers["content-type"].startswith("image/png")
+
+    thumb = client.get("/api/media/thumb", params={"path": str(target), "size": 64})
+    assert thumb.status_code == 200
+    assert thumb.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_artifact_of_deleted_job_is_no_longer_previewable(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    target = tmp_path / "loose.png"
+    target.write_bytes(b"\x89PNG\r\n\x1a\n")
+    job = ctx.jobs.create({"mode": "i2v"}, title="gone", argv=[], display="")
+    ctx.jobs.finish(
+        job["id"], "succeeded", exit_code=0,
+        artifacts=[{"path": str(target), "sizeBytes": target.stat().st_size, "kind": "image"}],
+    )
+    assert client.get("/api/media/preview", params={"path": str(target)}).status_code == 200
+    client.delete(f"/api/jobs/{job['id']}")
+    # The record that granted access is gone, so the path is no longer allowed.
+    assert client.get("/api/media/preview", params={"path": str(target)}).status_code == 403

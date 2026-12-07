@@ -210,6 +210,25 @@ export function formatArgsText(args: string[]): string {
   return (args || []).join("\n");
 }
 
+/**
+ * True when `normalized` is the server's normal form of `sent` (same mode and
+ * same user-facing inputs), i.e. adopting it is safe. Used to reject a stale or
+ * placeholder verdict that belongs to a different spec.
+ */
+export function isNormalizationOf(normalized: Spec, sent: Spec): boolean {
+  if (!normalized || !sent) return false;
+  if (normalized.mode !== sent.mode) return false;
+  // The identity fields the user actually edits must match.
+  if (normalized.prompt?.text !== sent.prompt?.text) return false;
+  if (normalized.prompt?.negative !== sent.prompt?.negative) return false;
+  if ((normalized.model?.checkpoint ?? "") !== (sent.model?.checkpoint ?? "")) return false;
+  if ((normalized.firstFrame ?? "") !== (sent.firstFrame ?? "")) return false;
+  if ((normalized.lastFrame ?? "") !== (sent.lastFrame ?? "")) return false;
+  const refKey = (spec: Spec) => JSON.stringify((spec.refs ?? []).map((ref) => [ref.kind, ref.path, ref.sizeExpr ?? ""]));
+  if (refKey(normalized) !== refKey(sent)) return false;
+  return true;
+}
+
 export function specKey(spec: Spec | null): string {
   return spec ? JSON.stringify(spec) : "none";
 }

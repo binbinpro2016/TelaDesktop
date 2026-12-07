@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import os
@@ -139,7 +140,7 @@ def _error_payload(code: str, message: str, detail: str = "", actions: list[dict
 
 
 def _status_for(code: str) -> int:
-    if code in {"ENGINE_BUSY", "JOB_NOT_CANCELLABLE", "JOB_ALREADY_RUNNING"}:
+    if code in {"ENGINE_BUSY", "JOB_NOT_CANCELLABLE", "JOB_ALREADY_RUNNING", "JOB_ACTIVE"}:
         return 409
     if code in {
         "ENGINE_NOT_FOUND",
@@ -695,13 +696,36 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.get("/api/media/preview")
     async def media_preview(path: str, request: Request):
         roots = [ctx.settings.output_dir(), ctx.settings.models_dir(), paths.data_root()]
-        allowed = ctx.media.allows(path, roots) or _draft_references(ctx, path)
+        allowed = (
+            ctx.media.allows(path, roots)
+            or _draft_references(ctx, path)
+            or _job_artifact(ctx, path)
+        )
         if not allowed:
             raise HTTPException(status_code=403, detail="该路径不在允许的素材范围内")
         target = Path(os.path.expandvars(os.path.expanduser(path)))
         if not target.is_file():
             raise HTTPException(status_code=404, detail="素材不存在")
         return FileResponse(target, media_type=content_type(target))
+
+    @app.get("/api/media/thumb")
+    async def media_thumb(path: str, size: int = 512):
+        """Small preview for the queue/lists.
+
+        Images are downscaled with the shell's image API; anything without a
+        decoder falls back to the original bytes so the caller always gets
+        something usable.
+        """
+        if not _job_artifact(ctx, path) and not ctx.media.allows(
+            path, [ctx.settings.output_dir(), paths.data_root()]
+        ):
+            raise HTTPException(status_code=403, detail="该路径不在允许的素材范围内")
+        target = Path(os.path.expandvars(os.path.expanduser(path)))
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="素材不存在")
+        data = await run_in_threadpool(_render_thumb, target, max(64, min(int(size or 512), 1024)))
+        media_type = "image/png" if data else content_type(target)
+        return Response(content=data or target.read_bytes(), media_type=media_type)
 
     # ------------------------------------------------------------------
     # jobs
@@ -754,6 +778,17 @@ def create_app(ctx: AppContext) -> FastAPI:
             raise HTTPException(status_code=404, detail="产物文件已不存在")
         ok = await run_in_threadpool(_reveal_path, target)
         return {"ok": ok, "path": str(target)}
+
+    @app.delete("/api/jobs/{job_id}")
+    async def jobs_delete(job_id: str) -> dict[str, Any]:
+        """Remove a finished job's record. Running/queued jobs must be cancelled first."""
+        job = await run_in_threadpool(ctx.jobs.get, job_id)
+        if job["status"] in {"queued", "running"}:
+            raise JobError("任务仍在进行中，请先取消再删除", "JOB_ACTIVE")
+        # Artefacts are the user's output files; only the job record is removed.
+        await run_in_threadpool(ctx.jobs.delete, job_id)
+        ctx.bus.publish("job.deleted", {"jobId": job_id})
+        return {"ok": True, "jobId": job_id}
 
     # ------------------------------------------------------------------
     # settings / filesystem
@@ -935,6 +970,154 @@ def _build_diagnostics(ctx: AppContext, options: DiagnosticsPayload) -> Path:
                 except OSError:
                     pass
     return target
+
+
+def _job_artifact(ctx: AppContext, raw: str) -> bool:
+    """True when `raw` is an artefact recorded on one of this app's jobs."""
+    wanted = _normalize_path(raw)
+    if not wanted:
+        return False
+    try:
+        for job in ctx.jobs.list(None, 500):
+            full = ctx.jobs.get(job["id"])
+            for artifact in full.get("artifacts") or []:
+                if _normalize_path(artifact.get("path")) == wanted:
+                    return True
+    except (JobError, OSError):
+        return False
+    return False
+
+
+def _render_thumb(path: Path, size: int) -> bytes | None:
+    """Downscale an image with GDI+, returning PNG bytes.
+
+    Returns ``None`` when the file is not a decodable image (video, audio,
+    unreadable) so the caller can fall back to streaming the original bytes.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        gdiplus = ctypes.windll.gdiplus
+        import tempfile
+        from ctypes import wintypes
+
+        class GdiplusStartupInput(ctypes.Structure):
+            _fields_ = [
+                ("GdiplusVersion", wintypes.UINT),
+                ("DebugEventCallback", ctypes.c_void_p),
+                ("SuppressBackgroundThread", wintypes.BOOL),
+                ("SuppressExternalCodecs", wintypes.BOOL),
+            ]
+
+        class GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wintypes.DWORD),
+                ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        gdiplus.GdiplusStartup.argtypes = [
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(GdiplusStartupInput),
+            ctypes.c_void_p,
+        ]
+        gdiplus.GdiplusStartup.restype = ctypes.c_long
+        gdiplus.GdipCreateBitmapFromFile.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p)]
+        gdiplus.GdipCreateBitmapFromFile.restype = ctypes.c_long
+        gdiplus.GdipGetImageWidth.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
+        gdiplus.GdipGetImageHeight.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
+        gdiplus.GdipCreateBitmapFromScan0.restype = ctypes.c_long
+        gdiplus.GdipCreateBitmapFromScan0.argtypes = [
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        gdiplus.GdipGetImageGraphicsContext.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        gdiplus.GdipDrawImageRectI.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+        ]
+        gdiplus.GdipSetInterpolationMode.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        gdiplus.GdipSaveImageToFile.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_wchar_p,
+            ctypes.POINTER(GUID),
+            ctypes.c_void_p,
+        ]
+        gdiplus.GdipDisposeImage.argtypes = [ctypes.c_void_p]
+        gdiplus.GdipDeleteGraphics.argtypes = [ctypes.c_void_p]
+        gdiplus.GdiplusShutdown.argtypes = [ctypes.c_void_p]
+
+        token = ctypes.c_void_p()
+        startup = GdiplusStartupInput(1, None, False, False)
+        if gdiplus.GdiplusStartup(ctypes.byref(token), ctypes.byref(startup), None) != 0:
+            return None
+        try:
+            image = ctypes.c_void_p()
+            if gdiplus.GdipCreateBitmapFromFile(ctypes.c_wchar_p(str(path)), ctypes.byref(image)) != 0:
+                return None
+            try:
+                width = ctypes.c_uint(0)
+                height = ctypes.c_uint(0)
+                if gdiplus.GdipGetImageWidth(image, ctypes.byref(width)) != 0:
+                    return None
+                if gdiplus.GdipGetImageHeight(image, ctypes.byref(height)) != 0:
+                    return None
+                if not width.value or not height.value:
+                    return None
+
+                scale = min(size / width.value, size / height.value, 1.0)
+                new_w = max(1, int(width.value * scale))
+                new_h = max(1, int(height.value * scale))
+
+                thumb = ctypes.c_void_p()
+                # PixelFormat32bppARGB == 0x26200A
+                if gdiplus.GdipCreateBitmapFromScan0(new_w, new_h, 0, 0x26200A, None, ctypes.byref(thumb)) != 0:
+                    return None
+                try:
+                    graphics = ctypes.c_void_p()
+                    if gdiplus.GdipGetImageGraphicsContext(thumb, ctypes.byref(graphics)) != 0:
+                        return None
+                    try:
+                        gdiplus.GdipSetInterpolationMode(graphics, 7)  # HighQualityBicubic
+                        if gdiplus.GdipDrawImageRectI(graphics, image, 0, 0, new_w, new_h) != 0:
+                            return None
+                    finally:
+                        gdiplus.GdipDeleteGraphics(graphics)
+
+                    png_clsid = GUID(
+                        0x557CF406,
+                        0x1A04,
+                        0x11D3,
+                        (ctypes.c_ubyte * 8)(0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E),
+                    )
+                    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as handle:
+                        tmp_path = Path(handle.name)
+                    try:
+                        if gdiplus.GdipSaveImageToFile(
+                            thumb, ctypes.c_wchar_p(str(tmp_path)), ctypes.byref(png_clsid), None
+                        ) != 0:
+                            return None
+                        return tmp_path.read_bytes()
+                    finally:
+                        tmp_path.unlink(missing_ok=True)
+                finally:
+                    gdiplus.GdipDisposeImage(thumb)
+            finally:
+                gdiplus.GdipDisposeImage(image)
+        finally:
+            gdiplus.GdiplusShutdown(token)
+    except Exception:  # noqa: BLE001 - thumbnailing is best effort
+        log.debug("thumbnail failed for %s", path, exc_info=True)
+        return None
 
 
 def _reveal_path(path: Path) -> bool:

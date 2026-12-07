@@ -173,4 +173,8 @@ export const api = {
     ),
   revealJob: (id: string) =>
     request<{ ok: boolean; path: string }>(`/api/jobs/${encodeURIComponent(id)}/reveal`, { method: "POST" }),
+  deleteJob: (id: string) =>
+    request<{ ok: boolean; jobId: string }>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  thumbUrl: (path: string, size = 512) =>
+    `/api/media/thumb?${new URLSearchParams({ path, size: String(size) })}`,
 };

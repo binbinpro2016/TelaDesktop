@@ -26,7 +26,7 @@ export function PromptEditor({
   spec: Spec;
   onChange: (spec: Spec) => void;
 }) {
-  const [mode, setMode] = useState<Mode>("sections");
+  const [mode, setMode] = useState<Mode>("text");
   const [showNegative, setShowNegative] = useState(false);
 
   const text = spec.prompt.text;

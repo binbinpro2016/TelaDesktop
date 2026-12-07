@@ -1,5 +1,6 @@
 import { AlertTriangle, ChevronDown, ChevronRight, Copy, Terminal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../../lib/api";
 import type { JobLogLine } from "../../lib/types";
 import { Badge, Button, CopyButton, Spinner } from "../ui";
 import { bytes } from "../../lib/format";
@@ -143,20 +144,60 @@ export function ErrorCard({
   );
 }
 
-export function ArtifactList({ artifacts }: { artifacts: { path: string; sizeBytes: number; kind: string }[] }) {
+export function ArtifactList({
+  artifacts,
+  onReveal,
+}: {
+  artifacts: { path: string; sizeBytes: number; kind: string }[];
+  onReveal?: () => void;
+}) {
+  const [broken, setBroken] = useState<Record<string, boolean>>({});
   if (artifacts.length === 0) return <p className="muted small">没有产物文件。</p>;
   return (
     <ul className="artifact-list">
-      {artifacts.map((item) => (
-        <li key={item.path} className="artifact-row">
-          <span className="badge badge-neutral">{item.kind}</span>
-          <span className="mono truncate artifact-path" title={item.path}>
-            {item.path}
-          </span>
-          <span className="muted small">{bytes(item.sizeBytes)}</span>
-          <CopyButton value={item.path} label="路径" />
-        </li>
-      ))}
+      {artifacts.map((item) => {
+        const isImage = item.kind === "image" || /\.(png|jpe?g|webp|gif|bmp)$/i.test(item.path);
+        const isVideo = !isImage && /\.(mp4|webm|mov|m4v|mkv)$/i.test(item.path);
+        return (
+          <li key={item.path} className="artifact-row">
+            <span className="badge badge-neutral">{item.kind}</span>
+            <span className="mono truncate artifact-path" title={item.path}>
+              {item.path}
+            </span>
+            <span className="muted small">{bytes(item.sizeBytes)}</span>
+            <CopyButton value={item.path} label="路径" />
+            {onReveal && (
+              <Button variant="ghost" size="sm" onClick={onReveal}>
+                定位
+              </Button>
+            )}
+            {(isImage || isVideo) && !broken[item.path] && (
+              <div className="artifact-preview">
+                {isImage ? (
+                  <img
+                    src={api.thumbUrl(item.path)}
+                    alt={item.path}
+                    loading="lazy"
+                    onError={() => setBroken((prev) => ({ ...prev, [item.path]: true }))}
+                  />
+                ) : (
+                  <video
+                    src={api.mediaUrl(item.path)}
+                    controls
+                    preload="metadata"
+                    onError={() => setBroken((prev) => ({ ...prev, [item.path]: true }))}
+                  >
+                    无法在应用内播放，请用系统播放器打开。
+                  </video>
+                )}
+              </div>
+            )}
+            {broken[item.path] && (
+              <p className="muted small">无法在应用内预览，请用系统播放器打开。</p>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }

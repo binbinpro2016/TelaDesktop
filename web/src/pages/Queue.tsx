@@ -5,7 +5,7 @@ import { api, ApiError } from "../lib/api";
 import type { Job } from "../lib/types";
 import { useJob, useJobLogs, useJobs } from "../lib/queries";
 import { toast } from "../stores/toasts";
-import { Button, EmptyState, Spinner, Tooltip, usePageMeta } from "../components/ui";
+import { Button, ConfirmDialog, EmptyState, Spinner, Tooltip, usePageMeta } from "../components/ui";
 import { JobList } from "../components/queue/JobList";
 import { EmptyDetail, JobDetail } from "../components/queue/JobDetail";
 import { QueueActions } from "../components/queue/JobList";
@@ -18,6 +18,7 @@ export function QueuePage({ initialJobId = "" }: { initialJobId?: string }) {
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(() => initialJobId || localStorage.getItem(SELECTED_KEY));
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const jobsQuery = useJobs(statusFilter);
   const jobQuery = useJob(selectedId);
@@ -63,6 +64,16 @@ export function QueuePage({ initialJobId = "" }: { initialJobId?: string }) {
   const reveal = useMutation({
     mutationFn: (id: string) => api.revealJob(id),
     onError: (error) => toast.error("无法定位产物", error instanceof ApiError ? error.message : String(error)),
+  });
+
+  const remove = useMutation({
+    mutationFn: (id: string) => api.deleteJob(id),
+    onSuccess: (result) => {
+      toast.success("任务已删除", result.jobId);
+      setSelectedId(null);
+      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+    },
+    onError: (error) => toast.error("删除失败", error instanceof ApiError ? error.message : String(error)),
   });
 
   const selected = jobQuery.data?.job ?? jobs.find((item) => item.id === selectedId) ?? null;
@@ -119,6 +130,7 @@ export function QueuePage({ initialJobId = "" }: { initialJobId?: string }) {
               onCancel={() => selected && cancel.mutate(selected.id)}
               onRetry={() => selected && retry.mutate(selected.id)}
               onReveal={() => selected && reveal.mutate(selected.id)}
+              onDelete={() => setConfirmDelete(true)}
             />
             {jobQuery.isFetching && <Spinner size={13} />}
           </div>
@@ -126,10 +138,26 @@ export function QueuePage({ initialJobId = "" }: { initialJobId?: string }) {
           {!selected ? (
             <EmptyDetail />
           ) : (
-            <JobDetail job={selected} logs={logsQuery.data?.lines ?? []} logsLoading={logsQuery.isLoading} />
+            <JobDetail
+              job={selected}
+              logs={logsQuery.data?.lines ?? []}
+              logsLoading={logsQuery.isLoading}
+              onReveal={() => selected && reveal.mutate(selected.id)}
+            />
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title="删除任务记录"
+        description={`将删除任务「${selected?.title ?? ""}」的记录与日志。已生成的文件不会被删除。`}
+        confirmLabel="删除"
+        tone="danger"
+        loading={remove.isPending}
+        onConfirm={() => selected && remove.mutate(selected.id)}
+      />
     </div>
   );
 }

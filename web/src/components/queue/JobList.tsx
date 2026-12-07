@@ -7,6 +7,7 @@ import {
   Loader2,
   PauseCircle,
   RotateCcw,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import type { Job, JobStatus } from "../../lib/types";
@@ -153,17 +154,20 @@ export function QueueActions({
   onCancel,
   onRetry,
   onReveal,
+  onDelete,
   busy,
 }: {
   job: Job | null;
   onCancel: () => void;
   onRetry: () => void;
   onReveal: () => void;
+  onDelete: () => void;
   busy: boolean;
 }) {
   if (!job) return null;
   const cancellable = job.status === "queued" || job.status === "running";
   const retryable = job.status === "failed" || job.status === "cancelled" || job.status === "interrupted";
+  const deletable = !cancellable;
   const hasArtifacts = job.artifacts.length > 0;
   return (
     <div className="row gap-2 wrap">
@@ -180,6 +184,11 @@ export function QueueActions({
       {hasArtifacts && (
         <Button variant="ghost" size="sm" onClick={onReveal}>
           打开产物位置
+        </Button>
+      )}
+      {deletable && (
+        <Button variant="ghost" size="sm" icon={<Trash2 size={13} />} onClick={onDelete}>
+          删除
         </Button>
       )}
     </div>
