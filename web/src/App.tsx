@@ -16,6 +16,7 @@ import { QueuePage } from "./pages/Queue";
 import { SettingsPage } from "./pages/Settings";
 import { SoonPage } from "./pages/Soon";
 import { LibraryPage } from "./pages/Library";
+import { AssetsPage } from "./pages/Assets";
 
 export default function App() {
   const bootstrapQuery = useBootstrap();
@@ -91,6 +92,8 @@ export default function App() {
         return <QueuePage key={route.jobId} initialJobId={route.jobId} />;
       case "library":
         return <LibraryPage key={route.itemId} initialItemId={route.itemId} onNavigate={navigate} />;
+      case "assets":
+        return <AssetsPage bootstrap={bootstrap} onNavigate={navigate} />;
       case "settings":
         return <SettingsPage tab={route.tab} bootstrap={bootstrap} onNavigate={navigate} />;
       case "soon":

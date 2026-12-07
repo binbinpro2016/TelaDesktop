@@ -4725,6 +4725,63 @@ html[data-reduce-motion="true"] *::after {
 }
 
 /* ------------------------------------------------------------------ */
+/* assets                                                              */
+/* ------------------------------------------------------------------ */
+
+.assets-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.assets-roles {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.assets-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 40px 0;
+  color: var(--text-dim);
+}
+
+.assets-table {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.assets-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.4fr) 90px 150px auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 12px;
+}
+
+.assets-row:last-child {
+  border-bottom: none;
+}
+
+.assets-row-head {
+  color: var(--text-dim);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-bottom-color: var(--border);
+}
+
+/* ------------------------------------------------------------------ */
 /* library                                                             */
 /* ------------------------------------------------------------------ */
 

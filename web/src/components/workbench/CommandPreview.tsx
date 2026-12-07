@@ -83,7 +83,7 @@ export function CommandPreviewPanel({ result, loading }: { result: PreviewResult
 
       <p className="muted small row gap-1">
         <AlertTriangle size={12} />
-        导出文件将在 M1-C 提供；当前可复制命令或 PowerShell 片段到终端手动执行。
+        暂不支持导出 .ps1 / .bat 文件；可复制命令或 PowerShell 片段到终端手动执行。
       </p>
     </div>
   );

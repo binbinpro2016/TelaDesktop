@@ -140,6 +140,7 @@ export const api = {
       body: JSON.stringify({ spec, engineExe }),
     }),
   models: () => request<{ models: ModelCatalog }>("/api/models"),
+  modelsScan: () => request<{ models: ModelCatalog }>("/api/models/scan", { method: "POST" }),
   drafts: () => request<{ drafts: DraftSummary[] }>("/api/specs"),
   draft: (id: string) => request<{ draft: Draft }>(`/api/specs/${encodeURIComponent(id)}`),
   saveDraft: (id: string, spec: Spec, title = "") =>

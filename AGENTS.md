@@ -25,6 +25,7 @@
   - M1-C：`app/runner.py` 串行 JobRunner（子进程 + Job Object + 取消兜底）、`app/jobs.py` 任务索引与快照、`app/jobprobe.py` 进度解析、`app/diagnose.py` 失败诊断；`/api/jobs*` 六个端点；`#/queue` 队列页；启动时把中断任务标记为 `interrupted`。
   - M1-D：`app/library.py` 作品库索引（SQLite + 元数据旁车 + 收藏标签）、`app/thumbs.py` GDI+ 缩略图与磁盘缓存；`/api/files/*`（Range 流 / 缩略图 / meta，只放行索引内路径）、`/api/library*`（列表过滤、详情、PATCH、删除、重扫、取归一化 spec）；`#/library` 作品库页与一键复现；启动时自动扫描索引。
   - M1-E：整体验收通过，版本升到 `0.2.0`；真实 `tela 0.4.27` 外部链接验证 doctor 与命令预览，历史 mp4 被正确索引（video / 704×1280 / 5.167s）。
+  - M2-A：`#/assets` 模型资产页（按角色分组、精度/量化徽标、空角色与关键缺失提示、定位/复制路径、ComfyUI 目录只读说明、重新扫描）；bootstrap `features.models = true`；同时清理了 M0/M1 遗留的过时占位文案（Soon 仅保留 tools/serve、Overview/Onboarding/设置页口径同步）。
 - 验证状态（最近一次）：
   - `python -m pytest -q`：**314 passed**（连续 3 次全绿）。
   - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
@@ -85,7 +86,7 @@ app/                     Python 后端
 tests/                   pytest；假 tela.exe，不依赖 GPU/真实引擎
 web/                     React + TypeScript 前端
   src/App.tsx            QueryClient、首屏 bootstrap、路由分发、Onboarding
-  src/pages/             Overview / Generate（工作台）/ Queue（队列）/ Library（作品库）/ Settings / Soon 占位
+  src/pages/             Overview / Generate（工作台）/ Queue（队列）/ Library（作品库）/ Assets（模型资产）/ Settings / Soon 占位
   src/components/library/ 作品卡片、媒体预览（图片/视频/回退提示）
   src/components/        AppShell、Sidebar、TopBar、Toaster、设置分区
   src/components/workbench/  模式选择器、素材槽、提示词编辑器、参数面板、IssueList、命令预览、草稿条
@@ -114,8 +115,9 @@ README.md                用户向说明、命令、API 表、排障
 - `#/generate` → 生成工作台（模式 / 素材 / 提示词 / 参数 / 校验 / 命令预览 / 草稿）
 - `#/queue` 或 `#/queue/<jobId>` → 任务队列（列表 / 详情 / 日志 / 取消 / 重试）
 - `#/library` 或 `#/library/<itemId>` → 作品库（网格 / 过滤 / 详情 / 预览 / 收藏 / 一键复现）
+- `#/assets` → 模型资产（按角色分组的扫描结果、缺失提示、定位文件）
 - `#/settings` 或 `#/settings/<tab>` → 设置；tab 为 `general`、`paths`、`engine`、`appearance`、`diagnostics`、`about`
-- `#/soon/<key>` → 尚未实现功能的占位页（`assets`、`tools`、`serve`）
+- `#/soon/<key>` → 尚未实现功能的占位页（`tools`、`serve`）
 - 其他 → 404 页
 
 ---

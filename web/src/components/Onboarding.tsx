@@ -183,7 +183,7 @@ export function Onboarding({
                 <Rocket size={30} />
               </span>
               <h3>准备就绪</h3>
-              <p className="muted">M0 已提供桌面外壳、引擎管理与诊断；生成工作台将在后续里程碑接入。</p>
+              <p className="muted">生成工作台、任务队列与作品库已可用；下一步可以到「资产」查看模型扫描结果。</p>
             </div>
             <div className="wizard-summary">
               <SummaryRow label="GPU" value={`${hardware.gpu.name || "未检测到"} · ${gb(hardware.gpu.memoryMb)}`} ok={hardware.readiness.supported} />

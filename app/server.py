@@ -499,12 +499,12 @@ def create_app(ctx: AppContext) -> FastAPI:
             },
             "firstRun": not bool(ui.get("onboarded")),
             "features": {
-                # M1-D ships results preview and the library.
+                # M2 adds the asset catalog; downloads/serve stay for later.
                 "generation": True,
                 "workbench": True,
                 "queue": True,
                 "library": True,
-                "models": False,
+                "models": True,
                 "serve": False,
                 "engineManagement": not ctx.external_engine,
             },

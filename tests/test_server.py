@@ -91,6 +91,7 @@ def test_bootstrap_shape(app_env) -> None:
     # M1-C turns the runner on; the library and model centre are still M1-D/M3.
     assert payload["features"]["generation"] is True
     assert payload["features"]["library"] is True
+    assert payload["features"]["models"] is True
     assert payload["settings"]["resolved"]["dataRoot"].endswith("data")
 
 

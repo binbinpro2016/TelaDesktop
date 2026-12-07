@@ -1,9 +1,9 @@
-import { AlertTriangle, ArrowRight, Boxes, Cpu, FolderCog, Images, ListVideo, Rocket, Server, Sparkles, Wrench } from "lucide-react";
+import { AlertTriangle, ArrowRight, Cpu, FolderCog, Rocket, Server, Wrench } from "lucide-react";
 import type { ReactNode } from "react";
 import { settingsHash } from "../lib/router";
 import { Badge, Button, Card, CardBody, InlineAlert, usePageMeta } from "../components/ui";
 
-type SoonKey = "generate" | "queue" | "library" | "assets" | "tools" | "serve";
+type SoonKey = "tools" | "serve";
 
 const CONTENT: Record<
   SoonKey,
@@ -17,64 +17,6 @@ const CONTENT: Record<
     settingsTab?: string;
   }
 > = {
-  generate: {
-    title: "生成工作台",
-    subtitle: "模式、素材、提示词与参数在同一条流水线上",
-    milestone: "M1",
-    icon: <Sparkles size={26} />,
-    summary: "M0 已打通引擎与本地 API；下一步接入 Spec 模型、参数校验与命令预览。",
-    items: [
-      "13 种生成模式与兼容字段保留",
-      "有序素材槽（Picture / Video / Audio）与引用检查",
-      "六段式提示词编辑器与 H3 语法高亮",
-      "27 条硬约束校验 + 实时命令预览",
-      "显存预估与推荐参数",
-    ],
-    settingsTab: "engine",
-  },
-  queue: {
-    title: "任务队列",
-    subtitle: "可取消、可恢复、可追溯的渲染任务",
-    milestone: "M2",
-    icon: <ListVideo size={26} />,
-    summary: "后台 JobRunner 将通过 Windows Job Object 管理进程树，进度与日志经 SSE 推送。",
-    items: [
-      "单任务与批量矩阵",
-      "取消进程树与显存释放检测",
-      "实时日志、进度与峰值显存",
-      "失败诊断与一键复现",
-      "崩溃后中断任务标记",
-    ],
-  },
-  library: {
-    title: "作品库",
-    subtitle: "索引、检索与一键复现",
-    milestone: "M2",
-    icon: <Images size={26} />,
-    summary: "每个产物都会携带完整的 job.json 快照，可按提示词、模型、seed 与引擎版本检索。",
-    items: [
-      "视频/图片缩略图与虚拟滚动",
-      "提示词全文检索",
-      "从作品还原参数与命令行",
-      "对比视图与批量导出",
-      "引擎版本差异提示",
-    ],
-  },
-  assets: {
-    title: "模型资产",
-    subtitle: "扫描、校验、下载与缓存",
-    milestone: "M3",
-    icon: <Boxes size={26} />,
-    summary: "模型根是唯一写入目标；ComfyUI 目录只读复用。下载器支持断点续传与 SHA256 校验。",
-    items: [
-      "按角色分组扫描 DiT / 文本编码器 / VAE / LoRA / RefMod",
-      "缺失文件检测与推荐包",
-      "Range 断点续传、镜像与离线导入",
-      "缓存目录占用与清理",
-      "架构兼容性提示（sm_86/89/120/121）",
-    ],
-    settingsTab: "paths",
-  },
   tools: {
     title: "创作工具",
     subtitle: "RefMod、故事板、局部重绘与量化",
@@ -112,7 +54,7 @@ export function SoonPage({
   pageKey: string;
   onNavigate: (hash: string) => void;
 }) {
-  const content = CONTENT[(pageKey as SoonKey) in CONTENT ? (pageKey as SoonKey) : "generate"];
+  const content = CONTENT[(pageKey as SoonKey) in CONTENT ? (pageKey as SoonKey) : "tools"];
   usePageMeta(content.title, `${content.milestone} · 规划中`);
 
   return (
@@ -145,7 +87,7 @@ export function SoonPage({
           </div>
 
           <InlineAlert tone="info" title="当前可用">
-            M0 已提供 WebView2 外壳、硬件与 doctor 检测、引擎更新/回滚/导入、路径设置、诊断包与日志。
+            生成工作台、任务队列与作品库已经可用；这里列出的是尚未交付的后续里程碑。
           </InlineAlert>
 
           <div className="soon-actions">
@@ -164,7 +106,7 @@ export function SoonPage({
 
           <div className="soon-foot">
             <AlertTriangle size={13} />
-            <span className="muted small">当前构建不包含生成功能，不会启动推理任务。</span>
+            <span className="muted small">本页功能尚未实现；现有生成、队列与作品库不受影响。</span>
           </div>
         </CardBody>
       </Card>

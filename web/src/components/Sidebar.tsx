@@ -33,7 +33,7 @@ const workspaceNav: NavEntry[] = [
   { key: "generate", label: "生成", icon: <Sparkles size={17} />, href: "#/generate" },
   { key: "queue", label: "队列", icon: <ListVideo size={17} />, href: "#/queue" },
   { key: "library", label: "作品库", icon: <Images size={17} />, href: "#/library" },
-  { key: "assets", label: "资产", icon: <Boxes size={17} />, href: "#/soon/assets", badge: "M3" },
+  { key: "assets", label: "资产", icon: <Boxes size={17} />, href: "#/assets" },
   { key: "tools", label: "工具", icon: <Wrench size={17} />, href: "#/soon/tools", badge: "M5" },
 ];
 

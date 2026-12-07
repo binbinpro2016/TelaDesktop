@@ -120,7 +120,7 @@ export function OverviewPage({
           )}
           <div className="readiness-hint">
             <Sparkles size={14} />
-            <span>M0 已完成外壳与引擎管理 · 生成工作台将在 M1 开放</span>
+            <span>生成、队列与作品库均已可用 · 模型下载在 M2 提供</span>
           </div>
         </div>
         <div className="readiness-actions">
@@ -340,15 +340,15 @@ export function OverviewPage({
                 description={
                   modelsReady
                     ? `${doctor?.models?.checkpoints.length ?? 0} 个 DiT · 文本编码器就绪`
-                    : "尚未检测到完整模型（M3 提供下载与扫描）"
+                    : "尚未检测到完整模型；可在「资产」页查看扫描结果（下载在 M2 提供）"
                 }
-                action={!modelsReady && <Badge tone="neutral">M3</Badge>}
+                action={!modelsReady && <Badge tone="neutral">M2</Badge>}
               />
               <ChecklistItem
-                done={false}
+                done
                 title="生成工作台"
-                description="参数校验、素材槽与任务队列将在 M1/M2 开放"
-                action={<Badge tone="neutral">M1</Badge>}
+                description="参数校验、素材槽、任务队列与作品库已可用"
+                action={<Badge tone="accent">可用</Badge>}
               />
             </ul>
           </CardBody>
@@ -412,9 +412,9 @@ export function OverviewPage({
         </Card>
       </div>
 
-      <InlineAlert tone="info" title="M0 范围说明">
-        WebView2 桌面外壳、本地 API/SSE、硬件与 doctor 检测、引擎检查更新/安装/切换/回滚/导入已就绪。
-        生成、队列与作品库将在后续里程碑接入，当前页面不会启动推理任务。
+      <InlineAlert tone="info" title="当前能力">
+        WebView2 桌面外壳、本地 API/SSE、硬件与 doctor 检测、引擎管理，以及生成工作台、任务队列与作品库均已可用。
+        模型下载中心与更多生成模式属于 M2。
       </InlineAlert>
     </div>
   );

@@ -101,7 +101,7 @@ export function GeneralSettings({ bootstrap }: { bootstrap: Bootstrap }) {
                   上次打开的页面（M1）
                 </option>
               </Select>
-              <span className="field-hint">当前版本固定进入总览；生成工作台将在 M1 加入。</span>
+              <span className="field-hint">当前版本固定进入总览；记住上次页面与生成工作台入口属于后续里程碑。</span>
             </label>
           </div>
 
@@ -160,12 +160,12 @@ export function GeneralSettings({ bootstrap }: { bootstrap: Bootstrap }) {
           <CardHeader title="快捷键" subtitle="首版固定，可查看" icon={<Kbd>?</Kbd>} />
           <CardBody>
             <div className="shortcut-list">
-              <ShortcutRow keys="Ctrl + Enter" label="开始生成" hint="M1 起" disabled />
-              <ShortcutRow keys="Ctrl + K" label="命令面板" hint="M0.5" disabled />
+              <ShortcutRow keys="Ctrl + Enter" label="开始生成" hint="仅工作台" />
+              <ShortcutRow keys="Ctrl + K" label="命令面板" hint="M2" disabled />
               <ShortcutRow keys="Ctrl + ," label="打开设置" />
               <ShortcutRow keys="Ctrl + Shift + L" label="日志抽屉" hint="M2" disabled />
               <ShortcutRow keys="F5" label="刷新当前数据" />
-              <ShortcutRow keys="Ctrl + 1…7" label="切换页面" hint="M1" disabled />
+              <ShortcutRow keys="Ctrl + 1…7" label="切换页面" hint="M2" disabled />
             </div>
           </CardBody>
           <CardFooter>
@@ -352,10 +352,10 @@ export function AboutSettings({ bootstrap }: { bootstrap: Bootstrap }) {
               无遥测、无账号、无统计上报。网络请求仅用于检查更新、下载引擎/模型与本地服务。
             </AboutItem>
             <AboutItem icon={<FileText size={16} />} title="可复现">
-              每个任务记录引擎版本、参数与命令行，产物可由 job.json 还原（M2）。
+              每个任务记录引擎版本、参数与命令行；作品库的「一键复现」可把参数还原回工作台。
             </AboutItem>
             <AboutItem icon={<Info size={16} />} title="引擎与模型分离">
-              应用只驱动引擎，不内置模型权重；模型来源与许可在下载页展示（M3）。
+              应用只驱动引擎，不内置模型权重；模型文件由你自己的模型根提供（下载中心在 M2 提供）。
             </AboutItem>
             <AboutItem icon={<BadgeInfo size={16} />} title="第三方组件">
               tela（上游）、FFmpeg（LGPL 构建，仅用于缩略图与媒体探测）、React、FastAPI、pywebview。
