@@ -37,6 +37,7 @@ def client_env(tmp_path: Path, monkeypatch, fake_probe):
         service=EngineService(engine, bus),
         token=TOKEN,
         port=8793,
+        jobs_root=tmp_path / "data" / "jobs",
     )
     with TestClient(create_app(ctx)) as client:
         client.get("/")

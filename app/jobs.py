@@ -236,7 +236,11 @@ class JobStore:
 
     def get(self, job_id: str) -> dict[str, Any]:
         job_id = _sanitize_id(job_id)
-        snapshot = read_json(self._snapshot_path(job_id), None)
+        # Readers share the writer lock: ``os.replace`` on Windows can make the
+        # file briefly unreadable, which surfaced as a spurious 404 while the
+        # queue page polled a job that was being updated.
+        with self._lock:
+            snapshot = read_json(self._snapshot_path(job_id), None)
         if not isinstance(snapshot, dict):
             raise JobError(f"任务不存在：{job_id}", "JOB_NOT_FOUND")
         return self._public(snapshot, include_spec=True)
@@ -265,27 +269,34 @@ class JobStore:
 
         seen = {row["id"] for row in rows}
         items: list[dict[str, Any]] = []
-        for row in rows:
-            snapshot = read_json(self._snapshot_path(row["id"]), None)
-            if isinstance(snapshot, dict):
-                items.append(self._public(snapshot, include_spec=False))
-            else:
-                items.append(self._public_from_row(row))
+        with self._lock:
+            for row in rows:
+                snapshot = read_json(self._snapshot_path(row["id"]), None)
+                if isinstance(snapshot, dict):
+                    items.append(self._public(snapshot, include_spec=False))
+                else:
+                    items.append(self._public_from_row(row))
 
         # Rebuild: snapshots on disk that the index lost still show up.
         if len(items) < limit:
-            for path in sorted(self.root.glob("*/job.json"), key=lambda p: p.stat().st_mtime, reverse=True):
-                job_id = path.parent.name
-                if job_id in seen or not valid_job_id(job_id):
-                    continue
-                snapshot = read_json(path, None)
-                if not isinstance(snapshot, dict):
-                    continue
-                if status and str(snapshot.get("status")) != status:
-                    continue
-                items.append(self._public(snapshot, include_spec=False))
-                if len(items) >= limit:
-                    break
+            with self._lock:
+                paths = sorted(
+                    self.root.glob("*/job.json"),
+                    key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
+                    reverse=True,
+                )
+                for path in paths:
+                    job_id = path.parent.name
+                    if job_id in seen or not valid_job_id(job_id):
+                        continue
+                    snapshot = read_json(path, None)
+                    if not isinstance(snapshot, dict):
+                        continue
+                    if status and str(snapshot.get("status")) != status:
+                        continue
+                    items.append(self._public(snapshot, include_spec=False))
+                    if len(items) >= limit:
+                        break
 
         if len({item["id"] for item in items}) != len(items):
             unique: dict[str, dict[str, Any]] = {}

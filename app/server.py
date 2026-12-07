@@ -29,8 +29,10 @@ from .drafts import DraftError, DraftStore
 from .engine import EngineError, EngineManager
 from .events import EventBus
 from .hardware import collect as collect_hardware
+from .jobs import JobError, JobStore
 from .media import MediaGuard, content_type, probe_asset
 from .models import ModelCatalog
+from .runner import JobRunner
 from .services import EngineService
 from .spec import MODE_META, SPEC_VERSION, SpecError, default_spec, prepare_spec
 from .validate import ValidationContext, summarize, validate_spec
@@ -117,6 +119,15 @@ class MediaProbePayload(BaseModel):
     paths: list[str] = Field(default_factory=list)
 
 
+class JobPayload(BaseModel):
+    spec: dict[str, Any] = Field(default_factory=dict)
+    title: str = ""
+
+
+class JobActionPayload(BaseModel):
+    pass
+
+
 # ----------------------------------------------------------------------
 # helpers
 # ----------------------------------------------------------------------
@@ -128,9 +139,15 @@ def _error_payload(code: str, message: str, detail: str = "", actions: list[dict
 
 
 def _status_for(code: str) -> int:
-    if code in {"ENGINE_BUSY"}:
+    if code in {"ENGINE_BUSY", "JOB_NOT_CANCELLABLE", "JOB_ALREADY_RUNNING"}:
         return 409
-    if code in {"ENGINE_NOT_FOUND", "ENGINE_NO_BACKUP", "ENGINE_ZIP_MISSING", "DRAFT_NOT_FOUND"}:
+    if code in {
+        "ENGINE_NOT_FOUND",
+        "ENGINE_NO_BACKUP",
+        "ENGINE_ZIP_MISSING",
+        "DRAFT_NOT_FOUND",
+        "JOB_NOT_FOUND",
+    }:
         return 404
     if code in {
         "ENGINE_OFFLINE",
@@ -238,6 +255,7 @@ class AppContext:
         port: int,
         dev: bool = False,
         external_engine: bool = False,
+        jobs_root: Path | None = None,
     ) -> None:
         self.settings = settings
         self.engine = engine
@@ -252,7 +270,40 @@ class AppContext:
         self.models = ModelCatalog(settings.models_dir)
         self.drafts = DraftStore(paths.config_dir() / "specs")
         self.media = MediaGuard()
+        # ``jobs_root`` is injectable so tests can isolate their data directory
+        # without relying on process-wide env vars.
+        self.jobs = JobStore(jobs_root if jobs_root is not None else paths.jobs_dir())
+        self.runner = JobRunner(
+            store=self.jobs,
+            bus=bus,
+            engine_provider=self._engine_target,
+            env_provider=settings.env_for_engine,
+            output_dir_provider=settings.output_dir,
+            validation_context_provider=self._job_validation_context,
+        )
         self.shutting_down = False
+
+    # -- job runner wiring -----------------------------------------------
+    def _engine_target(self) -> dict[str, Any] | None:
+        """What the runner should execute for a render."""
+        try:
+            state = self.engine.public_state()
+        except EngineError:
+            return None
+        active = state.get("active") or {}
+        exe = str(active.get("exePath") or "")
+        if not exe:
+            return None
+        return {"exePath": exe, "version": active.get("version") or "", "prefixArgs": []}
+
+    def _job_validation_context(self) -> ValidationContext:
+        return ValidationContext(
+            hardware=self.hardware.get(),
+            models=self.models.scan(),
+            capabilities=None,
+            serve_running=False,
+            output_dir=self.settings.output_dir(),
+        )
 
 
 def create_app(ctx: AppContext) -> FastAPI:
@@ -273,6 +324,19 @@ def create_app(ctx: AppContext) -> FastAPI:
         import asyncio
 
         ctx.bus.bind_loop(asyncio.get_running_loop())
+        # A crash or a kill leaves jobs in ``running``; report them as
+        # ``interrupted`` instead of pretending they are still alive.
+        try:
+            recovered = await run_in_threadpool(ctx.jobs.recover)
+        except Exception:  # pragma: no cover - recovery is best effort
+            log.exception("job recovery failed")
+        else:
+            if recovered:
+                log.info("marked %s interrupted job(s): %s", len(recovered), ", ".join(recovered))
+
+    @app.on_event("shutdown")
+    async def _stop_runner() -> None:
+        await run_in_threadpool(lambda: ctx.runner.shutdown(timeout=10.0))
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -333,6 +397,12 @@ def create_app(ctx: AppContext) -> FastAPI:
     async def draft_error_handler(_request: Request, exc: DraftError):
         return JSONResponse(
             _error_payload(exc.code, exc.message, ""), status_code=_status_for(exc.code)
+        )
+
+    @app.exception_handler(JobError)
+    async def job_error_handler(_request: Request, exc: JobError):
+        return JSONResponse(
+            _error_payload(exc.code, exc.message, exc.detail), status_code=_status_for(exc.code)
         )
 
     @app.exception_handler(StarletteHTTPException)
@@ -406,9 +476,10 @@ def create_app(ctx: AppContext) -> FastAPI:
             },
             "firstRun": not bool(ui.get("onboarded")),
             "features": {
-                # M1-B ships the workbench; running jobs (JobRunner) is M1-C.
-                "generation": False,
+                # M1-C ships the runner and the queue; results/library stay M1-D.
+                "generation": True,
                 "workbench": True,
+                "queue": True,
                 "library": False,
                 "models": False,
                 "serve": False,
@@ -631,6 +702,58 @@ def create_app(ctx: AppContext) -> FastAPI:
         if not target.is_file():
             raise HTTPException(status_code=404, detail="素材不存在")
         return FileResponse(target, media_type=content_type(target))
+
+    # ------------------------------------------------------------------
+    # jobs
+    # ------------------------------------------------------------------
+    @app.get("/api/jobs")
+    async def jobs_list(status: str = "", limit: int = 200) -> dict[str, Any]:
+        wanted = (status or "").strip()
+        if wanted and wanted not in {"queued", "running", "succeeded", "failed", "cancelled", "interrupted"}:
+            raise HTTPException(status_code=400, detail=f"未知的任务状态：{wanted}")
+        items = await run_in_threadpool(ctx.jobs.list, wanted or None, limit)
+        return {"jobs": items}
+
+    @app.post("/api/jobs")
+    async def jobs_create(payload: JobPayload) -> dict[str, Any]:
+        if not payload.spec:
+            raise HTTPException(status_code=400, detail="缺少 spec")
+        job = await run_in_threadpool(
+            lambda: ctx.runner.submit(payload.spec, title=payload.title, extra_args=None)
+        )
+        return {"job": job}
+
+    @app.get("/api/jobs/{job_id}")
+    async def jobs_get(job_id: str) -> dict[str, Any]:
+        return {"job": await run_in_threadpool(ctx.jobs.get, job_id)}
+
+    @app.get("/api/jobs/{job_id}/logs")
+    async def jobs_logs(job_id: str, after: int = 0, limit: int = 500) -> dict[str, Any]:
+        # Fail with 404 rather than returning an empty log for an unknown job.
+        await run_in_threadpool(ctx.jobs.get, job_id)
+        return await run_in_threadpool(ctx.jobs.read_logs, job_id, after=after, limit=limit)
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    async def jobs_cancel(job_id: str) -> dict[str, Any]:
+        running = await run_in_threadpool(ctx.runner.cancel, job_id)
+        return {"job": running}
+
+    @app.post("/api/jobs/{job_id}/retry")
+    async def jobs_retry(job_id: str) -> dict[str, Any]:
+        job = await run_in_threadpool(ctx.runner.retry, job_id)
+        return {"job": job}
+
+    @app.post("/api/jobs/{job_id}/reveal")
+    async def jobs_reveal(job_id: str) -> dict[str, Any]:
+        job = await run_in_threadpool(ctx.jobs.get, job_id)
+        artifacts = job.get("artifacts") or []
+        if not artifacts:
+            raise HTTPException(status_code=404, detail="该任务没有产物")
+        target = Path(str(artifacts[0].get("path") or ""))
+        if not target.exists():
+            raise HTTPException(status_code=404, detail="产物文件已不存在")
+        ok = await run_in_threadpool(_reveal_path, target)
+        return {"ok": ok, "path": str(target)}
 
     # ------------------------------------------------------------------
     # settings / filesystem

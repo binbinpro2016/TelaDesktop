@@ -42,6 +42,7 @@ def client_env(tmp_path: Path, monkeypatch, fake_probe):
         service=EngineService(engine, bus),
         token=TOKEN,
         port=8794,
+        jobs_root=tmp_path / "data" / "jobs",
     )
     with TestClient(create_app(ctx)) as client:
         client.get("/")
@@ -151,7 +152,7 @@ def test_draft_spec_rehydrates_preview(client_env) -> None:
 def test_bootstrap_reports_workbench(client_env) -> None:
     client, _ctx, _tmp = client_env
     features = client.get("/api/bootstrap").json()["features"]
-    # The workbench UI exists; executing jobs does not (M1-C).
+    # M1-B added the workbench; M1-C turned the runner on. Library stays M1-D.
     assert features["workbench"] is True
-    assert features["generation"] is False
+    assert features["generation"] is True
     assert features["library"] is False

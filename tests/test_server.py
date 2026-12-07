@@ -61,6 +61,7 @@ def app_env(tmp_path: Path, monkeypatch, fake_probe):
         service=service,
         token=TOKEN,
         port=8791,
+        jobs_root=tmp_path / "data" / "jobs",
     )
     app = create_app(ctx)
     with TestClient(app) as client:
@@ -86,7 +87,9 @@ def test_bootstrap_shape(app_env) -> None:
     assert payload["engine"]["active"] is None
     assert payload["engine"]["installable"] is True
     assert payload["firstRun"] is True
-    assert payload["features"]["generation"] is False
+    # M1-C turns the runner on; the library and model centre are still M1-D/M3.
+    assert payload["features"]["generation"] is True
+    assert payload["features"]["library"] is False
     assert payload["settings"]["resolved"]["dataRoot"].endswith("data")
 
 
@@ -193,6 +196,7 @@ def test_external_engine_blocks_install(tmp_path: Path, monkeypatch, fake_probe)
         token=TOKEN,
         port=8792,
         external_engine=True,
+        jobs_root=tmp_path / "data" / "jobs",
     )
     with TestClient(create_app(ctx)) as client:
         client.get("/")

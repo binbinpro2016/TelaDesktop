@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import server as server_module
+from app.config import SettingsStore
+from app.engine import EngineManager
+from app.events import EventBus
+from app.server import AppContext, create_app
+from app.services import EngineService
+from tests.test_server import TOKEN, fake_hardware
+
+
+@pytest.fixture()
+def client_env(tmp_path: Path, monkeypatch, fake_probe):
+    monkeypatch.setenv("TELA_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(server_module, "collect_hardware", fake_hardware)
+    settings = SettingsStore(tmp_path / "config" / "settings.json")
+    out = tmp_path / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    models = tmp_path / "models"
+    # A runnable spec needs the checkpoint to exist (rule 22 blocks otherwise).
+    checkpoint = models / "diffusion_models" / "h3-image-int4.safetensors"
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint.write_bytes(b"x" * 64)
+    settings.update(
+        {
+            "paths": {
+                "models": str(models),
+                "output": str(out),
+                "cache": str(tmp_path / "cache"),
+            }
+        }
+    )
+    engine = EngineManager(root=tmp_path / "engines" / "tela")
+    bus = EventBus()
+    ctx = AppContext(
+        settings=settings,
+        engine=engine,
+        bus=bus,
+        service=EngineService(engine, bus),
+        token=TOKEN,
+        port=8795,
+        jobs_root=tmp_path / "data" / "jobs",
+    )
+    with TestClient(create_app(ctx)) as client:
+        client.get("/")
+        yield client, ctx, tmp_path
+
+
+def _runnable_spec(tmp_path: Path) -> dict:
+    return {
+        "mode": "i2v",
+        "model": {"checkpoint": "h3-image-int4.safetensors"},
+        "prompt": {"text": "summary: a cat\n" + "detailed_description: push in\n" * 10},
+        "output": {"dir": str(tmp_path / "out"), "frames": 73},
+    }
+
+
+def test_jobs_list_starts_empty(client_env) -> None:
+    client, _ctx, _tmp = client_env
+    assert client.get("/api/jobs").json() == {"jobs": []}
+
+
+def test_create_job_shape(client_env) -> None:
+    client, _ctx, tmp_path = client_env
+    response = client.post("/api/jobs", json={"spec": _runnable_spec(tmp_path), "title": "第一个任务"})
+    assert response.status_code == 200
+    job = response.json()["job"]
+    assert job["id"]
+    assert job["status"] in {"queued", "running", "failed", "succeeded"}
+    assert job["title"] == "第一个任务"
+    assert job["mode"] == "i2v"
+    assert job["argv"][0] == "tela.exe"
+    assert job["argv"][1] == "render"
+    assert "--prompt" in job["argv"]
+
+
+def test_create_job_blocks_on_validation(client_env) -> None:
+    client, _ctx, tmp_path = client_env
+    blocked = _runnable_spec(tmp_path)
+    blocked["firstFrame"] = "a.png"
+    blocked["output"]["frames"] = 1
+    response = client.post("/api/jobs", json={"spec": blocked})
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["code"] == "JOB_SPEC_BLOCKED"
+    assert error["detail"]
+
+
+def test_job_detail_and_logs(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    created = client.post("/api/jobs", json={"spec": _runnable_spec(tmp_path)})
+    assert created.status_code == 200, created.text
+    job = created.json()["job"]
+    detail_response = client.get(f"/api/jobs/{job['id']}")
+    assert detail_response.status_code == 200, (
+        f"{detail_response.text} root={ctx.jobs.root} "
+        f"dirs={[p.name for p in ctx.jobs.root.iterdir()] if ctx.jobs.root.is_dir() else 'missing'}"
+    )
+    detail = detail_response.json()["job"]
+    assert detail["id"] == job["id"]
+    logs = client.get(f"/api/jobs/{job['id']}/logs").json()
+    assert "lines" in logs and "nextSeq" in logs and "total" in logs
+
+
+def test_job_not_found(client_env) -> None:
+    client, _ctx, _tmp = client_env
+    assert client.get("/api/jobs/20261207-000000-deadbeef").status_code == 404
+
+
+def test_cancel_queued_job(client_env) -> None:
+    client, _ctx, tmp_path = client_env
+    job = client.post("/api/jobs", json={"spec": _runnable_spec(tmp_path)}).json()["job"]
+    response = client.post(f"/api/jobs/{job['id']}/cancel")
+    # Either it was still cancellable, or it already finished: both are legal.
+    assert response.status_code in {200, 409}, response.text
+    if response.status_code == 200:
+        assert response.json()["job"]["status"] == "cancelled"
+
+
+def test_cancel_finished_job_conflicts(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    job = ctx.jobs.create(
+        {"mode": "i2v", "prompt": {"text": ""}},
+        title="done",
+        argv=[],
+        display="",
+    )
+    ctx.jobs.finish(job["id"], "succeeded", exit_code=0)
+    response = client.post(f"/api/jobs/{job['id']}/cancel")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "JOB_NOT_CANCELLABLE"
+
+
+def test_retry_creates_new_job(client_env) -> None:
+    client, _ctx, tmp_path = client_env
+    job = client.post("/api/jobs", json={"spec": _runnable_spec(tmp_path)}).json()["job"]
+    response = client.post(f"/api/jobs/{job['id']}/retry")
+    assert response.status_code == 200
+    again = response.json()["job"]
+    assert again["id"] != job["id"]
+
+
+def test_jobs_filter_by_status(client_env) -> None:
+    client, ctx, _tmp = client_env
+    ctx.jobs.create({"mode": "i2v"}, title="a", argv=[], display="")
+    assert client.get("/api/jobs", params={"status": "queued"}).json()["jobs"]
+    assert client.get("/api/jobs", params={"status": "succeeded"}).json()["jobs"] == []
+    assert client.get("/api/jobs", params={"status": "bogus"}).status_code == 400
+
+
+def test_bootstrap_reports_generation(client_env) -> None:
+    client, _ctx, _tmp = client_env
+    features = client.get("/api/bootstrap").json()["features"]
+    assert features["generation"] is True
+    assert features["queue"] is True
+
+
+def test_jobs_require_session(client_env) -> None:
+    client, _ctx, _tmp = client_env
+    fresh = TestClient(client.app)  # no cookie jar
+    assert fresh.get("/api/jobs").status_code == 403

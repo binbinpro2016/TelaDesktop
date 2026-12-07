@@ -248,6 +248,10 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if service.busy:
             service.cancel()
+        try:
+            ctx.runner.shutdown(10.0)
+        except Exception:  # pragma: no cover - shutdown is best effort
+            log.exception("job runner shutdown failed")
         server.should_exit = True
         thread.join(timeout=8)
         instance.clear(token=token)

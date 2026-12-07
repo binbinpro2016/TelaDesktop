@@ -238,3 +238,44 @@ def test_delete_removes_dir_and_row(tmp_path: Path) -> None:
     assert not (store.root / job["id"]).exists()
     with pytest.raises(JobError):
         store.get(job["id"])
+
+
+def test_concurrent_writer_and_readers_never_404(tmp_path: Path) -> None:
+    """Regression: readers raced the atomic replace and saw a spurious 404.
+
+    The queue page polls every couple of seconds while the runner updates the
+    same snapshot, so ``get()`` must never report "not found" for a live job.
+    """
+    import threading
+
+    store = _store(tmp_path)
+    errors: list[BaseException] = []
+    stop = threading.Event()
+
+    def writer() -> None:
+        try:
+            for _ in range(80):
+                job = store.create(_spec(), title="race", argv=[], display="")
+                store.mark_started(job["id"], pid=None, engine_version="0.4.27")
+                store.set_progress(job["id"], phase="sampling", step=1, total=4, pct=25.0)
+                store.finish(job["id"], "succeeded", exit_code=0)
+        except BaseException as exc:  # noqa: BLE001 - asserted below
+            errors.append(exc)
+        finally:
+            stop.set()
+
+    def reader() -> None:
+        try:
+            while not stop.is_set():
+                for item in store.list():
+                    store.get(item["id"])
+        except BaseException as exc:  # noqa: BLE001 - asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer), threading.Thread(target=reader), threading.Thread(target=reader)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=120)
+
+    assert errors == [], errors
