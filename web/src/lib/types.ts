@@ -259,9 +259,15 @@ export interface Spec {
   output: {
     dir: string;
     name: string;
+    /** Legacy size expression ("0.92mp" / "512x512"); derived when aspect is used. */
     size?: string;
+    /** Output geometry: aspect ratio + megapixel budget. */
+    aspect?: string;
+    megapixels?: number;
     width?: number;
     height?: number;
+    /** Clip length in seconds (1-15); frames is derived from it. */
+    durationS?: number;
     frames: number;
     seed: number;
     crf: number;

@@ -72,7 +72,7 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
   const [notesOpen, setNotesOpen] = useState(false);
   const [capsOpen, setCapsOpen] = useState(false);
   const [confirm, setConfirm] = useState<null | { kind: "rollback" | "activate" | "remove"; version?: string }>(null);
-  const [lastAction, setLastAction] = useState<null | { kind: "release"; version: string } | { kind: "zip"; path: string }>(null);
+  const [lastAction, setLastAction] = useState<null | { kind: "release"; version?: string } | { kind: "zip"; path: string }>(null);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ["engine"] });
@@ -113,10 +113,13 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
   });
 
   const installRelease = useMutation({
-    mutationFn: (version: string) => api.install({ version }),
+    mutationFn: (version?: string) => api.install({ version }),
     onMutate: (version) => setLastAction({ kind: "release", version }),
-    onSuccess: () => {
-      toast.info("已开始引擎更新", "下载进度将实时显示");
+    onSuccess: (_data, version) => {
+      toast.info(
+        version ? "已开始引擎更新" : "已开始下载并安装最新引擎",
+        version ? "下载进度将实时显示" : "安装完成后会自动激活，进度实时显示",
+      );
       void queryClient.invalidateQueries({ queryKey: ["engine"] });
     },
     onError: (error) => toast.error("无法开始更新", error instanceof ApiError ? error.message : String(error)),
@@ -188,6 +191,17 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
     (engine.lastCheck?.updateAvailable ||
       (latest && engine.active ? compareVersion(latest, engine.active.version) > 0 : false));
   const notes = checkResult?.notes || "";
+
+  // With no engine installed, "check for updates" is useless: jump straight to
+  // downloading and activating the latest GitHub release instead.
+  const hasEngine = Boolean(engine.active);
+  const primaryBusy = hasEngine ? check.isPending : installRelease.isPending;
+  const primaryAction = {
+    label: hasEngine ? "检查更新" : "一键安装",
+    icon: hasEngine ? <RefreshCw size={14} /> : <ArrowDownToLine size={14} />,
+    run: () => (hasEngine ? check.mutate() : installRelease.mutate(undefined)),
+    loading: primaryBusy,
+  };
 
   return (
     <div className="settings-section">
@@ -291,8 +305,13 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
                 description="内置引擎未找到。请检查网络后在线安装，或导入 tela 的 Windows 发布包（.zip）。"
                 actions={
                   <div className="row gap-2">
-                    <Button variant="primary" icon={<ArrowDownToLine size={14} />} onClick={() => check.mutate()} loading={check.isPending}>
-                      检查更新
+                    <Button
+                      variant="primary"
+                      icon={primaryAction.icon}
+                      onClick={primaryAction.run}
+                      loading={primaryAction.loading}
+                    >
+                      {primaryAction.label}
                     </Button>
                     <Button variant="secondary" icon={<FileArchive size={14} />} onClick={() => void pickZip()} loading={installZip.isPending}>
                       导入 zip
@@ -360,11 +379,11 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
               <Button
                 variant="secondary"
                 size="sm"
-                icon={check.isPending ? <Spinner size={13} /> : <RefreshCw size={14} />}
-                onClick={() => check.mutate()}
-                loading={check.isPending}
+                icon={primaryAction.icon}
+                onClick={primaryAction.run}
+                loading={primaryAction.loading}
               >
-                检查更新
+                {primaryAction.label}
               </Button>
               <Button
                 variant="ghost"
@@ -448,8 +467,14 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
               title="尚未检查更新"
               description="检查 GitHub 上的最新稳定版；下载、校验、解压与切换均有进度与失败保护。"
               actions={
-                <Button variant="primary" size="sm" icon={<RefreshCw size={14} />} onClick={() => check.mutate()} loading={check.isPending}>
-                  检查更新
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={primaryAction.icon}
+                  onClick={primaryAction.run}
+                  loading={primaryAction.loading}
+                >
+                  {primaryAction.label}
                 </Button>
               }
             />

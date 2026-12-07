@@ -104,6 +104,69 @@ export function isFrameGridValid(frames: number): boolean {
   return frames === 1 || (frames >= 5 && (frames - 5) % 17 === 0);
 }
 
+/* ------------------------------------------------------------------ */
+/* output geometry: aspect ratio + megapixels, duration in seconds      */
+/* ------------------------------------------------------------------ */
+
+/** Same list and order as app/spec.py ASPECTS. */
+export const ASPECTS = [
+  "1:1",
+  "4:3",
+  "3:2",
+  "16:9",
+  "21:9",
+  "32:9",
+  "9:16",
+  "3:4",
+  "2:3",
+  "4:5",
+  "5:4",
+] as const;
+
+export const MEGAPIXEL_PRESETS = [0.25, 0.5, 0.75, 0.92, 1, 1.5, 2, 4, 6.23, 8, 12, 16.82] as const;
+
+export const DURATION_MIN = 1;
+export const DURATION_MAX = 15;
+
+/**
+ * Mirrors app/spec.py frames_for_duration:
+ * `max(5, round(a*24)) + (5 - max(5, round(a*24)) % 17) % 17`
+ */
+export function framesForDuration(seconds: number): number {
+  const clamped = Math.min(Math.max(Number.isFinite(seconds) ? seconds : DURATION_MIN, DURATION_MIN), DURATION_MAX);
+  const base = Math.max(5, Math.round(clamped * FPS));
+  return base + ((5 - (base % 17)) % 17 + 17) % 17;
+}
+
+/** Best-effort inverse for drafts that only stored frames. */
+export function durationFromFrames(frames: number): number {
+  if (!Number.isFinite(frames) || frames <= 1) return DURATION_MIN;
+  return Math.min(DURATION_MAX, Math.max(DURATION_MIN, Math.round(frames / FPS)));
+}
+
+/**
+ * Mirrors app/spec.py dimensions_for: width/height for an aspect ratio at a
+ * megapixel budget, snapped to 32. Preview only; the backend stays authoritative.
+ */
+export function dimensionsFor(aspect: string, megapixels: number): { width: number; height: number } | null {
+  const [left, right] = aspect.split(":");
+  const ratioW = Number(left);
+  const ratioH = Number(right);
+  if (!Number.isFinite(ratioW) || !Number.isFinite(ratioH) || ratioW <= 0 || ratioH <= 0) return null;
+  if (!Number.isFinite(megapixels) || megapixels <= 0) return null;
+  const total = megapixels * 1_000_000;
+  const height = Math.sqrt((total * ratioH) / ratioW);
+  const width = (height * ratioW) / ratioH;
+  return { width: nearest32(Math.round(width)), height: nearest32(Math.round(height)) };
+}
+
+/** "16:9" -> "1.78:1" style hint for the field. */
+export function aspectLabel(aspect: string): string {
+  const [left, right] = aspect.split(":");
+  const value = Number(left) / Number(right);
+  return Number.isFinite(value) ? `${value.toFixed(2)}:1` : aspect;
+}
+
 export function parseSections(text: string): Record<SixSection, string> {
   const result = {} as Record<SixSection, string>;
   for (const section of SIX_SECTIONS) result[section] = "";

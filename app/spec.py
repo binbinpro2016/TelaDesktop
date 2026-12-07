@@ -12,6 +12,11 @@ SPEC_VERSION = 1
 FRAME_STEP = 17
 FRAME_BASE = 5
 DIM_STEP = 32
+FRAMES_PER_SECOND = 24
+DURATION_MIN = 1
+DURATION_MAX = 15
+# Aspect ratios offered by the output panel. Order is the UI order.
+ASPECTS = ("1:1", "4:3", "3:2", "16:9", "21:9", "32:9", "9:16", "3:4", "2:3", "4:5", "5:4")
 
 # Sane upper bounds for values that may arrive from untrusted JSON. They keep
 # issue messages, argv and later serialization steps away from multi-thousand
@@ -319,6 +324,58 @@ def snap_dimension(value: Any) -> int:
     return max(DIM_STEP, min(MAX_DIMENSION, steps * DIM_STEP))
 
 
+def _round_half_up(value: float) -> int:
+    """Round half away from zero; Python's built-in round() is banker's rounding."""
+    return int(math.floor(value + 0.5)) if value >= 0 else -int(math.floor(-value + 0.5))
+
+
+def frames_for_duration(seconds: Any) -> int:
+    """Frame count for a clip duration, snapped up onto the 17k+5 grid.
+
+    ``frames = max(5, round(a*24)) + (5 - max(5, round(a*24)) % 17) % 17``
+    """
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError, OverflowError):
+        value = float(DURATION_MIN)
+    if not math.isfinite(value):
+        value = float(DURATION_MIN)
+    value = min(max(value, float(DURATION_MIN)), float(DURATION_MAX))
+    base = max(FRAME_BASE, _round_half_up(value * FRAMES_PER_SECOND))
+    return base + (FRAME_BASE - base % FRAME_STEP) % FRAME_STEP
+
+
+def parse_aspect(value: Any) -> tuple[int, int] | None:
+    """Parse ``"16:9"`` into ``(16, 9)``; returns None when unsupported."""
+    text = _as_str(value, "").strip()
+    if text not in ASPECTS:
+        return None
+    left, _, right = text.partition(":")
+    try:
+        width, height = int(left), int(right)
+    except ValueError:
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
+
+
+def dimensions_for(aspect: Any, megapixels: Any) -> tuple[int, int] | None:
+    """Width/height for an aspect ratio at a megapixel budget, snapped to 32."""
+    ratio = parse_aspect(aspect)
+    try:
+        budget = float(megapixels)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if ratio is None or not math.isfinite(budget) or budget <= 0:
+        return None
+    total = budget * 1_000_000
+    width_ratio, height_ratio = ratio
+    height = math.sqrt(total * height_ratio / width_ratio)
+    width = height * width_ratio / height_ratio
+    return snap_dimension(_round_half_up(width)), snap_dimension(_round_half_up(height))
+
+
 def normalize_size_expr(value: Any) -> str:
     text = _as_str(value, "")
     match = _SIZE_RE.match(text)
@@ -361,7 +418,9 @@ def _base_spec() -> dict[str, Any]:
         "output": {
             "dir": "",
             "name": "",
-            "size": "0.92mp",
+            "aspect": "16:9",
+            "megapixels": 0.92,
+            "durationS": 3,
             "frames": 73,
             "seed": -1,
             "crf": 16,
@@ -385,35 +444,50 @@ def _base_spec() -> dict[str, Any]:
     }
 
 
+def _apply_output_geometry(out: dict[str, Any]) -> None:
+    """Derive width/height from aspect+megapixels and drop the legacy size expr."""
+    dims = dimensions_for(out.get("aspect"), out.get("megapixels"))
+    if dims:
+        out["width"], out["height"] = dims
+    out.pop("size", None)
+
+
 def default_spec(mode: str = "ref2va-swap") -> dict[str, Any]:
     if mode not in MODE_IDS:
         raise SpecError(f"未知生成模式：{mode}", "SPEC_MODE_INVALID")
     spec = _base_spec()
     spec["mode"] = mode
     if mode in IMAGE_MODES:
-        size = "3552x4736" if mode == "image-16mp" else "2496x2496"
-        spec["output"].update({"frames": 1, "size": size})
+        out = spec["output"]
+        out.pop("durationS", None)
+        if mode == "image-16mp":
+            out.update({"frames": 1, "aspect": "3:4", "megapixels": 16.82})
+        else:
+            out.update({"frames": 1, "aspect": "1:1", "megapixels": 6.23})
         spec["sampling"].update({"sampler": "euler", "steps": 25, "cfg": 1.0, "shift": "3/3"})
         spec["audio"] = {"mode": "none", "path": ""}
         spec["model"]["imageVae"] = "auto"
         spec["quant"] = {"dit": "w4a8"}
     elif mode == "ref2va-swap":
+        spec["output"].update({"frames": 73, "durationS": 3})
         spec["audio"] = {"mode": "forced", "path": ""}
         spec["quant"] = {"dit": "w4a8"}
     elif mode in {"i2v", "t2v"}:
-        spec["output"].update({"frames": 73, "size": "0.92mp"})
+        spec["output"].update({"frames": 73, "durationS": 3})
         spec["sampling"].update({"sampler": "euler", "steps": 25, "cfg": 1.0, "shift": "6/3"})
         spec["audio"] = {"mode": "generate", "path": ""}
         spec["quant"] = {"dit": "w4a8"}
     elif mode == "fl2va-keyframes":
-        spec["output"].update({"frames": 124, "size": "0.92mp"})
+        # 5s -> 124 frames.
+        spec["output"].update({"frames": 124, "durationS": 5})
         spec["sampling"].update({"sampler": "euler", "steps": 25, "cfg": 1.0, "shift": "6/3"})
         spec["audio"] = {"mode": "generate", "path": ""}
         spec["quant"] = {"dit": "w4a8"}
     elif mode == "pih3-fast":
-        spec["output"].update({"frames": 73, "size": "0.92mp"})
+        spec["output"].update({"frames": 73, "durationS": 3})
         spec["sampling"].update({"sampler": "piflow", "steps": 4, "cfg": 1.0, "shift": "12/3"})
         spec["quant"] = {"dit": "w4a8"}
+    _apply_output_geometry(spec["output"])
     return spec
 
 
@@ -545,6 +619,32 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
     default_out = defaults["output"]
     out = _as_dict(spec.get("output"))
+    # What the caller actually sent decides which representation wins; the mode
+    # defaults must never override an explicit size/frames from an old draft.
+    raw_out = _as_dict(raw.get("output"))
+    geometry = ("aspect" in raw_out) or ("megapixels" in raw_out)
+    # A *complete* legacy size (explicit WxH, or a size expression) wins over the
+    # mode defaults; a lone width or height is ignored instead of producing a
+    # spec with no usable dimensions at all.
+    complete_legacy = ("size" in raw_out) or (
+        raw_out.get("width") is not None and raw_out.get("height") is not None
+    )
+
+    # Duration drives the frame count: the UI picks seconds, the spec stores the
+    # resulting 17k+5 frame count so the command line stays explicit.
+    if mode in IMAGE_MODES:
+        out.pop("durationS", None)
+    elif "durationS" in raw_out:
+        duration = _as_float(raw_out.get("durationS"), 0)
+        if DURATION_MIN <= duration <= DURATION_MAX:
+            out["durationS"] = _round_half_up(duration) if float(duration).is_integer() else duration
+            out["frames"] = frames_for_duration(out["durationS"])
+        else:
+            out.pop("durationS", None)
+    elif "frames" in raw_out:
+        # Explicit frame count from an older draft wins; seconds are display-only.
+        out.pop("durationS", None)
+
     default_frames = _as_int(default_out.get("frames"), 73)
     frames = _as_int(out.get("frames"), default_frames)
     frames = min(max(frames, 0), MAX_FRAMES)
@@ -562,6 +662,30 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             )
         )
     out["frames"] = fixed_frames
+
+    # Aspect ratio + megapixels is the authoritative way to choose the size.
+    budget = _as_float(out.get("megapixels"), 0)
+    dims = None if (complete_legacy and not geometry) else dimensions_for(out.get("aspect"), budget)
+    if not dims and not (complete_legacy and not geometry):
+        # Unusable aspect/megapixels: fall back to the mode's own defaults so the
+        # spec keeps a consistent aspect+megapixels pair instead of a bare size.
+        fallback = dimensions_for(default_out.get("aspect"), default_out.get("megapixels"))
+        if fallback:
+            out["aspect"] = default_out.get("aspect")
+            out["megapixels"] = default_out.get("megapixels")
+            dims = fallback
+    if dims:
+        out["aspect"] = _as_str(out.get("aspect"), "").strip()
+        out["megapixels"] = round(_as_float(out.get("megapixels"), 0), 4)
+        out["width"], out["height"] = dims
+        out.pop("size", None)
+    else:
+        # Legacy (or explicit) size / width+height: let the code below own it.
+        out.pop("aspect", None)
+        out.pop("megapixels", None)
+        if "size" in raw_out:
+            out.pop("width", None)
+            out.pop("height", None)
 
     default_size = _as_str(default_out.get("size"), "").strip()
     size = _as_str(out.get("size"), "").strip() or default_size

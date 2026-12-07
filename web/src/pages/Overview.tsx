@@ -238,7 +238,7 @@ export function OverviewPage({
                 compact
                 icon={<PackageCheck size={26} />}
                 title="尚未安装引擎"
-                description="内置引擎缺失。可在设置中检查更新或导入 tela 的 Windows 发布包。"
+                description="内置引擎缺失。到「设置 → 引擎」点「一键安装」自动下载最新版，或导入 tela 的 Windows 发布包。"
               />
             )}
           </CardBody>

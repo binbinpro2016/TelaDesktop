@@ -9,6 +9,8 @@ from app.spec import (
     MODE_META,
     SpecError,
     default_spec,
+    dimensions_for,
+    frames_for_duration,
     normalize_spec,
     prepare_spec,
     snap_dimension,
@@ -114,7 +116,8 @@ def test_mode_meta_covers_every_mode() -> None:
 
 def test_default_spec_image_4_8mp_uses_mid_resolution() -> None:
     spec = default_spec("image-4-8mp")
-    width, height = (int(part) for part in spec["output"]["size"].split("x"))
+    width = spec["output"]["width"]
+    height = spec["output"]["height"]
     megapixels = width * height / 1_000_000
     assert 4 <= megapixels <= 8
     assert width % 32 == 0
@@ -151,8 +154,11 @@ def test_prepare_survives_infinite_frames() -> None:
 
 def test_prepare_survives_infinite_width() -> None:
     spec, _issues = prepare_spec({"mode": "i2v", "output": {"width": float("inf")}})
-    assert "width" not in spec["output"]
-    assert spec["output"]["size"] == "0.92mp"
+    out = spec["output"]
+    # A lone/unusable width is ignored; the mode's aspect+megapixels fills in.
+    assert out["aspect"] == "16:9"
+    assert out["width"] == 1280
+    assert out["height"] == 704
 
 
 def test_prepare_survives_infinite_seed() -> None:
@@ -311,25 +317,25 @@ def test_prepare_wraps_single_ref_scalar() -> None:
     assert [(ref["kind"], ref["id"]) for ref in spec["refs"]] == [("image", "r1")]
 
 
-# I2: a partial width/height pair keeps the size expression.
+# I2: a partial width/height pair falls back to the aspect+megapixels geometry.
 
 
-def test_prepare_partial_width_keeps_size() -> None:
-    spec, issues = prepare_spec({"mode": "i2v", "output": {"width": 1001}})
-    assert "width" not in spec["output"]
-    assert "height" not in spec["output"]
-    assert spec["output"]["size"] == "0.92mp"
-    matches = [issue for issue in issues if issue["code"] == "V04_DIM_MULTIPLE"]
-    assert matches
-    assert matches[0]["level"] in {"info", "warn"}
+def test_prepare_partial_width_falls_back_to_geometry() -> None:
+    spec, _issues = prepare_spec({"mode": "i2v", "output": {"width": 1001}})
+    out = spec["output"]
+    assert out["aspect"] == "16:9"
+    assert out["width"] % 32 == 0
+    assert out["height"] % 32 == 0
+    assert "size" not in out
 
 
-def test_prepare_partial_height_keeps_size() -> None:
-    spec, issues = prepare_spec({"mode": "i2v", "output": {"height": 777}})
-    assert "width" not in spec["output"]
-    assert "height" not in spec["output"]
-    assert spec["output"]["size"] == "0.92mp"
-    assert "V04_DIM_MULTIPLE" in [issue["code"] for issue in issues]
+def test_prepare_partial_height_falls_back_to_geometry() -> None:
+    spec, _issues = prepare_spec({"mode": "i2v", "output": {"height": 777}})
+    out = spec["output"]
+    assert out["aspect"] == "16:9"
+    assert out["width"] % 32 == 0
+    assert out["height"] % 32 == 0
+    assert "size" not in out
 
 
 # I3: invalid values fall back to the mode defaults.
@@ -355,8 +361,92 @@ def test_prepare_invalid_sampling_steps_uses_image_mode_default() -> None:
 
 def test_prepare_non_dict_output_keeps_mode_defaults() -> None:
     spec, _issues = prepare_spec({"mode": "i2v", "output": "bad"})
-    assert spec["output"]["size"] == "0.92mp"
+    assert spec["output"]["aspect"] == "16:9"
+    assert spec["output"]["megapixels"] == 0.92
+    assert spec["output"]["width"] == 1280
+    assert spec["output"]["height"] == 704
     assert spec["output"]["frames"] == 73
+
+
+# Duration and aspect/megapixels are the two new output controls.
+
+
+def test_frames_for_duration_stays_on_grid() -> None:
+    for seconds in range(1, 16):
+        frames = frames_for_duration(seconds)
+        assert frames == 1 or (frames >= 5 and (frames - 5) % 17 == 0), seconds
+
+
+def test_frames_for_duration_matches_known_defaults() -> None:
+    # The historical defaults must survive the switch to seconds.
+    assert frames_for_duration(3) == 73
+    assert frames_for_duration(5) == 124
+
+
+def test_frames_for_duration_clamps_out_of_range() -> None:
+    assert frames_for_duration(0) == frames_for_duration(1)
+    assert frames_for_duration(999) == frames_for_duration(15)
+
+
+def test_prepare_duration_drives_frames() -> None:
+    spec, issues = prepare_spec({"mode": "i2v", "output": {"durationS": 5}})
+    assert spec["output"]["durationS"] == 5
+    assert spec["output"]["frames"] == 124
+    assert "V03_FRAMES_GRID" not in [issue["code"] for issue in issues]
+
+
+def test_prepare_duration_ignores_contradicting_frames() -> None:
+    spec, _issues = prepare_spec({"mode": "i2v", "output": {"durationS": 2, "frames": 73}})
+    assert spec["output"]["frames"] == frames_for_duration(2)
+
+
+def test_prepare_invalid_duration_drops_it() -> None:
+    spec, _issues = prepare_spec({"mode": "i2v", "output": {"durationS": 99}})
+    assert "durationS" not in spec["output"]
+    assert spec["output"]["frames"] == 73
+
+
+def test_prepare_image_mode_has_no_duration() -> None:
+    spec, _issues = prepare_spec({"mode": "image-16mp", "output": {"durationS": 5}})
+    assert "durationS" not in spec["output"]
+    assert spec["output"]["frames"] == 1
+
+
+def test_dimensions_for_respects_aspect_and_budget() -> None:
+    width, height = dimensions_for("16:9", 0.92)
+    assert abs(width / height - 16 / 9) < 0.05
+    assert width % 32 == 0 and height % 32 == 0
+    assert 0.8 <= width * height / 1_000_000 <= 1.05
+
+    square_w, square_h = dimensions_for("1:1", 0.92)
+    assert square_w == square_h
+
+
+def test_prepare_applies_aspect_and_megapixels() -> None:
+    spec, _issues = prepare_spec(
+        {"mode": "i2v", "output": {"aspect": "21:9", "megapixels": 2.0}}
+    )
+    out = spec["output"]
+    assert out["aspect"] == "21:9"
+    assert out["megapixels"] == 2.0
+    assert "size" not in out
+    assert abs(out["width"] / out["height"] - 21 / 9) < 0.1
+
+
+def test_prepare_invalid_aspect_falls_back_to_mode_default() -> None:
+    spec, _issues = prepare_spec(
+        {"mode": "i2v", "output": {"aspect": "bogus", "megapixels": 2.0}}
+    )
+    out = spec["output"]
+    assert out["aspect"] == "16:9"
+    assert out["megapixels"] == 0.92
+
+
+def test_prepare_legacy_size_expression_still_wins() -> None:
+    spec, _issues = prepare_spec({"mode": "i2v", "output": {"size": "512x512"}})
+    out = spec["output"]
+    assert out["size"] == "512x512"
+    assert "width" not in out and "height" not in out
 
 
 def test_prepare_malformed_frames_uses_mode_default() -> None:

@@ -55,7 +55,8 @@ def test_spec_defaults(client_env) -> None:
     client, _ctx, _tmp = client_env
     body = client.get("/api/spec/defaults?mode=image-16mp").json()
     assert body["spec"]["output"]["frames"] == 1
-    assert body["spec"]["output"]["size"] == "3552x4736"
+    assert body["spec"]["output"]["width"] == 3552
+    assert body["spec"]["output"]["height"] == 4736
 
 
 def test_validate_endpoint_returns_block(client_env) -> None:

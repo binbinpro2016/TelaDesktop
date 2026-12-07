@@ -16,14 +16,24 @@ import {
 import { useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import type { ModelEntry, Spec } from "../../lib/types";
-import { formatFrames, isFrameGridValid, nearest32, nearestGrid } from "../../lib/spec";
+import {
+  ASPECTS,
+  DURATION_MAX,
+  DURATION_MIN,
+  MEGAPIXEL_PRESETS,
+  aspectLabel,
+  dimensionsFor,
+  durationFromFrames,
+  formatFrames,
+  framesForDuration,
+  isFrameGridValid,
+} from "../../lib/spec";
 import { useWorkbench } from "../../stores/workbench";
 import { PathPicker } from "../PathPicker";
 import { Badge, Button, IconButton, Input, Select, Switch, Tooltip } from "../ui";
 
 const QUANT_PARTS = ["dit", "attn", "attn-dense", "attn-sparse", "vae-video-enc", "vae-video-dec", "text"] as const;
 const QUANT_VALUES = ["", "w4a8", "w4a4", "nvfp4", "nvfp4a8", "int8", "bf16"];
-const SIZE_PRESETS = ["0.92mp", "1.2mp", "0.5mp", "512x512", "3552x4736", "2496x2496"];
 const SAMPLERS = ["lcm", "euler", "piflow"];
 const PIX_FMTS = ["yuv420p", "yuv444p", "rgb24"];
 const AUDIO_MODES = [
@@ -60,7 +70,51 @@ export function ParamsPanel({
 
   const frames = spec.output.frames;
   const framesValid = isFrameGridValid(frames);
-  const snapped = nearestGrid(frames);
+
+  // -- output geometry -------------------------------------------------
+  const isImageMode = spec.mode.startsWith("image");
+  const aspect = spec.output.aspect ?? null;
+  const megapixels = Number.isFinite(spec.output.megapixels) ? (spec.output.megapixels as number) : null;
+  // The backend owns width/height; when a draft predates the aspect control we
+  // fall back to a local preview so the read-only pair is still meaningful.
+  const previewGeometry =
+    aspect && megapixels ? dimensionsFor(aspect, megapixels) : null;
+  const actualSize =
+    spec.output.width && spec.output.height
+      ? { width: spec.output.width, height: spec.output.height }
+      : previewGeometry;
+  const width = actualSize?.width;
+  const height = actualSize?.height;
+
+  const mpOptions = useMemo(() => {
+    const values: number[] = [...MEGAPIXEL_PRESETS];
+    if (megapixels !== null && !values.includes(megapixels)) values.push(megapixels);
+    return values.sort((a, b) => a - b);
+  }, [megapixels]);
+
+  const durationOptions = useMemo(
+    () => Array.from({ length: DURATION_MAX - DURATION_MIN + 1 }, (_, index) => DURATION_MIN + index),
+    [],
+  );
+  // durationS is authoritative when present; older drafts only stored frames.
+  const duration =
+    spec.output.durationS !== undefined
+      ? Math.round(spec.output.durationS)
+      : durationFromFrames(frames);
+
+  const applyGeometry = (nextAspect: string, nextMegapixels: number | null) => {    if (!nextAspect || nextMegapixels === null) return;
+    patch((draft) => {
+      draft.output.aspect = nextAspect;
+      draft.output.megapixels = nextMegapixels;
+      // Drop the legacy expression so the backend derives from aspect+MP.
+      delete draft.output.size;
+      const dims = dimensionsFor(nextAspect, nextMegapixels);
+      if (dims) {
+        draft.output.width = dims.width;
+        draft.output.height = dims.height;
+      }
+    });
+  };
 
   // Every edit must be applied to the *current* spec, not the one captured when
   // this render was created. Two controls changed in the same tick (or one edit
@@ -359,83 +413,94 @@ export function ParamsPanel({
         </header>
         <div className="wb-card-body">
           <div className="form-grid-2">
-            <label className="field" data-field="output.size">
-              <span className="field-label">size</span>
-              <div className="row gap-1">
-                <Select
-                  value={SIZE_PRESETS.includes(spec.output.size ?? "") ? spec.output.size ?? "" : "custom"}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    if (value === "custom") setOutput("size", spec.output.size ?? "");
-                    else setOutput("size", value);
-                  }}
-                >
-                  {SIZE_PRESETS.map((preset) => (
-                    <option key={preset} value={preset}>
-                      {preset}
-                    </option>
-                  ))}
-                  <option value="custom">自定义</option>
-                </Select>
-                <Input
-                  value={spec.output.size ?? ""}
-                  onChange={(event) => setOutput("size", event.target.value || undefined)}
-                  placeholder="1280x704"
-                  spellCheck={false}
-                  aria-label="自定义尺寸"
-                />
-              </div>
-              <span className="field-hint">宽高必须是 32 的倍数；留空使用模式默认。</span>
+            {/* Resolution: aspect ratio + megapixel budget, ComfyUI style. */}
+            <label className="field" data-field="output.aspect">
+              <span className="field-label">宽高比</span>
+              <Select
+                value={aspect ?? ""}
+                onChange={(event) => applyGeometry(event.target.value, megapixels ?? 0.92)}
+                aria-label="宽高比"
+              >
+                {!aspect && <option value="">（自定义 size）</option>}
+                {ASPECTS.map((item) => (
+                  <option key={item} value={item}>
+                    {item} · {aspectLabel(item)}
+                  </option>
+                ))}
+              </Select>
+              <span className="field-hint">换比例会按当前百万像素重算宽高。</span>
             </label>
-            <label className="field" data-field="output.frames">
-              <span className="field-label">frames</span>
-              <div className="row gap-1">
-                <Input
-                  type="number"
-                  min={1}
-                  value={frames}
-                  onChange={(event) => setOutput("frames", num(event.target.value, 1))}
-                />
-                <Input
-                  className="input-sm mono"
-                  type="number"
-                  min={32}
-                  step={32}
-                  placeholder="宽"
-                  value={spec.output.width ?? ""}
-                  onChange={(event) => {
-                    const width = event.target.value ? nearest32(num(event.target.value, 32)) : undefined;
-                    patch((draft) => {
-                      if (width) draft.output.width = width;
-                      else delete draft.output.width;
-                      if (width && draft.output.height) delete draft.output.size;
-                    });
-                  }}
-                  aria-label="宽度"
-                />
-                <Input
-                  className="input-sm mono"
-                  type="number"
-                  min={32}
-                  step={32}
-                  placeholder="高"
-                  value={spec.output.height ?? ""}
-                  onChange={(event) => {
-                    const height = event.target.value ? nearest32(num(event.target.value, 32)) : undefined;
-                    patch((draft) => {
-                      if (height) draft.output.height = height;
-                      else delete draft.output.height;
-                      if (height && draft.output.width) delete draft.output.size;
-                    });
-                  }}
-                  aria-label="高度"
-                />
-              </div>
-              <span className={clsx("field-hint", !framesValid && "warn-text")}>
-                {formatFrames(frames)}
-                {!framesValid ? ` · 会吸附到 ${snapped} 帧` : ""}
+            <label className="field" data-field="output.megapixels">
+              <span className="field-label">像素预算</span>
+              <Select
+                value={megapixels !== null ? String(megapixels) : ""}
+                onChange={(event) => applyGeometry(aspect ?? "16:9", Number(event.target.value))}
+                aria-label="像素预算"
+              >
+                {megapixels === null && <option value="">（自定义 size）</option>}
+                {mpOptions.map((value) => (
+                  <option key={value} value={String(value)}>
+                    {value} MP
+                  </option>
+                ))}
+              </Select>
+              <span className="field-hint">
+                {actualSize ? `实际 ${actualSize.width}×${actualSize.height} · ${((actualSize.width * actualSize.height) / 1_000_000).toFixed(2)} MP` : "选择比例后计算"}
               </span>
             </label>
+          </div>
+
+          <div className="form-grid-2">
+            <label className="field" data-field="output.frames">
+              <span className="field-label">时长</span>
+              <Select
+                value={String(duration)}
+                onChange={(event) => {
+                  const seconds = num(event.target.value, 3);
+                  patch((draft) => {
+                    draft.output.durationS = seconds;
+                    // The backend derives frames; mirror it so the preview and
+                    // the queued command agree before the round-trip lands.
+                    draft.output.frames = framesForDuration(seconds);
+                  });
+                }}
+                aria-label="时长（秒）"
+                disabled={isImageMode}
+              >
+                {durationOptions.map((seconds) => (
+                  <option key={seconds} value={String(seconds)}>
+                    {seconds} 秒 · {framesForDuration(seconds)} 帧
+                  </option>
+                ))}
+              </Select>
+              <span className={clsx("field-hint", !framesValid && "warn-text")}>
+                {isImageMode ? "图片模式固定 1 帧" : formatFrames(frames)}
+              </span>
+            </label>
+            <div className="field" data-field="output.dimensions">
+              <span className="field-label">宽 × 高</span>
+              <div className="row gap-1">
+                <Input
+                  className="input-sm mono"
+                  value={width ?? ""}
+                  placeholder="—"
+                  readOnly
+                  aria-label="宽度（只读）"
+                  tabIndex={-1}
+                />
+                <Input
+                  className="input-sm mono"
+                  value={height ?? ""}
+                  placeholder="—"
+                  readOnly
+                  aria-label="高度（只读）"
+                  tabIndex={-1}
+                />
+              </div>
+              <span className="field-hint">
+                {width && height ? `由宽高比与像素预算算出，均为 32 的倍数` : "尚未确定尺寸"}
+              </span>
+            </div>
           </div>
 
           <div className="form-grid-2">
