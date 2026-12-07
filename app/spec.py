@@ -19,7 +19,12 @@ DIM_STEP = 32
 MAX_FRAMES = 100_000
 MAX_DIMENSION = 65_536
 MAX_SEED = 2**31 - 1
-MAX_CRF = 63
+MAX_CRF = 51  # tela render --crf <0..51>
+
+# Upper bound for integers left in passthrough sections so the planned JSON
+# response (``json.dumps(..., allow_nan=False)``) always stays encodable.
+MAX_JSON_INT = 2**53 - 1
+_JSON_MAX_DEPTH = 64
 
 MODE_IDS: tuple[str, ...] = (
     "ref2va-swap",
@@ -223,13 +228,43 @@ def _as_list(value: Any, *, wrap_scalar: bool = False) -> list[Any]:
 
 
 def _as_str(value: Any, default: str) -> str:
-    if value is None:
+    if value is None or isinstance(value, (bool, dict, list, tuple, set, frozenset)):
         return default
     try:
         text = str(value)
     except (TypeError, ValueError, OverflowError):
         return default
     return text or default
+
+
+def _safe_key(key: Any) -> str:
+    if isinstance(key, str):
+        return key
+    try:
+        return str(key)
+    except (TypeError, ValueError, OverflowError):
+        return ""
+
+
+def _json_safe(value: Any, depth: int = 0) -> Any:
+    """Return a copy that ``json.dumps(..., allow_nan=False)`` can encode.
+
+    Untrusted passthrough sections (``accel``, ``memory``, ``inpaint``, shots,
+    …) may contain huge ints, non-finite floats or non-string mapping keys.
+    """
+    if value is None or isinstance(value, (str, bool)):
+        return value
+    if isinstance(value, int):
+        return max(-MAX_JSON_INT, min(MAX_JSON_INT, value))
+    if isinstance(value, float):
+        return value if math.isfinite(value) else 0.0
+    if depth >= _JSON_MAX_DEPTH:
+        return None
+    if isinstance(value, dict):
+        return {_safe_key(key): _json_safe(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_json_safe(item, depth + 1) for item in value]
+    return _as_str(value, "")
 
 
 def _as_int(value: Any, default: int) -> int:
@@ -637,7 +672,7 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         "extraArgs": [_as_str(item, "") for item in _as_list(advanced.get("extraArgs"))]
     }
 
-    return spec, issues
+    return _json_safe(spec), issues
 
 
 def normalize_spec(raw: Any) -> dict[str, Any]:

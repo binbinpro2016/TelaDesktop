@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from app.spec import (
@@ -107,7 +109,7 @@ def test_normalize_spec_matches_prepare() -> None:
 
 
 def test_mode_meta_covers_every_mode() -> None:
-    assert set(MODE_IDS) <= set(MODE_META)
+    assert set(MODE_META) == set(MODE_IDS)
 
 
 def test_default_spec_image_4_8mp_uses_mid_resolution() -> None:
@@ -160,7 +162,92 @@ def test_prepare_survives_infinite_seed() -> None:
 
 def test_prepare_survives_absurd_frames() -> None:
     spec, _issues = prepare_spec({"mode": "i2v", "output": {"frames": 10**5000}})
-    assert 1 <= spec["output"]["frames"] <= 100_000
+    assert spec["output"]["frames"] == 99999
+
+
+def test_prepare_clamps_crf_to_cli_range() -> None:
+    assert prepare_spec({"output": {"crf": 99}})[0]["output"]["crf"] == 51
+    assert prepare_spec({"output": {"crf": 52}})[0]["output"]["crf"] == 51
+    assert prepare_spec({"output": {"crf": -5}})[0]["output"]["crf"] == 0
+
+
+def test_prepare_output_is_json_serializable() -> None:
+    spec, _issues = prepare_spec(
+        {
+            "mode": "i2v",
+            "refs": [{"path": "a.png"}],
+            "output": {"width": 1001, "height": 777},
+        }
+    )
+    json.dumps(spec, allow_nan=False)
+
+
+def test_prepare_sanitizes_adversarial_passthrough_values() -> None:
+    raw = {
+        "sampling": {"steps": 10**5000},
+        "refs": [{"path": "a.png", "pinnedIndex": 10**5000}],
+        "refmods": [{"ref": "r1", "copies": 10**5000}],
+        "viggle": {"keyframeUntil": 10**5000},
+        "inpaint": {"grow": 10**5000},
+        "accel": {"qkvChunk": 10**5000},
+        "memory": {"vramBudget": float("inf")},
+        "storyboard": {"shots": [{"frames": 10**5000}]},
+    }
+    spec, _issues = prepare_spec(raw)
+    json.dumps(spec, allow_nan=False)
+    assert spec["sampling"]["steps"] == 2**53 - 1
+    assert spec["refs"][0]["pinnedIndex"] == 2**53 - 1
+    assert spec["refmods"][0]["copies"] == 2**53 - 1
+    assert spec["viggle"]["keyframeUntil"] == 2**53 - 1
+    assert spec["inpaint"]["grow"] == 2**53 - 1
+    assert spec["accel"]["qkvChunk"] == 2**53 - 1
+    assert spec["memory"]["vramBudget"] == 0.0
+    assert spec["storyboard"]["shots"][0]["frames"] == 2**53 - 1
+
+
+def test_prepare_sanitizes_non_finite_passthrough_floats() -> None:
+    spec, _issues = prepare_spec(
+        {
+            "mode": "i2v",
+            "accel": {"qkvChunk": float("nan")},
+            "memory": {"vramBudget": float("inf")},
+        }
+    )
+    json.dumps(spec, allow_nan=False)
+    assert spec["accel"]["qkvChunk"] == 0.0
+    assert spec["memory"]["vramBudget"] == 0.0
+
+
+def test_prepare_stringifies_non_string_mapping_keys() -> None:
+    spec, _issues = prepare_spec({"mode": "i2v", "accel": {5: {"chunk": 1}}})
+    assert spec["accel"] == {"5": {"chunk": 1}}
+
+
+def test_prepare_truncates_pathologically_deep_sections() -> None:
+    nested: dict[str, object] = {"leaf": 1}
+    for _ in range(200):
+        nested = {"next": nested}
+    spec, _issues = prepare_spec({"mode": "i2v", "accel": nested})
+    json.dumps(spec, allow_nan=False)
+
+
+def test_prepare_rejects_structured_string_fields() -> None:
+    spec, _issues = prepare_spec(
+        {
+            "mode": "i2v",
+            "prompt": {"text": {"a": 1}, "negative": [1, 2]},
+            "output": {"name": True},
+        }
+    )
+    assert spec["prompt"]["text"] == ""
+    assert spec["prompt"]["negative"] == ""
+    assert spec["output"]["name"] == ""
+
+
+@pytest.mark.parametrize("raw", [[], "x", 5])
+def test_prepare_rejects_non_object_top_level(raw: object) -> None:
+    with pytest.raises(SpecError):
+        prepare_spec(raw)
 
 
 # I1: a single string/dict lora is one lora, other scalars are ignored.
