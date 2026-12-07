@@ -1,0 +1,724 @@
+"""Authoritative hard-constraint validation for render specs."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .command import build_args
+from .models import missing_models
+from .spec import make_issue, normalize_size_expr, snap_dimension
+from .util import version_key
+
+MIN_CUDA = "12.8"
+SUPPORTED_SM = {"sm_86", "sm_89", "sm_120", "sm_121"}
+BLACKWELL = {"sm_120", "sm_121"}
+SIX_SECTIONS = (
+    "subject_definitions",
+    "summary",
+    "retention_analysis",
+    "detailed_description",
+    "overall_soundscape",
+    "non_diegetic_music",
+)
+# ``build_args`` may emit flags that ``tela --help`` does not advertise. They are
+# still valid, so they must not fail rule 27 just because capability detection
+# did not see them.
+HIDDEN_FLAGS = {
+    "--spark",
+    "--spark-topk",
+    "--spark-warmup",
+    "--spark-min-rows",
+    "--step-cache",
+    "--step-cache-thresh",
+    "--encode-cache",
+}
+SHIFT_RE = re.compile(r"^\d+(?:\.\d+)?/\d+(?:\.\d+)?$")
+PICTURE_RE = re.compile(r"<Picture\s+(\d+)>", re.I)
+DIALOGUE_RE = re.compile(r"(说话|唱歌|开口|台词|says|sings|dialogue)", re.I)
+
+
+@dataclass
+class ValidationContext:
+    hardware: dict[str, Any] | None = None
+    models: dict[str, Any] | None = None
+    capabilities: dict[str, Any] | None = None
+    serve_running: bool = False
+    output_dir: Path | None = None
+    extra_allowed_flags: set[str] = field(default_factory=set)
+
+
+def _add(
+    issues: list[dict[str, Any]],
+    code: str,
+    rule: int,
+    level: str,
+    message: str,
+    *,
+    field: str = "",
+    hint: str = "",
+    fix: dict[str, Any] | None = None,
+) -> None:
+    issues.append(make_issue(code, rule, level, message, field=field, hint=hint, fix=fix))
+
+
+def _dedupe(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[str, str, str]] = set()
+    result: list[dict[str, Any]] = []
+    for issue in issues:
+        key = (issue.get("code", ""), issue.get("field", ""), issue.get("message", ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(issue)
+    return result
+
+
+def summarize(issues: list[dict[str, Any]]) -> dict[str, Any]:
+    counts = {"block": 0, "warn": 0, "info": 0}
+    for issue in issues:
+        level = issue.get("level")
+        if level in counts:
+            counts[level] += 1
+    return {**counts, "ok": counts["block"] == 0, "total": sum(counts.values())}
+
+
+def validate_spec(
+    spec: dict[str, Any], ctx: ValidationContext | None = None
+) -> list[dict[str, Any]]:
+    ctx = ctx or ValidationContext()
+    issues: list[dict[str, Any]] = []
+    _rule_gpu(spec, ctx, issues)
+    _rule_frames(spec, ctx, issues)
+    _rule_dimensions(spec, ctx, issues)
+    _rule_output_kind(spec, ctx, issues)
+    _rule_firstlast_refs(spec, ctx, issues)
+    _rule_mask_canvas(spec, ctx, issues)
+    _rule_pins(spec, ctx, issues)
+    _rule_negative_cfg(spec, ctx, issues)
+    _rule_lora_precision(spec, ctx, issues)
+    _rule_lcm_lora(spec, ctx, issues)
+    _rule_quant_arch(spec, ctx, issues)
+    _rule_vram_budget(spec, ctx, issues)
+    _rule_shift(spec, ctx, issues)
+    _rule_picture_refs(spec, ctx, issues)
+    _rule_prompt_sections(spec, ctx, issues)
+    _rule_dialogue(spec, ctx, issues)
+    _rule_models(spec, ctx, issues)
+    _rule_output_dir(spec, ctx, issues)
+    _rule_window(spec, ctx, issues)
+    _rule_long_video(spec, ctx, issues)
+    _rule_serve(spec, ctx, issues)
+    _rule_flags(spec, ctx, issues)
+    return _dedupe(issues)
+
+
+def _cuda_key(value: Any) -> tuple[int, int, int]:
+    """Compare ``12.8`` / ``12.8.0`` style ceilings.
+
+    ``version_key`` requires all three components, so the two-component CUDA
+    strings returned by hardware detection (``13.5``, ``12.8``) would collapse
+    to ``(0, 0, 0)`` and compare as ancient.
+    """
+    parts = re.findall(r"\d+", str(value or ""))
+    if len(parts) < 2:
+        return (0, 0, 0)
+    while len(parts) < 3:
+        parts.append("0")
+    return version_key(".".join(parts[:3]))
+
+
+def _rule_gpu(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    if not ctx.hardware:
+        return
+    gpu = ctx.hardware.get("gpu") or {}
+    sm_arch = str(gpu.get("smArch") or "")
+    if not gpu.get("present") or sm_arch not in SUPPORTED_SM:
+        _add(
+            issues,
+            "V01_GPU_ARCH",
+            1,
+            "block",
+            "当前 GPU 不在 tela 支持范围",
+            field="engine.version",
+            hint="仅支持 RTX 30/40/50（sm_86 / sm_89 / sm_120 / sm_121）。",
+            fix={"kind": "openSettings", "label": "查看硬件", "route": "#/settings/diagnostics"},
+        )
+        return
+    ceiling = str(ctx.hardware.get("driverCudaCeiling") or "")
+    if ceiling and _cuda_key(ceiling) < _cuda_key(MIN_CUDA):
+        _add(
+            issues,
+            "V02_DRIVER_CUDA",
+            2,
+            "block",
+            f"驱动最高支持 CUDA {ceiling}，需要 {MIN_CUDA}+",
+            field="engine.version",
+            hint="请升级 NVIDIA 驱动。",
+            fix={
+                "kind": "download",
+                "label": "打开驱动下载页",
+                "value": "https://www.nvidia.com/Download/index.aspx",
+            },
+        )
+
+
+def _rule_frames(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    out = spec.get("output") or {}
+    frames = out.get("frames")
+    try:
+        value = int(frames)
+    except (TypeError, ValueError, OverflowError):
+        value = 0
+    if value != 1 and (value < 5 or (value - 5) % 17 != 0):
+        _add(
+            issues,
+            "V03_FRAMES_GRID",
+            3,
+            "block",
+            f"帧数 {frames} 不在 17k+5 网格上",
+            field="output.frames",
+            hint="使用 1 或 5, 22, 39, 56, 73, 90, …",
+            fix={"kind": "set", "label": "吸附到合法帧数", "value": 73},
+        )
+
+
+def _rule_dimensions(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    out = spec.get("output") or {}
+    for key in ("width", "height"):
+        try:
+            value = int(out.get(key) or 0)
+        except (TypeError, ValueError, OverflowError):
+            value = 0
+        if value and value % 32:
+            _add(
+                issues,
+                "V04_DIM_MULTIPLE",
+                4,
+                "block",
+                f"{key} {value} 不是 32 的倍数",
+                field=f"output.{key}",
+                hint="宽高必须是 32 的倍数。",
+                fix={"kind": "set", "label": "取整到 32 的倍数", "value": snap_dimension(value)},
+            )
+    size = str(out.get("size") or "")
+    match = re.match(r"^(\d+)x(\d+)$", size)
+    if match:
+        width, height = int(match.group(1)), int(match.group(2))
+        if width % 32 or height % 32:
+            _add(
+                issues,
+                "V04_DIM_MULTIPLE",
+                4,
+                "block",
+                f"尺寸 {size} 不是 32 的倍数",
+                field="output.size",
+                hint="宽高必须是 32 的倍数。",
+                fix={
+                    "kind": "set",
+                    "label": "取整到 32 的倍数",
+                    "value": normalize_size_expr(size),
+                },
+            )
+
+
+def _rule_output_kind(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    out = spec.get("output") or {}
+    name = str(out.get("name") or "").lower()
+    try:
+        frames = int(out.get("frames") or 1)
+    except (TypeError, ValueError, OverflowError):
+        frames = 1
+    is_image = name.endswith((".png", ".jpg", ".jpeg", ".webp"))
+    is_video = name.endswith((".mp4", ".mov", ".mkv", ".webm"))
+    if is_image and frames > 1:
+        _add(
+            issues,
+            "V05_OUTPUT_KIND",
+            5,
+            "warn",
+            "输出扩展名是图片，但 frames > 1",
+            field="output.name",
+            hint="tela 会按图片扩展名自动把 frames 设为 1。",
+            fix={"kind": "set", "label": "把 frames 设为 1", "value": 1},
+        )
+    if is_video and frames == 1:
+        _add(
+            issues,
+            "V05_OUTPUT_KIND",
+            5,
+            "warn",
+            "输出扩展名是视频，但 frames = 1",
+            field="output.name",
+            hint="单帧视频通常应改用 .png；否则确认这是有意为之。",
+            fix={"kind": "set", "label": "改为 .png", "value": name.rsplit(".", 1)[0] + ".png"},
+        )
+
+
+def _rule_firstlast_refs(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    refs = [ref for ref in spec.get("refs") or [] if ref.get("kind") in {"image", "video"}]
+    has_keyframe = bool(spec.get("firstFrame") or spec.get("lastFrame"))
+    if has_keyframe and refs:
+        _add(
+            issues,
+            "V06_FIRSTLAST_REF_CONFLICT",
+            6,
+            "block",
+            "首帧/尾帧不能与图片或视频参考同时使用",
+            field="refs.0",
+            hint="音频参考不受影响；请移除首尾帧或移除图片/视频参考。",
+        )
+    if has_keyframe:
+        try:
+            frames = int((spec.get("output") or {}).get("frames") or 1)
+        except (TypeError, ValueError, OverflowError):
+            frames = 1
+        if frames < 5:
+            _add(
+                issues,
+                "V07_FIRSTLAST_MIN_FRAMES",
+                7,
+                "block",
+                "使用首帧/尾帧时 frames 至少为 5",
+                field="output.frames",
+                hint="首尾帧模式不能生成单帧。",
+                fix={"kind": "set", "label": "改为 5", "value": 5},
+            )
+
+
+def _rule_mask_canvas(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    inpaint = spec.get("inpaint") or {}
+    canvas = str(inpaint.get("canvas") or "").strip()
+    mask = str(inpaint.get("mask") or "").strip()
+    if mask and not canvas:
+        _add(
+            issues,
+            "V08_MASK_WITHOUT_CANVAS",
+            8,
+            "block",
+            "使用遮罩时必须提供 canvas",
+            field="inpaint.canvas",
+            hint="遮罩只在局部重绘时生效。",
+        )
+    if inpaint.get("facefix") and not (canvas and mask):
+        _add(
+            issues,
+            "V09_FACEFIX_REQUIRES_CANVAS_MASK",
+            9,
+            "block",
+            "FaceFix 需要 canvas 与 mask",
+            field="inpaint.facefix",
+            hint="FaceFix 只作用于局部重绘区域。",
+        )
+    denoise = inpaint.get("denoise")
+    if denoise is not None:
+        try:
+            value = float(denoise)
+        except (TypeError, ValueError, OverflowError):
+            value = 1.0
+        if value < 1.0 and not canvas:
+            _add(
+                issues,
+                "V10_DENOISE_WITHOUT_CANVAS",
+                10,
+                "block",
+                "denoise < 1.0 只在局部重绘时有效",
+                field="inpaint.denoise",
+                hint="没有 canvas 时请把 denoise 设为 1.0 或移除。",
+                fix={"kind": "set", "label": "恢复 1.0", "value": 1.0},
+            )
+
+
+def _rule_pins(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    pins = str((spec.get("viggle") or {}).get("pins") or "").strip()
+    if pins and (spec.get("firstFrame") or spec.get("lastFrame")):
+        _add(
+            issues,
+            "V11_PINS_FIRSTLAST",
+            11,
+            "block",
+            "--pins 不能与首帧/尾帧同时使用",
+            field="viggle.pins",
+            hint="Viggle Remake 与首尾帧是互斥分支。",
+        )
+
+
+def _rule_negative_cfg(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    sampling = spec.get("sampling") or {}
+    try:
+        cfg = float(sampling.get("cfg") or 1.0)
+    except (TypeError, ValueError, OverflowError):
+        cfg = 1.0
+    negative = str((spec.get("prompt") or {}).get("negative") or "").strip()
+    if cfg <= 1.0 and negative:
+        _add(
+            issues,
+            "V12_NEG_CFG",
+            12,
+            "warn",
+            "cfg ≤ 1.0 时负面提示词不会生效",
+            field="prompt.negative",
+            hint="要么提高 cfg，要么清空负面提示词。",
+            fix={"kind": "clear", "label": "清空负面提示词", "value": ""},
+        )
+
+
+def _rule_lora_precision(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    checkpoint = str((spec.get("model") or {}).get("checkpoint") or "").lower()
+    low_precision = any(token in checkpoint for token in ("int4", "nvfp4", "w4a8", "w4a4"))
+    if not low_precision:
+        return
+    for index, lora in enumerate((spec.get("model") or {}).get("loras") or []):
+        path = str(lora.get("path") or "").strip()
+        if not path or path == "none":
+            continue
+        if lora.get("mode") != "branch":
+            _add(
+                issues,
+                "V13_LORA_BRANCH",
+                13,
+                "block",
+                f"LoRA {path} 必须使用 branch 模式",
+                field=f"model.loras.{index}.mode",
+                hint="INT4 / NVFP4 checkpoint 的 LoRA 必须走 branch。",
+                fix={"kind": "set", "label": "改为 branch", "value": "branch"},
+            )
+
+
+def _rule_lcm_lora(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    sampling = spec.get("sampling") or {}
+    try:
+        steps = int(sampling.get("steps") or 0)
+    except (TypeError, ValueError, OverflowError):
+        steps = 0
+    loras = [
+        lora
+        for lora in (spec.get("model") or {}).get("loras") or []
+        if str(lora.get("path") or "") not in {"", "none"}
+    ]
+    if str(sampling.get("sampler") or "") == "lcm" and steps <= 6 and not loras:
+        _add(
+            issues,
+            "V14_LCM_NO_LORA",
+            14,
+            "warn",
+            "6 步 lcm 且没有挂 LoRA，质量与成功率可能偏低",
+            field="sampling.sampler",
+            hint="建议改用 25 步 euler，或挂载适配 LoRA。",
+            fix={"kind": "set", "label": "改用 euler / 25 步", "value": {"sampler": "euler", "steps": 25}},
+        )
+
+
+def _rule_quant_arch(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    if not ctx.hardware:
+        return
+    sm_arch = str((ctx.hardware.get("gpu") or {}).get("smArch") or "")
+    if not sm_arch:
+        return
+    quant = spec.get("quant") or {}
+    if sm_arch in BLACKWELL:
+        dit = str(quant.get("dit") or "").lower()
+        if dit == "w4a4" or str(quant.get("vae-video-dec") or "").lower() == "int4":
+            _add(
+                issues,
+                "V15_BLACKWELL_QUANT",
+                15,
+                "block",
+                "Blackwell 不支持 w4a4 或 vae-video-dec=int4",
+                field="quant.dit",
+                hint="Blackwell 请使用 nvfp4 / nvfp4a8；int4 解码仅 sm_86/89 支持。",
+                fix={"kind": "set", "label": "改用 nvfp4", "value": "nvfp4"},
+            )
+        return
+    values = [str(value).lower() for value in quant.values()]
+    if any(value.startswith("nvfp4") for value in values) or str(quant.get("attn") or "").lower() == "fp4":
+        _add(
+            issues,
+            "V16_NVFP4_NON_BLACKWELL",
+            16,
+            "block",
+            f"{sm_arch} 不支持 NVFP4 / attn=fp4",
+            field="quant.dit",
+            hint="NVFP4 仅 sm_120 / sm_121 可用；请改用 INT4 / INT8。",
+            fix={"kind": "set", "label": "改用 w4a8", "value": "w4a8"},
+        )
+
+
+def _rule_vram_budget(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    budget = str((spec.get("memory") or {}).get("vramBudget") or "").lower()
+    if budget not in {"6gb", "8gb"}:
+        return
+    checkpoint = str((spec.get("model") or {}).get("checkpoint") or "").lower()
+    dit = str((spec.get("quant") or {}).get("dit") or "").lower()
+    if dit in {"w4a8", "w4a4"} or any(token in checkpoint for token in ("int4", "w4a8", "w4a4")):
+        return
+    _add(
+        issues,
+        "V17_LOW_VRAM_INT4",
+        17,
+        "warn",
+        f"{budget} 预算建议使用 INT4 w4a8 checkpoint",
+        field="quant.dit",
+        hint="当前 checkpoint 可能超出预算，容易 OOM。",
+        fix={"kind": "set", "label": "改用 w4a8", "value": "w4a8"},
+    )
+
+
+def _rule_shift(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    shift = str((spec.get("sampling") or {}).get("shift") or "").strip()
+    if shift and not SHIFT_RE.match(shift):
+        _add(
+            issues,
+            "V18_SHIFT_FORMAT",
+            18,
+            "block",
+            f"shift {shift} 不是 V/A 格式",
+            field="sampling.shift",
+            hint="示例：12/3、6/3、3/3。",
+            fix={"kind": "set", "label": "改为 12/3", "value": "12/3"},
+        )
+
+
+def _rule_picture_refs(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    refs = [ref for ref in spec.get("refs") or [] if ref.get("kind") in {"image", "video"}]
+    text = str((spec.get("prompt") or {}).get("text") or "")
+    for match in PICTURE_RE.finditer(text):
+        index = int(match.group(1))
+        if index < 1 or index > len(refs):
+            _add(
+                issues,
+                "V19_PICTURE_RANGE",
+                19,
+                "block",
+                f"提示词引用了 <Picture {index}>，但只有 {len(refs)} 个图片/视频槽",
+                field="prompt.text",
+                hint="删除越界引用，或补充素材槽。",
+            )
+
+
+def _rule_prompt_sections(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    if not str(spec.get("mode") or "").startswith("ref2va"):
+        return
+    text = str((spec.get("prompt") or {}).get("text") or "")
+    present = sum(1 for section in SIX_SECTIONS if section in text)
+    if len(text) < 200 or present < 3:
+        _add(
+            issues,
+            "V20_PROMPT_SECTIONS",
+            20,
+            "warn",
+            "Ref2VA 提示词过短或缺少六段结构",
+            field="prompt.text",
+            hint="短提示词容易被 guide 视频覆盖；建议使用六段式模板。",
+            fix={"kind": "set", "label": "插入六段骨架", "value": "\n".join(f"{name}: " for name in SIX_SECTIONS)},
+        )
+
+
+def _rule_dialogue(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    text = str((spec.get("prompt") or {}).get("text") or "")
+    audio_mode = str((spec.get("audio") or {}).get("mode") or "none")
+    if audio_mode in {"forced", "generate"} and DIALOGUE_RE.search(text) and "<d>" not in text:
+        _add(
+            issues,
+            "V21_DIALOGUE_TAGS",
+            21,
+            "warn",
+            "提示词包含说话/唱歌描述，但没有 <d>[语言] … </d> 台词标签",
+            field="prompt.text",
+            hint="没有台词标签时音频可能生成乱码。",
+        )
+
+
+def _rule_models(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    for item in missing_models(spec, ctx.models):
+        _add(
+            issues,
+            "V22_MODEL_MISSING",
+            22,
+            "block",
+            f"缺少模型文件：{item['label'] or item['value']}",
+            field=item["field"],
+            hint=f"角色：{item['role']}",
+            fix={
+                "kind": "openSettings",
+                "label": "打开模型路径设置",
+                "route": "#/settings/paths",
+            },
+        )
+
+
+def _estimate_bytes(spec: dict[str, Any]) -> int:
+    out = spec.get("output") or {}
+    try:
+        frames = int(out.get("frames") or 1)
+    except (TypeError, ValueError, OverflowError):
+        frames = 1
+    if frames == 1:
+        return 20 * 1024**2
+    return int(max(10 * 1024**2, frames / 24.0 * 2 * 1024**2))
+
+
+def _writable(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=str(path), prefix=".tela-probe-", delete=True):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def _rule_output_dir(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    raw = str((spec.get("output") or {}).get("dir") or "").strip()
+    if raw:
+        try:
+            target: Path | None = Path(raw).expanduser()
+        except (OSError, ValueError, RuntimeError):
+            _add(
+                issues,
+                "V23_OUTPUT_DIR",
+                23,
+                "block",
+                "输出目录路径无效",
+                field="output.dir",
+                hint="换一个当前用户可写的目录。",
+                fix={"kind": "openSettings", "label": "更换输出目录", "route": "#/settings/paths"},
+            )
+            return
+    else:
+        target = ctx.output_dir
+    if target is None:
+        return
+    if not _writable(target):
+        _add(
+            issues,
+            "V23_OUTPUT_DIR",
+            23,
+            "block",
+            "输出目录不可写",
+            field="output.dir",
+            hint="换一个当前用户可写的目录。",
+            fix={"kind": "openSettings", "label": "更换输出目录", "route": "#/settings/paths"},
+        )
+        return
+    try:
+        usage = shutil.disk_usage(target)
+    except (OSError, ValueError):
+        return
+    estimate = _estimate_bytes(spec)
+    if usage.free < estimate:
+        _add(
+            issues,
+            "V23_OUTPUT_DIR",
+            23,
+            "block",
+            f"磁盘剩余空间不足（需要约 {estimate // (1024**2)} MB）",
+            field="output.dir",
+            hint="清理磁盘或更换输出目录。",
+        )
+    elif usage.free < 2 * 1024**3:
+        _add(
+            issues,
+            "V23_OUTPUT_DIR",
+            23,
+            "warn",
+            "磁盘剩余空间低于 2 GB",
+            field="output.dir",
+            hint="长视频可能写满磁盘。",
+        )
+
+
+def _rule_window(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    memory = spec.get("memory") or {}
+    try:
+        frames = int(memory.get("windowFrames") or 0)
+        overlap = int(memory.get("windowOverlap") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return
+    if frames > 0 and overlap >= frames:
+        _add(
+            issues,
+            "V24_WINDOW_OVERLAP",
+            24,
+            "block",
+            "window-overlap 必须小于 window-frames",
+            field="memory.windowOverlap",
+            hint=f"当前 window-frames={frames}，overlap={overlap}。",
+            fix={"kind": "set", "label": "改为 1/3 窗口", "value": max(0, frames // 3)},
+        )
+
+
+def _rule_long_video(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    out = spec.get("output") or {}
+    memory = spec.get("memory") or {}
+    try:
+        frames = int(out.get("frames") or 1)
+        window = int(memory.get("windowFrames") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return
+    budget = str(memory.get("vramBudget") or "auto")
+    if frames > 209 and window == 0 and budget in {"", "auto"}:
+        _add(
+            issues,
+            "V25_LONG_VIDEO_VRAM",
+            25,
+            "warn",
+            f"{frames} 帧长视频未开窗，显存风险较高",
+            field="memory.windowFrames",
+            hint="建议设置 window-frames / overlap，或选择 6–12 GB 预算。",
+            fix={"kind": "set", "label": "启用 warmup:4:5 窗口", "value": 141},
+        )
+
+
+def _rule_serve(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    if not ctx.serve_running:
+        return
+    _add(
+        issues,
+        "V26_SERVE_RUNNING",
+        26,
+        "warn",
+        "tela serve 正在运行，本地渲染会争抢显存",
+        field="engine.version",
+        hint="建议先停止 serve，或改为调用 serve API。",
+        fix={"kind": "switchMode", "label": "查看服务", "route": "#/serve"},
+    )
+
+
+def _rule_flags(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    if not ctx.capabilities:
+        return
+    flags = set(ctx.capabilities.get("flags") or [])
+    if not flags:
+        return
+    allowed = flags | {"--checkpoint"} | set(ctx.extra_allowed_flags)
+    try:
+        args = build_args(
+            spec,
+            prompt_path="<preview>/prompt.txt",
+            negative_path="<preview>/prompt-neg.txt",
+        )
+    except (TypeError, ValueError, OverflowError):
+        # ``build_args`` is meant to be total, but validation must never crash a
+        # request because a passthrough section was malformed.
+        return
+    missing = sorted(
+        {
+            token
+            for token in args
+            if token.startswith("--") and token not in allowed and token not in HIDDEN_FLAGS
+        }
+    )
+    for flag in missing:
+        _add(
+            issues,
+            "V27_FLAG_UNSUPPORTED",
+            27,
+            "block",
+            f"当前引擎不支持参数 {flag}",
+            field="engine.version",
+            hint="升级 tela，或在参数面板移除该选项。",
+        )
