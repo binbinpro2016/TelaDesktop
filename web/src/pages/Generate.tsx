@@ -34,7 +34,6 @@ export function GeneratePage({
   const dirty = useWorkbench((state) => state.dirty);
   const title = useWorkbench((state) => state.title);
   const setSpec = useWorkbench((state) => state.setSpec);
-  const adoptSpec = useWorkbench((state) => state.adoptSpec);
   const loadDraft = useWorkbench((state) => state.loadDraft);
   const startNew = useWorkbench((state) => state.startNew);
   const markSaved = useWorkbench((state) => state.markSaved);
@@ -91,15 +90,19 @@ export function GeneratePage({
   }, [validation.data]);
 
   // -- adopt server-side snapping exactly once per distinct result -----
+  // Only adopt when the result describes the *current* spec; otherwise a
+  // response for the previous debounce window would revert what the user is
+  // typing right now. Adopting marks the draft dirty so the snapped values
+  // are persisted by autosave.
   useEffect(() => {
     const normalized = validation.data?.spec;
-    if (!normalized || !spec) return;
+    if (!normalized || !spec || !debounced || specKey(debounced) !== specKey(spec)) return;
     const incoming = specKey(normalized);
     if (incoming === specKey(spec)) return;
     if (adoptedRef.current === incoming) return;
     adoptedRef.current = incoming;
-    adoptSpec(normalized);
-  }, [adoptSpec, spec, validation.data]);
+    setSpec(normalized);
+  }, [debounced, setSpec, spec, validation.data]);
 
   // -- autosave: 1.2s after the last edit ------------------------------
   const save = useMutation({

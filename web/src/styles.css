@@ -4230,6 +4230,21 @@ html[data-reduce-motion="true"] *::after {
   border-color: var(--danger-border);
 }
 
+.workbench-inline-issues .card-body {
+  gap: 8px;
+  align-items: flex-start;
+}
+
+/* Small utilities the workbench relies on. */
+.compact {
+  height: 26px;
+  font-size: 11px;
+}
+
+.mt-2 {
+  margin-top: 8px;
+}
+
 .is-flash {
   animation: field-flash 1.5s ease;
   outline: 2px solid var(--accent-border);

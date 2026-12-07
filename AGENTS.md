@@ -6,7 +6,7 @@
 2. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
 3. `features.md` —— 产品功能清单与 MVP 边界。
 
-当前仓库处于 **M1-A（后端权威层）**，已具备 Spec 归一化、模型扫描、命令构建、27 条硬约束校验与只读 API；生成工作台、JobRunner、队列、作品库、结果预览等仍属于后续 Phase B–D，相关页面仍是占位页，后端也还没有 SQLite / JobRunner。不要把这些后续能力描述成已实现。
+当前仓库处于 **M1-B（生成工作台）**：在 M1-A 的后端权威层之上，已交付 `#/generate` 工作台（模式选择、素材槽、六段式提示词、参数面板、校验 UX、命令预览、草稿自动保存）与配套的草稿 / 素材 API。**还没有** JobRunner、队列、作品库、结果预览与 SQLite —— 出片、取消、日志属于 M1-C，作品索引属于 M1-D；不要把这些描述成已实现。`开始生成` 按钮是禁用的。
 
 ---
 
@@ -21,15 +21,16 @@
   - 设置、路径选择、诊断包、日志查看、首次启动向导。
   - PyInstaller onedir + NSIS 安装包；可选内置 tela 引擎；卸载保留用户数据。
   - M1-A：Spec 归一化、模型扫描、命令构建、27 条硬约束校验与只读 API（`/api/spec/*`、`/api/validate`、`/api/command/preview`、`/api/models*`）。
+  - M1-B：`#/generate` 工作台（模式卡片、素材槽与排序、六段式/纯文本双向同步编辑器、参数面板、分级校验与一键修复、命令预览、草稿自动保存），以及 `/api/specs*`（草稿）、`/api/media/probe`、`/api/media/preview`（白名单媒体流）。
 - 验证状态（最近一次）：
-  - `python -m pytest -q`：**147 passed**。
+  - `python -m pytest -q`：**181 passed**。
   - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
   - PyInstaller 冒烟、安装/卸载、假引擎升级/回滚已人工验证。
-- 产物：
+- 产物（M1-B 后未重新打包，仍为 M1-A 时期产物）：
   - `dist\TelaStudio\TelaStudio.exe` —— 免安装目录版。
   - `dist\TelaStudio-Setup-0.1.0.exe` —— NSIS 安装包。
   - `F:\TelaStudio-发布\TelaStudio-Setup-0.1.0.exe` —— 工作区外的发布副本。
-- **当前目录是 git 仓库。** M1-A 已合入 `main`；后续 Phase B 等另开分支。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
+- **当前目录是 git 仓库。** M1-A 已在 `main`，M1-B 以 `M1-B:` 前缀提交在 `main` 之上。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
 
 ---
@@ -58,6 +59,8 @@ app/                     Python 后端
   models.py              模型根扫描、角色分组、精度推断、缺失文件检测
   command.py             Spec → tela argv、命令预览与 .ps1/.bat 格式化
   validate.py            27 条硬约束规则、Issue 分级与修复建议
+  drafts.py              草稿存储（config/specs/<id>.json）：id 校验、原子写、列表
+  media.py               素材探测（图片头解析 / ffprobe 时长）与媒体预览白名单
   engine.py              引擎发现/下载/校验/解压/落位/激活/回滚/删除/doctor
   services.py            后台安装线程、进度状态机、SSE 事件
   events.py              线程安全事件总线 + SSE 流（心跳/重放）
@@ -71,13 +74,15 @@ app/                     Python 后端
 tests/                   pytest；假 tela.exe，不依赖 GPU/真实引擎
 web/                     React + TypeScript 前端
   src/App.tsx            QueryClient、首屏 bootstrap、路由分发、Onboarding
-  src/pages/             Overview / Settings / Soon 占位
+  src/pages/             Overview / Generate（工作台）/ Settings / Soon 占位
   src/components/        AppShell、Sidebar、TopBar、Toaster、设置分区
+  src/components/workbench/  模式选择器、素材槽、提示词编辑器、参数面板、IssueList、命令预览、草稿条
   src/lib/api.ts         fetch 封装与 ApiError
-  src/lib/queries.ts     TanStack Query hooks
+  src/lib/queries.ts     TanStack Query hooks（含 useValidation / useCommandPreview）
+  src/lib/spec.ts        Spec 路径读写、六段式解析/序列化、帧数与尺寸吸附镜像
   src/lib/useEvents.ts   EventSource + SSE 事件到 store/query 的桥接
   src/lib/router.ts      手写 hash 路由
-  src/stores/            Zustand：ui / live / toasts
+  src/stores/            Zustand：ui / live / toasts / workbench
   src/styles.css         Tailwind v4 + 设计令牌 + 全局样式
 installer/               installer.nsi、LICENSE、version_info.txt 模板
 build.ps1                前端 → PyInstaller → 冒烟 → NSIS 流水线
@@ -93,8 +98,9 @@ README.md                用户向说明、命令、API 表、排障
 手写 hash 路由，不要引入 React Router：
 
 - `#/` → 总览
+- `#/generate` → 生成工作台（模式 / 素材 / 提示词 / 参数 / 校验 / 命令预览 / 草稿）
 - `#/settings` 或 `#/settings/<tab>` → 设置；tab 为 `general`、`paths`、`engine`、`appearance`、`diagnostics`、`about`
-- `#/soon/<key>` → M1–M6 占位页（`generate`、`queue`、`library`、`assets`、`tools`、`serve`）
+- `#/soon/<key>` → 尚未实现功能的占位页（`queue`、`library`、`assets`、`tools`、`serve`）
 - 其他 → 404 页
 
 ---
@@ -292,9 +298,12 @@ engines/tela/
 ## 7. 前端约定
 
 - 使用 `web/src/lib/api.ts` 的 `request()`，不要直接写散落的 `fetch`；错误统一为 `ApiError`，界面展示 `message` + `detail`。
-- 服务端状态用 TanStack Query（`lib/queries.ts`）；UI 状态用 Zustand（`stores/ui.ts`）；实时安装状态用 `stores/live.ts`。
-- 新增页面先接入 `App.tsx` 的 `Route` 与 `Sidebar`；M0 中未实现的功能继续放 `SoonPage`，不要伪造已实现功能。
+- 服务端状态用 TanStack Query（`lib/queries.ts`）；UI 状态用 Zustand（`stores/ui.ts`）；实时安装状态用 `stores/live.ts`；工作台草稿状态用 `stores/workbench.ts`。
+- 新增页面先接入 `App.tsx` 的 `Route` 与 `Sidebar`；未实现的功能继续放 `SoonPage`，不要伪造已实现功能。
 - 路由是 hash 路由；不要引入 React Router，也不要依赖服务端 history fallback。
+- **Spec 是工作台唯一事实来源**：所有控件只改 `Spec`，校验与命令一律走 `/api/validate`、`/api/command/preview`；不要在 `web/src/lib/spec.ts` 里复制校验规则（`nearestGrid` / `nearest32` 只用于输入时的预览提示，权威值来自后端）。
+- 后端自动吸附的结果要**整体采纳**（`setSpec`），不要在前端二次改写；采纳会标记草稿 dirty 并由自动保存落盘。
+- 素材预览必须走 `api.mediaUrl()`（`/api/media/preview`），不要直接把本地绝对路径塞进 `<img src>`；后端的白名单只放行允许根、原生选择框选过的路径和已保存草稿引用的路径。
 - 样式使用 `styles.css` 中的设计令牌/类名与 Tailwind v4；保持深色电影感 + 琥珀强调色；正文密度按桌面工具（约 13px）而不是移动端 16px。
 - 图标统一用 `lucide-react`；不要用 emoji 当结构图标；不要引入 MUI/AntD 等重型 UI 套件。
 - 可访问性：Radix 组件、`aria-*`、键盘焦点、Tooltip；新增交互不要只靠 hover。
@@ -313,7 +322,7 @@ python -m pytest -q
 
 - 不需要 GPU、真实 600 MB 引擎或网络。
 - `tests/conftest.py` 用 `make_engine_zip()` 生成带假 `tela.exe` 的 release 结构；monkeypatch `run_capture`，让 `--version` 读取假 exe 里的版本标记。
-- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、27 条校验规则、Spec/模型/校验/命令 API。
+- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、27 条校验规则、Spec/模型/校验/命令 API；M1-B 另含草稿存储（id 校验、体积上限、损坏容忍、往返）、媒体探测（PNG/JPEG/GIF/BMP 头解析、缺失/未知类型）、预览白名单（允许根、原生选择记忆、跨根拒绝、草稿引用回灌）、草稿与媒体 API。
 
 改引擎安装逻辑时，至少补：
 
@@ -349,8 +358,10 @@ pnpm build
 ## 9. 已知缺口 / 易踩坑
 
 - `settings.engine.keepZip` 目前只是设置结构里的字段，**没有接到** `EngineManager`；实际生效的是环境变量 `TELA_KEEP_ENGINE_ZIP=1`。若要接线，把设置传入引擎层并补测试。
-- `design.md` 中的 SQLite、JobRunner、Downloader、ModelManager、ServeManager、Vitest、Playwright、ruff 等是 M1+ 目标；M1-A 代码里仍没有这些模块或配置，Phase C 才引入 JobRunner/SQLite。
-- 当前是 git 仓库，`main` 已包含 M1-A；不要假设可以随意 `git checkout` 回滚未提交改动。
+- `design.md` 中的 SQLite、JobRunner、Downloader、ModelManager、ServeManager、Vitest、Playwright、ruff 等是 M1+ 目标；M1-A/B 代码里仍没有这些模块或配置，Phase C 才引入 JobRunner/SQLite。
+- M1-B 的工作台**不能出片**：`开始生成` 是禁用的，`Ctrl+Enter` 只做提示；`.ps1`/`.bat` 导出还没接写文件端点（只能复制）。这些留给 M1-C。
+- 素材拖放导入未实现：WebView2 的 HTML5 drop 拿不到真实本地路径，本阶段统一走原生选择对话框。
+- 当前是 git 仓库，`main` 已包含 M1-A 与 M1-B；不要假设可以随意 `git checkout` 回滚未提交改动。
 - `dist\` 中的 exe/安装包是上次构建的产物；源码或 `web/dist` 改动后不会自动更新。
 - 构建时如果 `dist\TelaStudio\logs\*.log` 被运行中的实例占用，`Remove-Item` 会失败；先关闭应用。
 - 真实引擎更新可能被杀毒软件/索引服务短暂锁定文件；当前实现会重试并保留缓存，但不要因此跳过错误处理。
