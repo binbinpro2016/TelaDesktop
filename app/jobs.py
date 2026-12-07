@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     mode TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT '',
+    created_epoch REAL,
     started_at TEXT,
     finished_at TEXT,
     duration_s REAL,
@@ -53,8 +54,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     spec_json TEXT,
     argv_json TEXT
 );
-CREATE INDEX IF NOT EXISTS jobs_status_created ON jobs (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS jobs_status_created ON jobs (status, created_epoch DESC);
 """
+
+# Columns added after the first M1-C build. Missing ones are added on open so an
+# older index file keeps working.
+_MIGRATIONS: tuple[tuple[str, str], ...] = (("created_epoch", "REAL"),)
 
 
 class JobError(ValueError):
@@ -133,10 +138,18 @@ class JobStore:
             # A deleted index file must not break queries: sqlite would create an
             # empty database with no tables, so ensure the schema on every open.
             conn.executescript(_SCHEMA)
+            self._migrate(conn)
             yield conn
             conn.commit()
         finally:
             conn.close()
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+        for name, kind in _MIGRATIONS:
+            if name not in existing:
+                conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
 
     def _init_db(self) -> None:
         with self._lock, self._db() as conn:
@@ -178,6 +191,7 @@ class JobStore:
             (assets / "prompt-neg.txt").write_text(negative, encoding="utf-8")
 
         created = now_iso()
+        created_epoch = time.time()
         snapshot: dict[str, Any] = {
             "schema": 1,
             "id": job_id,
@@ -185,6 +199,7 @@ class JobStore:
             "mode": str(spec.get("mode") or ""),
             "title": (title or "").strip() or str(spec.get("mode") or "render"),
             "createdAt": created,
+            "createdEpoch": created_epoch,
             "startedAt": None,
             "finishedAt": None,
             "durationS": None,
@@ -203,14 +218,15 @@ class JobStore:
         self._log_path(job_id).touch(exist_ok=True)
         with self._lock, self._db() as conn:
             conn.execute(
-                "INSERT INTO jobs (id, status, mode, title, created_at, output_path, spec_json, argv_json)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO jobs (id, status, mode, title, created_at, created_epoch, output_path, spec_json, argv_json)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     job_id,
                     "queued",
                     snapshot["mode"],
                     snapshot["title"],
                     created,
+                    created_epoch,
                     output_path or "",
                     json.dumps(spec, ensure_ascii=False),
                     json.dumps(list(argv or []), ensure_ascii=False),
@@ -237,12 +253,13 @@ class JobStore:
         with self._lock, self._db() as conn:
             if status:
                 cursor = conn.execute(
-                    "SELECT * FROM jobs WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT ?",
+                    "SELECT * FROM jobs WHERE status = ? ORDER BY created_epoch DESC, created_at DESC, id DESC LIMIT ?",
                     (status, limit),
                 )
             else:
                 cursor = conn.execute(
-                    "SELECT * FROM jobs ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)
+                    "SELECT * FROM jobs ORDER BY created_epoch DESC, created_at DESC, id DESC LIMIT ?",
+                    (limit,),
                 )
             rows = [dict(row) for row in cursor.fetchall()]
 
@@ -275,7 +292,9 @@ class JobStore:
             for item in items:
                 unique.setdefault(item["id"], item)
             items = list(unique.values())
-        items.sort(key=lambda item: (item.get("createdAt") or "", item["id"]), reverse=True)
+        # Newest first. Jobs created in the same second would otherwise fall back
+        # to comparing random uuid suffixes, which is not stable.
+        items.sort(key=lambda item: (item.get("createdEpoch") or 0.0, item.get("createdAt") or "", item["id"]), reverse=True)
         return items[:limit]
 
     # -- mutations -------------------------------------------------------
@@ -487,12 +506,17 @@ class JobStore:
 
     # -- serialization ---------------------------------------------------
     def _public(self, snapshot: dict[str, Any], *, include_spec: bool) -> dict[str, Any]:
+        created_at = snapshot.get("createdAt") or ""
+        created_epoch = snapshot.get("createdEpoch")
+        if not isinstance(created_epoch, (int, float)):
+            created_epoch = _epoch_of(created_at)
         data: dict[str, Any] = {
             "id": snapshot.get("id"),
             "status": snapshot.get("status") or "queued",
             "mode": snapshot.get("mode") or "",
             "title": snapshot.get("title") or "",
-            "createdAt": snapshot.get("createdAt") or "",
+            "createdAt": created_at,
+            "createdEpoch": created_epoch,
             "startedAt": snapshot.get("startedAt"),
             "finishedAt": snapshot.get("finishedAt"),
             "durationS": snapshot.get("durationS"),
@@ -521,6 +545,7 @@ class JobStore:
             "mode": row.get("mode") or "",
             "title": row.get("title") or "",
             "createdAt": row.get("created_at") or "",
+            "createdEpoch": row.get("created_epoch") or _epoch_of(row.get("created_at")),
             "startedAt": row.get("started_at"),
             "finishedAt": row.get("finished_at"),
             "durationS": row.get("duration_s"),
@@ -532,6 +557,13 @@ class JobStore:
             "error": error,
             "progress": None,
         }
+
+
+def _epoch_of(created_at: Any) -> float:
+    try:
+        return time.mktime(time.strptime(str(created_at or ""), "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, OverflowError):
+        return 0.0
 
 
 def _duration(started_at: Any, created_at: Any) -> float | None:

@@ -77,6 +77,16 @@ def test_list_filters_and_orders(tmp_path: Path) -> None:
     assert store.list(status="running") == []
 
 
+def test_order_is_stable_within_one_second(tmp_path: Path) -> None:
+    """Jobs created in the same second must still sort newest-first."""
+    store = _store(tmp_path)
+    created = [store.create(_spec(), title=str(index), argv=[], display="") for index in range(5)]
+    listed = store.list()
+    assert [item["id"] for item in listed] == [job["id"] for job in reversed(created)]
+    # Repeated calls must not flip the order.
+    assert [item["id"] for item in store.list()] == [item["id"] for item in listed]
+
+
 def test_list_omits_heavy_fields(tmp_path: Path) -> None:
     store = _store(tmp_path)
     store.create(_spec(), title="a", argv=["render", "--x"], display="d")
