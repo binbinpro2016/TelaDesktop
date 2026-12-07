@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,25 @@ def _number(value: Any) -> str:
     return f"{number:g}"
 
 
+def _safe_int(value: Any, default: int | None = None) -> int | None:
+    """Best-effort int for untrusted spec values; never raises."""
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _safe_float(value: Any) -> float | None:
+    """Best-effort finite float for untrusted spec values; never raises."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def format_ref(ref: dict[str, Any]) -> str:
     path = str(ref.get("path") or "")
     size = str(ref.get("sizeExpr") or "").strip()
@@ -56,9 +76,12 @@ def format_lora(lora: dict[str, Any]) -> str:
     mode = str(lora.get("mode") or "").strip()
     strength = lora.get("strength")
     if mode:
-        return f"{path}:{_number(1.0 if strength is None else strength)}:{mode}"
-    if strength is not None and float(strength) != 1.0:
-        return f"{path}:{_number(strength)}"
+        numeric = 1.0 if strength is None else _safe_float(strength)
+        return f"{path}:{_number(1.0 if numeric is None else numeric)}:{mode}"
+    if strength is not None:
+        numeric = _safe_float(strength)
+        if numeric is not None and numeric != 1.0:
+            return f"{path}:{_number(numeric)}"
     return path
 
 
@@ -67,9 +90,14 @@ def format_refmod(item: dict[str, Any]) -> str:
     strength = item.get("strength")
     copies = item.get("copies")
     if copies is not None:
-        return f"{ref}:{_number(1.0 if strength is None else strength)}:{int(copies)}"
+        safe_copies = _safe_int(copies)
+        if safe_copies is not None:
+            numeric = 1.0 if strength is None else _safe_float(strength)
+            return f"{ref}:{_number(1.0 if numeric is None else numeric)}:{safe_copies}"
     if strength is not None:
-        return f"{ref}:{_number(strength)}"
+        numeric = _safe_float(strength)
+        if numeric is not None:
+            return f"{ref}:{_number(numeric)}"
     return ref
 
 
@@ -81,9 +109,13 @@ def format_mask(inpaint: dict[str, Any]) -> str:
     if inpaint.get("invert"):
         modifiers.append("invert")
     if inpaint.get("grow") is not None:
-        modifiers.append(f"grow={int(inpaint['grow'])}")
+        grow = _safe_int(inpaint.get("grow"))
+        if grow is not None:
+            modifiers.append(f"grow={grow}")
     if inpaint.get("feather") is not None:
-        modifiers.append(f"feather={int(inpaint['feather'])}")
+        feather = _safe_int(inpaint.get("feather"))
+        if feather is not None:
+            modifiers.append(f"feather={feather}")
     return mask + "".join(f":{modifier}" for modifier in modifiers)
 
 

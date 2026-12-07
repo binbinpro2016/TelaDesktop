@@ -5,6 +5,7 @@ from app.command import (
     format_command_line,
     format_lora,
     format_mask,
+    format_refmod,
     preview_command,
 )
 from app.spec import prepare_spec
@@ -114,6 +115,40 @@ def test_format_mask_order_is_fixed() -> None:
     assert (
         format_mask({"mask": "m.png", "invert": True, "grow": 8, "feather": 12})
         == "m.png:invert:grow=8:feather=12"
+    )
+
+
+def test_format_mask_omits_invalid_modifiers() -> None:
+    assert format_mask({"mask": "m.png", "grow": "abc", "feather": "x"}) == "m.png"
+
+
+def test_format_mask_keeps_valid_modifier_next_to_invalid() -> None:
+    assert format_mask({"mask": "m.png", "grow": 8, "feather": "x"}) == "m.png:grow=8"
+
+
+def test_malformed_mask_survives_end_to_end() -> None:
+    spec, _ = prepare_spec(
+        {
+            "mode": "inpaint",
+            "inpaint": {"canvas": "c.png", "mask": "m.png", "grow": "abc"},
+        }
+    )
+    args = build_args(spec, prompt_path="p")
+    assert args[args.index("--mask") + 1] == "m.png"
+
+
+def test_format_refmod_invalid_copies_falls_back() -> None:
+    assert format_refmod({"ref": "a.png", "strength": 0.8, "copies": "abc"}) == "a.png:0.8"
+
+
+def test_format_lora_invalid_strength_is_omitted() -> None:
+    assert format_lora({"path": "a.safetensors", "strength": "abc"}) == "a.safetensors"
+
+
+def test_format_lora_invalid_strength_with_mode_uses_default() -> None:
+    assert (
+        format_lora({"path": "a.safetensors", "strength": "abc", "mode": "branch"})
+        == "a.safetensors:1:branch"
     )
 
 
