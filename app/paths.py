@@ -105,6 +105,14 @@ def logs_dir() -> Path:
     return data_root() / "logs"
 
 
+def jobs_dir() -> Path:
+    return data_root() / "jobs"
+
+
+def jobs_index_path() -> Path:
+    return data_root() / "jobs" / "index.sqlite3"
+
+
 def webview_data_dir() -> Path:
     return data_root() / "webview"
 
@@ -155,6 +163,7 @@ def ensure_runtime_dirs() -> None:
         engine_downloads_dir(),
         engine_staging_dir(),
         engine_trash_dir(),
+        jobs_dir(),
     ):
         p.mkdir(parents=True, exist_ok=True)
 
