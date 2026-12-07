@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,14 @@ SPEC_VERSION = 1
 FRAME_STEP = 17
 FRAME_BASE = 5
 DIM_STEP = 32
+
+# Sane upper bounds for values that may arrive from untrusted JSON. They keep
+# issue messages, argv and later serialization steps away from multi-thousand
+# digit integers while staying far above any realistic render request.
+MAX_FRAMES = 100_000
+MAX_DIMENSION = 65_536
+MAX_SEED = 2**31 - 1
+MAX_CRF = 63
 
 MODE_IDS: tuple[str, ...] = (
     "ref2va-swap",
@@ -138,6 +147,8 @@ _VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 _AUDIO_EXTS = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
 _SIZE_RE = re.compile(r"^\s*(\d+)\s*[xX*]\s*(\d+)\s*$")
 _LOW_PRECISION = ("int4", "nvfp4", "w4a8", "w4a4")
+_AUDIO_MODES = frozenset({"forced", "generate", "none", "file"})
+_LORA_MODES = frozenset({"fold", "branch", "ref", "none"})
 
 QUANT_PARTS = (
     "dit",
@@ -193,43 +204,91 @@ def infer_kind(path: str) -> str:
     return "image"
 
 
-def snap_frames(value: Any) -> int:
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: Any, *, wrap_scalar: bool = False) -> list[Any]:
+    """Return a list only for real lists (optionally one string/dict).
+
+    Untrusted JSON may contain any scalar where a list is expected; iterating
+    those directly would raise ``TypeError`` or walk strings character by
+    character.
+    """
+    if isinstance(value, list):
+        return value
+    if wrap_scalar and isinstance(value, (str, dict)):
+        return [value]
+    return []
+
+
+def _as_str(value: Any, default: str) -> str:
+    if value is None:
+        return default
     try:
-        frames = int(value)
-    except (TypeError, ValueError):
-        frames = FRAME_BASE
+        text = str(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return text or default
+
+
+def _as_int(value: Any, default: int) -> int:
+    if isinstance(value, float) and not math.isfinite(value):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _as_float(value: Any, default: float) -> float:
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return result if math.isfinite(result) else default
+
+
+def snap_frames(value: Any) -> int:
+    frames = _as_int(value, FRAME_BASE)
     if frames <= 1:
         return 1
     if frames < FRAME_BASE:
         return FRAME_BASE
-    steps = round((frames - FRAME_BASE) / FRAME_STEP)
-    return FRAME_STEP * max(0, steps) + FRAME_BASE
+    frames = min(frames, MAX_FRAMES)
+    # Integer arithmetic keeps absurd ints from overflowing a float division.
+    steps = (frames - FRAME_BASE + FRAME_STEP // 2) // FRAME_STEP
+    snapped = FRAME_STEP * max(0, steps) + FRAME_BASE
+    if snapped > MAX_FRAMES:
+        snapped = FRAME_STEP * ((MAX_FRAMES - FRAME_BASE) // FRAME_STEP) + FRAME_BASE
+    return snapped
 
 
 def is_valid_frames(value: Any) -> bool:
     try:
         frames = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     return frames == 1 or (frames >= FRAME_BASE and (frames - FRAME_BASE) % FRAME_STEP == 0)
 
 
 def snap_dimension(value: Any) -> int:
-    try:
-        size = int(value)
-    except (TypeError, ValueError):
+    size = _as_int(value, DIM_STEP)
+    if size <= DIM_STEP:
         return DIM_STEP
+    size = min(size, MAX_DIMENSION)
     # Round half up rather than Python's banker's rounding: 1296 (exactly
     # halfway between 1280 and 1312) must snap to 1312, matching the CLI's
     # "nearest 32 multiple, ties go up" behaviour.
     steps = (size + DIM_STEP // 2) // DIM_STEP
-    return max(DIM_STEP, steps * DIM_STEP)
+    return max(DIM_STEP, min(MAX_DIMENSION, steps * DIM_STEP))
 
 
-def normalize_size_expr(value: str) -> str:
-    match = _SIZE_RE.match(value or "")
+def normalize_size_expr(value: Any) -> str:
+    text = _as_str(value, "")
+    match = _SIZE_RE.match(text)
     if not match:
-        return str(value or "").strip()
+        return text.strip()
     return f"{snap_dimension(match.group(1))}x{snap_dimension(match.group(2))}"
 
 
@@ -240,20 +299,6 @@ def _merge(base: Any, patch: Any) -> Any:
             result[key] = _merge(result[key], value) if key in result else copy.deepcopy(value)
         return result
     return copy.deepcopy(patch)
-
-
-def _as_int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _as_float(value: Any, default: float) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
 
 
 def _is_low_precision(name: str) -> bool:
@@ -311,7 +356,8 @@ def default_spec(mode: str = "ref2va-swap") -> dict[str, Any]:
     spec = _base_spec()
     spec["mode"] = mode
     if mode in IMAGE_MODES:
-        spec["output"].update({"frames": 1, "size": "3552x4736"})
+        size = "3552x4736" if mode == "image-16mp" else "2496x2496"
+        spec["output"].update({"frames": 1, "size": size})
         spec["sampling"].update({"sampler": "euler", "steps": 25, "cfg": 1.0, "shift": "3/3"})
         spec["audio"] = {"mode": "none", "path": ""}
         spec["model"]["imageVae"] = "auto"
@@ -338,20 +384,20 @@ def default_spec(mode: str = "ref2va-swap") -> dict[str, Any]:
 
 def _normalize_loras(value: Any) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
-    for item in value or []:
+    for item in _as_list(value, wrap_scalar=True):
         if isinstance(item, str):
             item = {"path": item}
         if not isinstance(item, dict):
             continue
-        path = str(item.get("path") or "").strip()
+        path = _as_str(item.get("path"), "").strip()
         if not path:
             continue
         lora: dict[str, Any] = {"path": path}
         if item.get("strength") is not None:
             lora["strength"] = _as_float(item.get("strength"), 1.0)
-        mode = str(item.get("mode") or "").strip()
-        if mode in {"fold", "branch", "ref", "none"}:
-            lora["mode"] = mode
+        lora_mode = _as_str(item.get("mode"), "").strip()
+        if lora_mode in _LORA_MODES:
+            lora["mode"] = lora_mode
         result.append(lora)
     return result
 
@@ -360,22 +406,24 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Merge defaults, coerce types, snap frames/dimensions, and return notices."""
     if not isinstance(raw, dict):
         raise SpecError("spec 必须是 JSON 对象")
-    mode = str(raw.get("mode") or "ref2va-swap").strip()
-    spec = _merge(default_spec(mode), raw)
+    mode = _as_str(raw.get("mode"), "ref2va-swap").strip() or "ref2va-swap"
+    defaults = default_spec(mode)
+    spec = _merge(defaults, raw)
     issues: list[dict[str, Any]] = []
     spec["specVersion"] = SPEC_VERSION
     spec["mode"] = mode
 
-    engine = spec.get("engine") if isinstance(spec.get("engine"), dict) else {}
-    spec["engine"] = {"version": str(engine.get("version") or "")}
+    engine = _as_dict(spec.get("engine"))
+    spec["engine"] = {"version": _as_str(engine.get("version"), "")}
 
-    model = spec.get("model") if isinstance(spec.get("model"), dict) else {}
+    model = _as_dict(spec.get("model"))
+    default_model = defaults["model"]
     spec["model"] = {
-        "checkpoint": str(model.get("checkpoint") or ""),
-        "preset": str(model.get("preset") or ""),
+        "checkpoint": _as_str(model.get("checkpoint"), default_model["checkpoint"]),
+        "preset": _as_str(model.get("preset"), default_model["preset"]),
         "loras": _normalize_loras(model.get("loras")),
-        "dwdAdapter": str(model.get("dwdAdapter") or ""),
-        "imageVae": str(model.get("imageVae") or ""),
+        "dwdAdapter": _as_str(model.get("dwdAdapter"), default_model["dwdAdapter"]),
+        "imageVae": _as_str(model.get("imageVae"), default_model["imageVae"]),
     }
     if _is_low_precision(spec["model"]["checkpoint"]):
         for lora in spec["model"]["loras"]:
@@ -394,21 +442,23 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
                 )
 
     refs: list[dict[str, Any]] = []
-    for index, item in enumerate(spec.get("refs") or []):
+    for index, item in enumerate(_as_list(spec.get("refs"), wrap_scalar=True)):
+        if isinstance(item, str):
+            item = {"path": item}
         if not isinstance(item, dict):
             continue
-        path = str(item.get("path") or "").strip()
+        path = _as_str(item.get("path"), "").strip()
         if not path:
             continue
-        kind = str(item.get("kind") or "").strip().lower()
+        kind = _as_str(item.get("kind"), "").strip().lower()
         if kind not in {"image", "video", "audio"}:
             kind = infer_kind(path)
         ref: dict[str, Any] = {
-            "id": str(item.get("id") or f"r{index + 1}"),
+            "id": _as_str(item.get("id"), f"r{index + 1}"),
             "kind": kind,
             "path": path,
         }
-        size_expr = str(item.get("sizeExpr") or "").strip()
+        size_expr = _as_str(item.get("sizeExpr"), "").strip()
         if size_expr:
             ref["sizeExpr"] = size_expr
         if item.get("pinnedIndex") is not None:
@@ -417,10 +467,12 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     spec["refs"] = refs
 
     refmods: list[dict[str, Any]] = []
-    for item in spec.get("refmods") or []:
+    for item in _as_list(spec.get("refmods"), wrap_scalar=True):
+        if isinstance(item, str):
+            item = {"ref": item}
         if not isinstance(item, dict):
             continue
-        ref = str(item.get("ref") or item.get("path") or "").strip()
+        ref = _as_str(item.get("ref") or item.get("path"), "").strip()
         if not ref:
             continue
         entry: dict[str, Any] = {"ref": ref}
@@ -431,22 +483,25 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         refmods.append(entry)
     spec["refmods"] = refmods
 
-    spec["firstFrame"] = str(spec.get("firstFrame") or "")
-    spec["lastFrame"] = str(spec.get("lastFrame") or "")
+    spec["firstFrame"] = _as_str(spec.get("firstFrame"), "")
+    spec["lastFrame"] = _as_str(spec.get("lastFrame"), "")
 
-    prompt = spec.get("prompt")
-    if isinstance(prompt, str):
-        prompt = {"text": prompt}
-    if not isinstance(prompt, dict):
-        prompt = {}
+    prompt_raw = spec.get("prompt")
+    if isinstance(prompt_raw, str):
+        prompt = {"text": prompt_raw}
+    else:
+        prompt = _as_dict(prompt_raw)
     spec["prompt"] = {
-        "text": str(prompt.get("text") or ""),
-        "negative": str(prompt.get("negative") or ""),
+        "text": _as_str(prompt.get("text"), ""),
+        "negative": _as_str(prompt.get("negative"), ""),
         "fileMode": True,
     }
 
-    out = spec.get("output") if isinstance(spec.get("output"), dict) else {}
-    frames = _as_int(out.get("frames"), 1 if mode in IMAGE_MODES else 73)
+    default_out = defaults["output"]
+    out = _as_dict(spec.get("output"))
+    default_frames = _as_int(default_out.get("frames"), 73)
+    frames = _as_int(out.get("frames"), default_frames)
+    frames = min(max(frames, 0), MAX_FRAMES)
     fixed_frames = 1 if mode in IMAGE_MODES else snap_frames(frames)
     if fixed_frames != frames:
         issues.append(
@@ -462,7 +517,8 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         )
     out["frames"] = fixed_frames
 
-    size = str(out.get("size") or "").strip()
+    default_size = _as_str(default_out.get("size"), "").strip()
+    size = _as_str(out.get("size"), "").strip() or default_size
     normalized_size = normalize_size_expr(size)
     if normalized_size != size:
         issues.append(
@@ -480,16 +536,18 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
     raw_width = _as_int(out.get("width"), 0)
     raw_height = _as_int(out.get("height"), 0)
-    if raw_width > 0 or raw_height > 0:
-        width = snap_dimension(raw_width or DIM_STEP)
-        height = snap_dimension(raw_height or DIM_STEP)
+    if raw_width > 0 and raw_height > 0:
+        width = snap_dimension(raw_width)
+        height = snap_dimension(raw_height)
         if (width, height) != (raw_width, raw_height):
+            safe_width = min(raw_width, MAX_DIMENSION)
+            safe_height = min(raw_height, MAX_DIMENSION)
             issues.append(
                 make_issue(
                     "V04_DIM_MULTIPLE",
                     4,
                     "info",
-                    f"宽高 {raw_width}x{raw_height} 已吸附到 {width}x{height}",
+                    f"宽高 {safe_width}x{safe_height} 已吸附到 {width}x{height}",
                     field="output.width",
                     hint="宽高必须是 32 的倍数。",
                     fix={"kind": "set", "label": "使用吸附后的宽高", "value": [width, height]},
@@ -498,62 +556,86 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         out["width"] = width
         out["height"] = height
         out.pop("size", None)
+    elif raw_width > 0 or raw_height > 0:
+        issues.append(
+            make_issue(
+                "V04_DIM_MULTIPLE",
+                4,
+                "warn",
+                "宽高必须同时提供；已保留 size 表达式",
+                field="output.width",
+                hint="要么同时给出 width 和 height，要么只使用 size。",
+            )
+        )
+        out.pop("width", None)
+        out.pop("height", None)
     else:
         out.pop("width", None)
         out.pop("height", None)
 
-    out["dir"] = str(out.get("dir") or "")
-    out["name"] = str(out.get("name") or "")
-    out["seed"] = _as_int(out.get("seed"), -1)
-    out["crf"] = _as_int(out.get("crf"), 16)
-    out["pixFmt"] = str(out.get("pixFmt") or "yuv420p")
+    out["dir"] = _as_str(out.get("dir"), _as_str(default_out.get("dir"), ""))
+    out["name"] = _as_str(out.get("name"), _as_str(default_out.get("name"), ""))
+    seed = _as_int(out.get("seed"), _as_int(default_out.get("seed"), -1))
+    out["seed"] = min(max(seed, -MAX_SEED), MAX_SEED)
+    crf = _as_int(out.get("crf"), _as_int(default_out.get("crf"), 16))
+    out["crf"] = min(max(crf, 0), MAX_CRF)
+    out["pixFmt"] = _as_str(out.get("pixFmt"), _as_str(default_out.get("pixFmt"), "yuv420p"))
     spec["output"] = out
 
-    sampling = spec.get("sampling") if isinstance(spec.get("sampling"), dict) else {}
+    default_sampling = defaults["sampling"]
+    sampling = _as_dict(spec.get("sampling"))
     spec["sampling"] = {
-        "sampler": str(sampling.get("sampler") or ""),
-        "steps": _as_int(sampling.get("steps"), 0),
-        "cfg": _as_float(sampling.get("cfg"), 1.0),
-        "shift": str(sampling.get("shift") or ""),
-        "knots": str(sampling.get("knots") or ""),
+        "sampler": _as_str(sampling.get("sampler"), _as_str(default_sampling.get("sampler"), "")),
+        "steps": _as_int(sampling.get("steps"), _as_int(default_sampling.get("steps"), 0)),
+        "cfg": _as_float(sampling.get("cfg"), _as_float(default_sampling.get("cfg"), 1.0)),
+        "shift": _as_str(sampling.get("shift"), _as_str(default_sampling.get("shift"), "")),
+        "knots": _as_str(sampling.get("knots"), _as_str(default_sampling.get("knots"), "")),
     }
 
-    quant_raw = spec.get("quant") if isinstance(spec.get("quant"), dict) else {}
-    spec["quant"] = {
-        key: str(value)
-        for key, value in quant_raw.items()
-        if key in QUANT_PARTS and str(value or "").strip()
+    quant_raw = _as_dict(spec.get("quant"))
+    quant: dict[str, str] = {}
+    for key, value in quant_raw.items():
+        if key in QUANT_PARTS:
+            quant_value = _as_str(value, "")
+            if quant_value:
+                quant[key] = quant_value
+    spec["quant"] = quant
+
+    spec["accel"] = _as_dict(spec.get("accel"))
+    spec["memory"] = _as_dict(spec.get("memory"))
+
+    default_audio_mode = _as_str(defaults["audio"].get("mode"), "none").strip().lower()
+    audio_raw = spec.get("audio")
+    if isinstance(audio_raw, str):
+        audio = {"mode": audio_raw}
+    else:
+        audio = _as_dict(audio_raw)
+    audio_mode = _as_str(audio.get("mode"), default_audio_mode).strip().lower()
+    if audio_mode not in _AUDIO_MODES:
+        audio_mode = default_audio_mode
+    spec["audio"] = {
+        "mode": audio_mode,
+        "path": _as_str(audio.get("path"), _as_str(defaults["audio"].get("path"), "")),
     }
 
-    spec["accel"] = spec.get("accel") if isinstance(spec.get("accel"), dict) else {}
-    spec["memory"] = spec.get("memory") if isinstance(spec.get("memory"), dict) else {}
-
-    audio = spec.get("audio")
-    if isinstance(audio, str):
-        audio = {"mode": audio}
-    if not isinstance(audio, dict):
-        audio = {}
-    audio_mode = str(audio.get("mode") or "none").lower()
-    if audio_mode not in {"forced", "generate", "none", "file"}:
-        audio_mode = "none"
-    spec["audio"] = {"mode": audio_mode, "path": str(audio.get("path") or "")}
-
-    spec["inpaint"] = spec.get("inpaint") if isinstance(spec.get("inpaint"), dict) else {}
-    storyboard = spec.get("storyboard") if isinstance(spec.get("storyboard"), dict) else {}
+    spec["inpaint"] = _as_dict(spec.get("inpaint"))
+    default_storyboard = defaults["storyboard"]
+    storyboard = _as_dict(spec.get("storyboard"))
     spec["storyboard"] = {
-        "source": str(storyboard.get("source") or "inline"),
-        "filePath": str(storyboard.get("filePath") or ""),
-        "shots": storyboard.get("shots") if isinstance(storyboard.get("shots"), list) else [],
+        "source": _as_str(storyboard.get("source"), _as_str(default_storyboard.get("source"), "inline")),
+        "filePath": _as_str(storyboard.get("filePath"), ""),
+        "shots": _as_list(storyboard.get("shots")),
     }
-    viggle = spec.get("viggle") if isinstance(spec.get("viggle"), dict) else {}
+    viggle = _as_dict(spec.get("viggle"))
     spec["viggle"] = {
-        "pins": str(viggle.get("pins") or ""),
+        "pins": _as_str(viggle.get("pins"), ""),
         "keyframeUntil": viggle.get("keyframeUntil"),
         "remake": bool(viggle.get("remake")),
     }
-    advanced = spec.get("advanced") if isinstance(spec.get("advanced"), dict) else {}
-    extra = advanced.get("extraArgs")
-    spec["advanced"] = {"extraArgs": [str(item) for item in extra] if isinstance(extra, list) else []}
+    advanced = _as_dict(spec.get("advanced"))
+    spec["advanced"] = {
+        "extraArgs": [_as_str(item, "") for item in _as_list(advanced.get("extraArgs"))]
+    }
 
     return spec, issues
 
