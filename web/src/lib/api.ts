@@ -11,6 +11,9 @@ import type {
   Hardware,
   Job,
   JobLogs,
+  LibraryItem,
+  LibraryList,
+  LibraryQuery,
   ModelCatalog,
   PreviewResult,
   ProbeResult,
@@ -177,4 +180,33 @@ export const api = {
     request<{ ok: boolean; jobId: string }>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
   thumbUrl: (path: string, size = 512) =>
     `/api/media/thumb?${new URLSearchParams({ path, size: String(size) })}`,
+  // 作品库文件访问：只放行索引里的路径（后端校验）
+  fileThumbUrl: (path: string, size = 512) =>
+    `/api/files/thumb?${new URLSearchParams({ path, size: String(size) })}`,
+  fileStreamUrl: (path: string) => `/api/files/stream?${new URLSearchParams({ path })}`,
+  library: (params: LibraryQuery = {}) => {
+    const search = new URLSearchParams();
+    if (params.query) search.set("query", params.query);
+    if (params.kind) search.set("kind", params.kind);
+    if (params.mode) search.set("mode", params.mode);
+    if (params.favorite !== undefined) search.set("favorite", params.favorite ? "1" : "0");
+    if (params.sort) search.set("sort", params.sort);
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    if (params.refresh) search.set("refresh", "1");
+    return request<LibraryList>(`/api/library?${search.toString()}`);
+  },
+  libraryItem: (id: string) => request<{ item: LibraryItem }>(`/api/library/${encodeURIComponent(id)}`),
+  libraryUpdate: (id: string, patch: { favorite?: boolean; tags?: string[] }) =>
+    request<{ item: LibraryItem }>(`/api/library/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  libraryDelete: (id: string, deleteFile = false) =>
+    request<{ ok: boolean; fileDeleted: boolean }>(
+      `/api/library/${encodeURIComponent(id)}${deleteFile ? "?delete_file=1" : ""}`,
+      { method: "DELETE" },
+    ),
+  librarySpec: (id: string) =>
+    request<{ spec: Spec }>(`/api/library/${encodeURIComponent(id)}/spec`),
 };

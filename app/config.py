@@ -30,6 +30,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "theme": "dark",
         "language": "zh-CN",
     },
+    "library": {
+        # Write a `<name>.json` sidecar next to every indexed artefact (E05).
+        "sidecar": True,
+    },
     "advanced": {
         "devtools": False,
     },
@@ -80,6 +84,11 @@ class SettingsStore:
         self._data["schema"] = 1
         self.save()
         return self._data
+
+    def section(self, name: str) -> dict:
+        """Return one settings section, never None (unknown sections are empty)."""
+        value = self._data.get(name)
+        return value if isinstance(value, dict) else {}
 
     # -- resolved paths -------------------------------------------------
     def models_dir(self) -> Path:

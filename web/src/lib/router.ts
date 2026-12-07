@@ -4,6 +4,7 @@ export type Route =
   | { name: "overview" }
   | { name: "generate" }
   | { name: "queue"; jobId: string }
+  | { name: "library"; itemId: string }
   | { name: "settings"; tab: string }
   | { name: "soon"; key: string }
   | { name: "notfound"; hash: string };
@@ -14,6 +15,7 @@ export function parseHash(hash: string): Route {
   if (parts.length === 0) return { name: "overview" };
   if (parts[0] === "generate") return { name: "generate" };
   if (parts[0] === "queue") return { name: "queue", jobId: parts[1] || "" };
+  if (parts[0] === "library") return { name: "library", itemId: parts[1] || "" };
   if (parts[0] === "settings") return { name: "settings", tab: parts[1] || "general" };
   if (parts[0] === "soon") return { name: "soon", key: parts[1] || "generate" };
   return { name: "notfound", hash: clean };

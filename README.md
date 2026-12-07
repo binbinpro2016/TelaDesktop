@@ -222,6 +222,16 @@ jobs\ library\
 | POST | `/api/jobs/{id}/cancel` | 取消排队中或运行中的任务（终止进程树） |
 | POST | `/api/jobs/{id}/retry` | 复制为新任务重跑 |
 | POST | `/api/jobs/{id}/reveal` | 在资源管理器中定位产物 |
+| DELETE | `/api/jobs/{id}` | 删除已结束的任务记录（不动产物文件） |
+| GET | `/api/library?query=&kind=&mode=&favorite=&sort=&limit=&offset=&refresh=` | 作品库列表（自动索引输出目录与任务产物） |
+| GET | `/api/library/{id}` | 作品详情（尺寸、时长、模型、seed、argv、路径） |
+| PATCH | `/api/library/{id}` | 更新收藏 / 标签 |
+| DELETE | `/api/library/{id}?delete_file=` | 移除索引；`delete_file=1` 连磁盘文件一起删 |
+| POST | `/api/library/scan` | 重新扫描输出目录 |
+| GET | `/api/library/{id}/spec` | 取该作品的归一化 Spec（一键复现） |
+| GET | `/api/files/stream?path=` | 支持 Range 的文件流（只放行索引内路径） |
+| GET | `/api/files/thumb?path=&size=` | 磁盘缓存的缩略图（非图片返回 415） |
+| GET | `/api/files/meta?path=` | 单文件探测（类型、尺寸、时长） |
 | GET/PUT | `/api/settings` | 读取 / 深合并设置 |
 | POST | `/api/fs/pick`、`probe`、`reveal`、`open` | 原生文件操作 |
 | POST | `/api/system/diagnostics` | 生成诊断 zip |

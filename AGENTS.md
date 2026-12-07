@@ -6,7 +6,7 @@
 2. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
 3. `features.md` —— 产品功能清单与 MVP 边界。
 
-当前仓库处于 **M1-C（任务队列）**：在 M1-A 后端权威层与 M1-B 工作台之上，已交付 JobRunner（串行队列 + Windows Job Object 取消）、SQLite 任务索引 + `job.json` 事实快照、进度解析、失败诊断、崩溃恢复，以及 `#/queue` 队列页与 `/api/jobs*`。**还没有**结果预览、作品库索引、`/api/files`、`/api/library*` —— 这些属于 M1-D；不要把这些描述成已实现。
+当前仓库处于 **M1-D（结果预览与作品库）**：在 M1-A 后端权威层、M1-B 工作台、M1-C 任务队列之上，已交付 `/api/files/*`（Range 流 + 磁盘缓存缩略图）、`/api/library*`（索引 / 过滤 / 收藏 / 删除 / 取 spec）、`#/library` 作品库页与一键复现。**还没有** 虚拟滚动、标签批量编辑、tela serve 控制台 —— 这些属于 M2+。
 
 ---
 
@@ -23,8 +23,9 @@
   - M1-A：Spec 归一化、模型扫描、命令构建、27 条硬约束校验与只读 API（`/api/spec/*`、`/api/validate`、`/api/command/preview`、`/api/models*`）。
   - M1-B：`#/generate` 工作台（模式卡片、素材槽与排序、六段式/纯文本双向同步编辑器、参数面板、分级校验与一键修复、命令预览、草稿自动保存），以及 `/api/specs*`（草稿）、`/api/media/probe`、`/api/media/preview`（白名单媒体流）。
   - M1-C：`app/runner.py` 串行 JobRunner（子进程 + Job Object + 取消兜底）、`app/jobs.py` 任务索引与快照、`app/jobprobe.py` 进度解析、`app/diagnose.py` 失败诊断；`/api/jobs*` 六个端点；`#/queue` 队列页；启动时把中断任务标记为 `interrupted`。
+  - M1-D：`app/library.py` 作品库索引（SQLite + 元数据旁车 + 收藏标签）、`app/thumbs.py` GDI+ 缩略图与磁盘缓存；`/api/files/*`（Range 流 / 缩略图 / meta，只放行索引内路径）、`/api/library*`（列表过滤、详情、PATCH、删除、重扫、取归一化 spec）；`#/library` 作品库页与一键复现；启动时自动扫描索引。
 - 验证状态（最近一次）：
-  - `python -m pytest -q`：**276 passed**（连续 3 次全绿）。
+  - `python -m pytest -q`：**312 passed**（连续 3 次全绿）。
   - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
   - 端到端（假引擎）：成功 / OOM 诊断 / 取消 / 重试 / 中断恢复 五条路径均验证通过。
   - PyInstaller 冒烟、安装/卸载、假引擎升级/回滚已人工验证。
@@ -64,6 +65,8 @@ app/                     Python 后端
   drafts.py              草稿存储（config/specs/<id>.json）：id 校验、原子写、列表
   media.py               素材探测（图片头解析 / ffprobe 时长）与媒体预览白名单
   jobs.py                任务索引（SQLite）+ job.json 快照 + run.log + 启动恢复
+  library.py             作品库索引（SQLite）、元数据旁车、收藏标签、一键复现 spec
+  thumbs.py              GDI+ 缩略图渲染 + 按 path/mtime/size 的磁盘缓存
   runner.py              串行 JobRunner：子进程 + Job Object、日志流、进度、取消
   jobprobe.py            进度行解析（step/frame/百分比），解析不到就返回 None
   diagnose.py            退出码 / 日志特征 → 中文诊断
@@ -80,7 +83,8 @@ app/                     Python 后端
 tests/                   pytest；假 tela.exe，不依赖 GPU/真实引擎
 web/                     React + TypeScript 前端
   src/App.tsx            QueryClient、首屏 bootstrap、路由分发、Onboarding
-  src/pages/             Overview / Generate（工作台）/ Queue（队列）/ Settings / Soon 占位
+  src/pages/             Overview / Generate（工作台）/ Queue（队列）/ Library（作品库）/ Settings / Soon 占位
+  src/components/library/ 作品卡片、媒体预览（图片/视频/回退提示）
   src/components/        AppShell、Sidebar、TopBar、Toaster、设置分区
   src/components/workbench/  模式选择器、素材槽、提示词编辑器、参数面板、IssueList、命令预览、草稿条
   src/components/queue/  JobList、JobDetail、LogPanel（日志/诊断/产物/命令）
@@ -107,8 +111,9 @@ README.md                用户向说明、命令、API 表、排障
 - `#/` → 总览
 - `#/generate` → 生成工作台（模式 / 素材 / 提示词 / 参数 / 校验 / 命令预览 / 草稿）
 - `#/queue` 或 `#/queue/<jobId>` → 任务队列（列表 / 详情 / 日志 / 取消 / 重试）
+- `#/library` 或 `#/library/<itemId>` → 作品库（网格 / 过滤 / 详情 / 预览 / 收藏 / 一键复现）
 - `#/settings` 或 `#/settings/<tab>` → 设置；tab 为 `general`、`paths`、`engine`、`appearance`、`diagnostics`、`about`
-- `#/soon/<key>` → 尚未实现功能的占位页（`library`、`assets`、`tools`、`serve`）
+- `#/soon/<key>` → 尚未实现功能的占位页（`assets`、`tools`、`serve`）
 - 其他 → 404 页
 
 ---
@@ -345,7 +350,7 @@ python -m pytest -q
 
 - 不需要 GPU、真实 600 MB 引擎或网络。
 - `tests/conftest.py` 用 `make_engine_zip()` 生成带假 `tela.exe` 的 release 结构；monkeypatch `run_capture`，让 `--version` 读取假 exe 里的版本标记。
-- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、27 条校验规则、Spec/模型/校验/命令 API；M1-B 另含草稿存储（id 校验、体积上限、损坏容忍、往返）、媒体探测（PNG/JPEG/GIF/BMP 头解析、缺失/未知类型）、预览白名单（允许根、原生选择记忆、跨根拒绝、草稿引用回灌）、草稿与媒体 API；M1-C 另含进度解析（step/frame/百分比、不伪造、不越界）、失败诊断（9 类映射 + 未知回退 + 取消退出码）、任务存储（快照/日志序号/分页/恢复/索引重建/同秒排序/并发读写不 404/UTC 耗时）、JobRunner（成功/OOM/参数错/取消/排队取消/串行/缺引擎/重试/阻断/事件/关闭清理）、jobs API（形状/鉴权/校验 400/取消 409/重试新 id）。
+- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、27 条校验规则、Spec/模型/校验/命令 API；M1-B 另含草稿存储（id 校验、体积上限、损坏容忍、往返）、媒体探测（PNG/JPEG/GIF/BMP 头解析、缺失/未知类型）、预览白名单（允许根、原生选择记忆、跨根拒绝、草稿引用回灌）、草稿与媒体 API；M1-C 另含进度解析（step/frame/百分比、不伪造、不越界）、失败诊断（9 类映射 + 未知回退 + 取消退出码）、任务存储（快照/日志序号/分页/恢复/索引重建/同秒排序/并发读写不 404/UTC 耗时）、JobRunner（成功/OOM/参数错/取消/排队取消/串行/缺引擎/重试/阻断/事件/关闭清理）、jobs API（形状/鉴权/校验 400/取消 409/重试新 id）；M1-D 另含作品库存储（增量扫描/幂等/隐藏文件跳过/缺失清理/收藏标签/搜索/删除语义/旁车/spec 往返/路径白名单）、files API（Range 206、缩略图缓存命中、非图片 415、越权 403）、library API（列表/详情/收藏/删除/spec 归一化与 409）。
 
 改引擎安装逻辑时，至少补：
 
@@ -381,12 +386,13 @@ pnpm build
 ## 9. 已知缺口 / 易踩坑
 
 - `settings.engine.keepZip` 目前只是设置结构里的字段，**没有接到** `EngineManager`；实际生效的是环境变量 `TELA_KEEP_ENGINE_ZIP=1`。若要接线，把设置传入引擎层并补测试。
-- `design.md` 中的 Downloader、ModelManager、ServeManager、Vitest、Playwright、ruff 等是 M1+ / M3+ 目标；M1-A/B/C 代码里仍没有这些模块或配置。SQLite 与 JobRunner 已在 M1-C 引入（只用标准库 `sqlite3`，未新增依赖）。
-- M1-C **不做结果预览与作品库**：`/api/files`、`/api/library*`、缩略图都属于 M1-D；队列页只列出产物路径并提供「打开产物位置」。
+- `design.md` 中的 Downloader、ModelManager、ServeManager、Vitest、Playwright、ruff 等是 M1+ / M3+ 目标；代码里仍没有这些模块或配置。SQLite 与 JobRunner 已在 M1-C 引入，作品库索引在 M1-D 引入（只用标准库 `sqlite3`，未新增依赖）。
+- M1-D 的作品库是**分页 + 加载更多**，不是虚拟滚动；`/api/files/thumb` 对视频/音频返回 415（没有 ffmpeg 抽帧），前端显示占位而不报错。
+- 作品库索引的**文件访问白名单只认索引行**（外加任务产物）：手工放进输出目录的文件必须先 `scan` 才可流式访问，否则 403。
 - `.ps1` / `.bat` 命令导出仍未接写文件端点（只能复制）。
 - 素材拖放导入未实现：WebView2 的 HTML5 drop 拿不到真实本地路径，统一走原生选择对话框。
 - 真实 tela 的进度输出格式未在真机验证：`jobprobe` 只认 `step n/m`、`frame n/m`、`NN %`；如果上游格式不同，进度会显示为「未知」而不是错误百分比。真实引擎接上后需要校准一次。
-- 当前是 git 仓库，`main` 已包含 M1-A / M1-B / M1-C；不要假设可以随意 `git checkout` 回滚未提交改动。
+- 当前是 git 仓库，`main` 已包含 M1-A / M1-B / M1-C / M1-D；不要假设可以随意 `git checkout` 回滚未提交改动。
 - `dist\` 中的 exe/安装包是上次构建的产物；源码或 `web/dist` 改动后不会自动更新。
 - 构建时如果 `dist\TelaDesktop\logs\*.log` 被运行中的实例占用，`Remove-Item` 会失败；先关闭应用。
 - 真实引擎更新可能被杀毒软件/索引服务短暂锁定文件；当前实现会重试并保留缓存，但不要因此跳过错误处理。

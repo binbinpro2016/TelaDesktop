@@ -146,6 +146,9 @@ export function QueuePage({ initialJobId = "" }: { initialJobId?: string }) {
               logs={logsQuery.data?.lines ?? []}
               logsLoading={logsQuery.isLoading}
               onReveal={() => selected && reveal.mutate(selected.id)}
+              onOpenLibrary={() => {
+                window.location.hash = "#/library";
+              }}
             />
           )}
         </div>

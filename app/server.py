@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import ctypes
 import json
 import logging
 import os
+import re
 import shutil
 import socket
 import threading
@@ -31,10 +31,12 @@ from .engine import EngineError, EngineManager
 from .events import EventBus
 from .hardware import collect as collect_hardware
 from .jobs import JobError, JobStore
+from .library import LibraryStore
 from .media import MediaGuard, content_type, probe_asset
 from .models import ModelCatalog
 from .runner import JobRunner
 from .services import EngineService
+from .thumbs import cached_thumb
 from .spec import MODE_META, SPEC_VERSION, SpecError, default_spec, prepare_spec
 from .validate import ValidationContext, summarize, validate_spec
 from .util import (
@@ -129,6 +131,11 @@ class JobActionPayload(BaseModel):
     pass
 
 
+class LibraryPatch(BaseModel):
+    favorite: bool | None = None
+    tags: list[str] | None = None
+
+
 # ----------------------------------------------------------------------
 # helpers
 # ----------------------------------------------------------------------
@@ -140,7 +147,7 @@ def _error_payload(code: str, message: str, detail: str = "", actions: list[dict
 
 
 def _status_for(code: str) -> int:
-    if code in {"ENGINE_BUSY", "JOB_NOT_CANCELLABLE", "JOB_ALREADY_RUNNING", "JOB_ACTIVE"}:
+    if code in {"ENGINE_BUSY", "JOB_NOT_CANCELLABLE", "JOB_ALREADY_RUNNING", "JOB_ACTIVE", "LIBRARY_NO_SPEC"}:
         return 409
     if code in {
         "ENGINE_NOT_FOUND",
@@ -148,6 +155,7 @@ def _status_for(code: str) -> int:
         "ENGINE_ZIP_MISSING",
         "DRAFT_NOT_FOUND",
         "JOB_NOT_FOUND",
+        "LIBRARY_NOT_FOUND",
     }:
         return 404
     if code in {
@@ -257,6 +265,7 @@ class AppContext:
         dev: bool = False,
         external_engine: bool = False,
         jobs_root: Path | None = None,
+        library_root: Path | None = None,
     ) -> None:
         self.settings = settings
         self.engine = engine
@@ -274,6 +283,11 @@ class AppContext:
         # ``jobs_root`` is injectable so tests can isolate their data directory
         # without relying on process-wide env vars.
         self.jobs = JobStore(jobs_root if jobs_root is not None else paths.jobs_dir())
+        # ``library_root`` is injectable for the same reason as ``jobs_root``.
+        self.library = LibraryStore(
+            library_root if library_root is not None else paths.library_dir(),
+            sidecar=bool(settings.section("library").get("sidecar", True)),
+        )
         self.runner = JobRunner(
             store=self.jobs,
             bus=bus,
@@ -334,6 +348,14 @@ def create_app(ctx: AppContext) -> FastAPI:
         else:
             if recovered:
                 log.info("marked %s interrupted job(s): %s", len(recovered), ", ".join(recovered))
+        # Index what already exists so the library is usable on first visit.
+        try:
+            stats = await run_in_threadpool(_scan_library, ctx)
+        except Exception:  # pragma: no cover - indexing never blocks startup
+            log.exception("library scan failed")
+        else:
+            if any(stats.values()):
+                log.info("library scan: %s", stats)
 
     @app.on_event("shutdown")
     async def _stop_runner() -> None:
@@ -477,11 +499,11 @@ def create_app(ctx: AppContext) -> FastAPI:
             },
             "firstRun": not bool(ui.get("onboarded")),
             "features": {
-                # M1-C ships the runner and the queue; results/library stay M1-D.
+                # M1-D ships results preview and the library.
                 "generation": True,
                 "workbench": True,
                 "queue": True,
-                "library": False,
+                "library": True,
                 "models": False,
                 "serve": False,
                 "engineManagement": not ctx.external_engine,
@@ -710,12 +732,7 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.get("/api/media/thumb")
     async def media_thumb(path: str, size: int = 512):
-        """Small preview for the queue/lists.
-
-        Images are downscaled with the shell's image API; anything without a
-        decoder falls back to the original bytes so the caller always gets
-        something usable.
-        """
+        """Legacy thumbnail endpoint used by the queue page."""
         if not _job_artifact(ctx, path) and not ctx.media.allows(
             path, [ctx.settings.output_dir(), paths.data_root()]
         ):
@@ -723,9 +740,39 @@ def create_app(ctx: AppContext) -> FastAPI:
         target = Path(os.path.expandvars(os.path.expanduser(path)))
         if not target.is_file():
             raise HTTPException(status_code=404, detail="素材不存在")
-        data = await run_in_threadpool(_render_thumb, target, max(64, min(int(size or 512), 1024)))
-        media_type = "image/png" if data else content_type(target)
-        return Response(content=data or target.read_bytes(), media_type=media_type)
+        cached = await run_in_threadpool(cached_thumb, target, size, ctx.library.thumbs_dir)
+        if cached is None:
+            return Response(content=target.read_bytes(), media_type=content_type(target))
+        return FileResponse(cached, media_type="image/png")
+
+    # ------------------------------------------------------------------
+    # files (作品库与队列的文件访问；只认索引里的路径)
+    # ------------------------------------------------------------------
+    @app.get("/api/files/meta")
+    async def files_meta(path: str) -> dict[str, Any]:
+        _require_library_path(ctx, path)
+        asset = await run_in_threadpool(probe_asset, path)
+        return {"asset": asset}
+
+    @app.get("/api/files/thumb")
+    async def files_thumb(path: str, size: int = 512):
+        _require_library_path(ctx, path)
+        target = Path(os.path.expandvars(os.path.expanduser(path)))
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="文件不存在")
+        cached = await run_in_threadpool(cached_thumb, target, size, ctx.library.thumbs_dir)
+        if cached is None:
+            # Videos/audio have no still frame we can decode without ffmpeg.
+            raise HTTPException(status_code=415, detail="该文件没有可用的缩略图")
+        return FileResponse(cached, media_type="image/png")
+
+    @app.get("/api/files/stream")
+    async def files_stream(request: Request, path: str):
+        _require_library_path(ctx, path)
+        target = Path(os.path.expandvars(os.path.expanduser(path)))
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="文件不存在")
+        return _range_response(request, target)
 
     # ------------------------------------------------------------------
     # jobs
@@ -789,6 +836,84 @@ def create_app(ctx: AppContext) -> FastAPI:
         await run_in_threadpool(ctx.jobs.delete, job_id)
         ctx.bus.publish("job.deleted", {"jobId": job_id})
         return {"ok": True, "jobId": job_id}
+
+    # ------------------------------------------------------------------
+    # library
+    # ------------------------------------------------------------------
+    @app.get("/api/library")
+    async def library_list(
+        query: str = "",
+        kind: str = "",
+        mode: str = "",
+        favorite: str = "",
+        sort: str = "newest",
+        limit: int = 60,
+        offset: int = 0,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        if refresh:
+            await run_in_threadpool(_scan_library, ctx)
+        fav: bool | None = None
+        if favorite in {"1", "true"}:
+            fav = True
+        elif favorite in {"0", "false"}:
+            fav = False
+        return await run_in_threadpool(
+            lambda: ctx.library.list(
+                query=query, kind=kind, mode=mode, favorite=fav,
+                limit=limit, offset=offset, sort=sort,
+            )
+        )
+
+    @app.post("/api/library/scan")
+    async def library_scan() -> dict[str, Any]:
+        stats = await run_in_threadpool(_scan_library, ctx)
+        return {"scan": stats}
+
+    @app.get("/api/library/{item_id}")
+    async def library_item(item_id: str) -> dict[str, Any]:
+        try:
+            item = await run_in_threadpool(ctx.library.get, item_id)
+        except KeyError as exc:
+            raise JobError("作品不存在或已被删除", "LIBRARY_NOT_FOUND") from exc
+        return {"item": item}
+
+    @app.patch("/api/library/{item_id}")
+    async def library_update(item_id: str, payload: LibraryPatch) -> dict[str, Any]:
+        try:
+            item = await run_in_threadpool(
+                lambda: ctx.library.update(item_id, favorite=payload.favorite, tags=payload.tags)
+            )
+        except KeyError as exc:
+            raise JobError("作品不存在或已被删除", "LIBRARY_NOT_FOUND") from exc
+        return {"item": item}
+
+    @app.delete("/api/library/{item_id}")
+    async def library_delete(item_id: str, delete_file: bool = False) -> dict[str, Any]:
+        try:
+            result = await run_in_threadpool(
+                lambda: ctx.library.delete(item_id, delete_file=delete_file)
+            )
+        except KeyError as exc:
+            raise JobError("作品不存在或已被删除", "LIBRARY_NOT_FOUND") from exc
+        except OSError as exc:
+            raise JobError(str(exc), "LIBRARY_DELETE_FAILED") from exc
+        return result
+
+    @app.get("/api/library/{item_id}/spec")
+    async def library_spec(item_id: str) -> dict[str, Any]:
+        jobs = await run_in_threadpool(lambda: _recent_jobs(ctx))
+        spec = await run_in_threadpool(lambda: ctx.library.spec_for(item_id, jobs))
+        if spec is None:
+            raise JobError("这个作品没有可复现的参数", "LIBRARY_NO_SPEC")
+        # Job snapshots record what was submitted, which can be a partial spec
+        # (no refs/sampling/loras). Normalize before handing it to the workbench,
+        # otherwise the editor renders against missing sections.
+        try:
+            normalized, _issues = await run_in_threadpool(prepare_spec, spec)
+        except SpecError:
+            normalized = spec
+        return {"spec": normalized}
 
     # ------------------------------------------------------------------
     # settings / filesystem
@@ -972,6 +1097,78 @@ def _build_diagnostics(ctx: AppContext, options: DiagnosticsPayload) -> Path:
     return target
 
 
+def _recent_jobs(ctx: AppContext, limit: int = 200) -> list[dict[str, Any]]:
+    """Recent job snapshots, newest first; unreadable entries are skipped."""
+    result: list[dict[str, Any]] = []
+    try:
+        summaries = ctx.jobs.list(None, limit)
+    except OSError:
+        return result
+    for summary in summaries:
+        try:
+            result.append(ctx.jobs.get(summary["id"]))
+        except (JobError, OSError):
+            continue
+    return result
+
+
+def _scan_library(ctx: AppContext) -> dict[str, int]:
+    """Index job artefacts plus the configured output directory."""
+    return ctx.library.scan([ctx.settings.output_dir()], _recent_jobs(ctx))
+
+
+def _require_library_path(ctx: AppContext, raw: str) -> None:
+    """Only indexed artefacts (or this app's job outputs) may be streamed."""
+    if ctx.library.path_allowed(raw) or _job_artifact(ctx, raw):
+        return
+    raise HTTPException(status_code=403, detail="该文件不在作品库索引中")
+
+
+def _range_response(request: Request, target: Path) -> Response:
+    """Serve a file with HTTP Range support so <video> can seek."""
+    try:
+        total = target.stat().st_size
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="文件不存在") from exc
+    media_type = content_type(target)
+    range_header = request.headers.get("range") or ""
+    match = re.match(r"bytes=(\d*)-(\d*)", range_header.strip()) if range_header else None
+    if not match:
+        return FileResponse(target, media_type=media_type, headers={"Accept-Ranges": "bytes"})
+
+    raw_start, raw_end = match.group(1), match.group(2)
+    if raw_start:
+        start = int(raw_start)
+        end = int(raw_end) if raw_end else total - 1
+    else:
+        # Suffix range: "bytes=-500" means the last 500 bytes.
+        length = int(raw_end) if raw_end else 0
+        start = max(0, total - length)
+        end = total - 1
+    start = max(0, min(start, total - 1))
+    end = max(start, min(end, total - 1))
+    chunk_size = max(1, end - start + 1)
+
+    def iterator():
+        remaining = chunk_size
+        offset = start
+        with target.open("rb") as handle:
+            handle.seek(offset)
+            while remaining > 0:
+                data = handle.read(min(256 * 1024, remaining))
+                if not data:
+                    break
+                remaining -= len(data)
+                yield data
+
+    headers = {
+        "Content-Range": f"bytes {start}-{end}/{total}",
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(chunk_size),
+    }
+    return StreamingResponse(iterator(), status_code=206, media_type=media_type, headers=headers)
+
+
 def _job_artifact(ctx: AppContext, raw: str) -> bool:
     """True when `raw` is an artefact recorded on one of this app's jobs."""
     wanted = _normalize_path(raw)
@@ -986,138 +1183,6 @@ def _job_artifact(ctx: AppContext, raw: str) -> bool:
     except (JobError, OSError):
         return False
     return False
-
-
-def _render_thumb(path: Path, size: int) -> bytes | None:
-    """Downscale an image with GDI+, returning PNG bytes.
-
-    Returns ``None`` when the file is not a decodable image (video, audio,
-    unreadable) so the caller can fall back to streaming the original bytes.
-    """
-    if os.name != "nt":
-        return None
-    try:
-        gdiplus = ctypes.windll.gdiplus
-        import tempfile
-        from ctypes import wintypes
-
-        class GdiplusStartupInput(ctypes.Structure):
-            _fields_ = [
-                ("GdiplusVersion", wintypes.UINT),
-                ("DebugEventCallback", ctypes.c_void_p),
-                ("SuppressBackgroundThread", wintypes.BOOL),
-                ("SuppressExternalCodecs", wintypes.BOOL),
-            ]
-
-        class GUID(ctypes.Structure):
-            _fields_ = [
-                ("Data1", wintypes.DWORD),
-                ("Data2", wintypes.WORD),
-                ("Data3", wintypes.WORD),
-                ("Data4", ctypes.c_ubyte * 8),
-            ]
-
-        gdiplus.GdiplusStartup.argtypes = [
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.POINTER(GdiplusStartupInput),
-            ctypes.c_void_p,
-        ]
-        gdiplus.GdiplusStartup.restype = ctypes.c_long
-        gdiplus.GdipCreateBitmapFromFile.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p)]
-        gdiplus.GdipCreateBitmapFromFile.restype = ctypes.c_long
-        gdiplus.GdipGetImageWidth.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
-        gdiplus.GdipGetImageHeight.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
-        gdiplus.GdipCreateBitmapFromScan0.restype = ctypes.c_long
-        gdiplus.GdipCreateBitmapFromScan0.argtypes = [
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_void_p),
-        ]
-        gdiplus.GdipGetImageGraphicsContext.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-        gdiplus.GdipDrawImageRectI.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-        ]
-        gdiplus.GdipSetInterpolationMode.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        gdiplus.GdipSaveImageToFile.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_wchar_p,
-            ctypes.POINTER(GUID),
-            ctypes.c_void_p,
-        ]
-        gdiplus.GdipDisposeImage.argtypes = [ctypes.c_void_p]
-        gdiplus.GdipDeleteGraphics.argtypes = [ctypes.c_void_p]
-        gdiplus.GdiplusShutdown.argtypes = [ctypes.c_void_p]
-
-        token = ctypes.c_void_p()
-        startup = GdiplusStartupInput(1, None, False, False)
-        if gdiplus.GdiplusStartup(ctypes.byref(token), ctypes.byref(startup), None) != 0:
-            return None
-        try:
-            image = ctypes.c_void_p()
-            if gdiplus.GdipCreateBitmapFromFile(ctypes.c_wchar_p(str(path)), ctypes.byref(image)) != 0:
-                return None
-            try:
-                width = ctypes.c_uint(0)
-                height = ctypes.c_uint(0)
-                if gdiplus.GdipGetImageWidth(image, ctypes.byref(width)) != 0:
-                    return None
-                if gdiplus.GdipGetImageHeight(image, ctypes.byref(height)) != 0:
-                    return None
-                if not width.value or not height.value:
-                    return None
-
-                scale = min(size / width.value, size / height.value, 1.0)
-                new_w = max(1, int(width.value * scale))
-                new_h = max(1, int(height.value * scale))
-
-                thumb = ctypes.c_void_p()
-                # PixelFormat32bppARGB == 0x26200A
-                if gdiplus.GdipCreateBitmapFromScan0(new_w, new_h, 0, 0x26200A, None, ctypes.byref(thumb)) != 0:
-                    return None
-                try:
-                    graphics = ctypes.c_void_p()
-                    if gdiplus.GdipGetImageGraphicsContext(thumb, ctypes.byref(graphics)) != 0:
-                        return None
-                    try:
-                        gdiplus.GdipSetInterpolationMode(graphics, 7)  # HighQualityBicubic
-                        if gdiplus.GdipDrawImageRectI(graphics, image, 0, 0, new_w, new_h) != 0:
-                            return None
-                    finally:
-                        gdiplus.GdipDeleteGraphics(graphics)
-
-                    png_clsid = GUID(
-                        0x557CF406,
-                        0x1A04,
-                        0x11D3,
-                        (ctypes.c_ubyte * 8)(0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E),
-                    )
-                    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as handle:
-                        tmp_path = Path(handle.name)
-                    try:
-                        if gdiplus.GdipSaveImageToFile(
-                            thumb, ctypes.c_wchar_p(str(tmp_path)), ctypes.byref(png_clsid), None
-                        ) != 0:
-                            return None
-                        return tmp_path.read_bytes()
-                    finally:
-                        tmp_path.unlink(missing_ok=True)
-                finally:
-                    gdiplus.GdipDisposeImage(thumb)
-            finally:
-                gdiplus.GdipDisposeImage(image)
-        finally:
-            gdiplus.GdiplusShutdown(token)
-    except Exception:  # noqa: BLE001 - thumbnailing is best effort
-        log.debug("thumbnail failed for %s", path, exc_info=True)
-        return None
 
 
 def _reveal_path(path: Path) -> bool:

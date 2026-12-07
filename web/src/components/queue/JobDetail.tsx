@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { Clock, Cpu, FileText, Gauge } from "lucide-react";
 import type { Job } from "../../lib/types";
-import { Badge, KeyValue, Progress } from "../ui";
+import { Badge, Button, KeyValue, Progress } from "../ui";
 import { dateTime } from "../../lib/format";
 import { STATUS_LABEL, STATUS_TONE, formatDuration, statusIcon } from "./JobList";
 import { ArtifactList, CommandBlock, ErrorCard, LogPanel } from "./LogPanel";
@@ -12,11 +12,13 @@ export function JobDetail({
   logs,
   logsLoading,
   onReveal,
+  onOpenLibrary,
 }: {
   job: Job;
   logs: JobLogLine[];
   logsLoading: boolean;
   onReveal?: () => void;
+  onOpenLibrary?: () => void;
 }) {
   const progress = job.progress;
   const pct = progress?.pct;
@@ -89,10 +91,15 @@ export function JobDetail({
         <header className="wb-card-head">
           <FileText size={15} />
           <h3>产物</h3>
+          {job.artifacts.length > 0 && (
+            <Button variant="ghost" size="sm" onClick={() => onOpenLibrary?.()}>
+              在作品库查看
+            </Button>
+          )}
         </header>
         <div className="wb-card-body">
           <ArtifactList artifacts={job.artifacts} onReveal={onReveal} />
-          <p className="muted small">图片显示缩略图，视频可直接播放；更大的结果预览与作品库在 M1-D 提供。</p>
+          <p className="muted small">图片显示缩略图，视频可直接播放；完整参数与一键复现在作品库。</p>
         </div>
       </section>
 

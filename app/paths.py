@@ -116,6 +116,11 @@ def jobs_dir() -> Path:
     return data_root() / "jobs"
 
 
+def library_dir() -> Path:
+    """作品库索引与缩略图缓存。"""
+    return data_root() / "library"
+
+
 def jobs_index_path() -> Path:
     return data_root() / "jobs" / "index.sqlite3"
 

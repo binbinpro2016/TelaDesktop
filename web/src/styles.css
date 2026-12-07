@@ -4724,6 +4724,242 @@ html[data-reduce-motion="true"] *::after {
   background: #000;
 }
 
+/* ------------------------------------------------------------------ */
+/* library                                                             */
+/* ------------------------------------------------------------------ */
+
+.library-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.library-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-raised);
+  color: var(--text-dim);
+}
+
+.library-search input {
+  border: none;
+  background: transparent;
+  padding: 7px 0;
+  width: 240px;
+}
+
+.library-search input:focus {
+  outline: none;
+}
+
+.library-filters {
+  margin-bottom: 12px;
+}
+
+.library-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1180px) {
+  .library-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 12px;
+}
+
+.library-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.library-card:hover {
+  border-color: var(--border-strong);
+}
+
+.library-card.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.library-card-media {
+  position: relative;
+  display: block;
+  aspect-ratio: 4 / 3;
+  background: var(--bg-deep);
+}
+
+.library-card-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.library-card-video {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--text-dim);
+}
+
+.library-card-fav {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  color: var(--accent);
+  font-size: 13px;
+  text-shadow: 0 1px 3px #000;
+}
+
+.library-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px 10px;
+}
+
+.library-card-name {
+  font-size: 12px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-card-prompt {
+  font-size: 11px;
+  color: var(--text-dim);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.library-more {
+  display: flex;
+  justify-content: center;
+  padding: 16px 0;
+}
+
+.library-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 40px 0;
+  color: var(--text-dim);
+  justify-content: center;
+}
+
+.library-detail {
+  position: sticky;
+  top: 12px;
+}
+
+.library-detail-media {
+  background: var(--bg-deep);
+  border-bottom: 1px solid var(--border-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  max-height: 320px;
+  overflow: hidden;
+}
+
+.media-full {
+  max-width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  display: block;
+}
+
+.media-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.media-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px;
+  color: var(--text-dim);
+}
+
+.library-detail-name {
+  font-size: 14px;
+  margin: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-meta {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+  margin: 12px 0;
+}
+
+.library-meta dt {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.library-meta dd {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.library-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.library-prompt p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-soft);
+  max-height: 96px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.library-actions {
+  margin-top: 12px;
+}
+
 .log-panel {
   display: flex;
   flex-direction: column;

@@ -446,3 +446,51 @@ export interface JobLogs {
   nextSeq: number;
   total: number;
 }
+
+/* ------------------------------------------------------------------ */
+/* library                                                             */
+/* ------------------------------------------------------------------ */
+
+export interface LibraryItem {
+  id: string;
+  path: string;
+  name: string;
+  kind: string;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+  durationS: number | null;
+  createdAt: string;
+  mode: string;
+  seed: number | null;
+  model: string;
+  prompt: string;
+  jobId: string;
+  argv: string[];
+  favorite: boolean;
+  tags: string[];
+  engine: string;
+  elapsedS: number | null;
+  exists: boolean;
+}
+
+export interface LibraryList {
+  items: LibraryItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  modes: string[];
+}
+
+export interface LibraryQuery {
+  query?: string;
+  kind?: string;
+  mode?: string;
+  favorite?: boolean;
+  sort?: string;
+  limit?: number;
+  offset?: number;
+  refresh?: boolean;
+}
+
+export type LibrarySort = "newest" | "oldest" | "largest" | "name";

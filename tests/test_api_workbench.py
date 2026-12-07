@@ -43,6 +43,7 @@ def client_env(tmp_path: Path, monkeypatch, fake_probe):
         token=TOKEN,
         port=8794,
         jobs_root=tmp_path / "data" / "jobs",
+        library_root=tmp_path / "data" / "library",
     )
     with TestClient(create_app(ctx)) as client:
         client.get("/")
@@ -175,4 +176,4 @@ def test_bootstrap_reports_workbench(client_env) -> None:
     # M1-B added the workbench; M1-C turned the runner on. Library stays M1-D.
     assert features["workbench"] is True
     assert features["generation"] is True
-    assert features["library"] is False
+    assert features["library"] is True
