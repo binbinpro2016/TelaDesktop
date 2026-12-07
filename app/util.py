@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -63,19 +64,47 @@ def read_json(path: Path, default: Any = None) -> Any:
     return default
 
 
-def atomic_write_json(path: Path, data: Any, *, bom: bool = False) -> None:
+def _atomic_write(path: Path, text: str, *, encoding: str) -> None:
+    """Write via a unique temp file in the same directory, then replace.
+
+    The temp name must be unique per call: a fixed ``<name>.tmp`` breaks when the
+    runner thread and an HTTP thread update the same file concurrently — one
+    ``os.replace`` consumes the temp file the other one is about to rename.
+
+    On Windows a concurrent ``os.replace`` onto the same target can fail with
+    ``PermissionError`` while the other handle is still closing, so retry briefly.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    text = json.dumps(data, ensure_ascii=False, indent=2)
-    tmp.write_text(text, encoding="utf-8-sig" if bom else "utf-8")
-    os.replace(tmp, path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text, encoding=encoding)
+        last: OSError | None = None
+        for attempt in range(12):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError as exc:  # Windows: target briefly locked
+                last = exc
+                time.sleep(0.01 * (attempt + 1))
+        assert last is not None
+        raise last
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def atomic_write_json(path: Path, data: Any, *, bom: bool = False) -> None:
+    _atomic_write(
+        Path(path),
+        json.dumps(data, ensure_ascii=False, indent=2),
+        encoding="utf-8-sig" if bom else "utf-8",
+    )
 
 
 def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8") -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding=encoding)
-    os.replace(tmp, path)
+    _atomic_write(Path(path), text, encoding=encoding)
 
 
 def sha256_file(path: Path, *, chunk: int = 1 << 20, progress: Callable[[int], None] | None = None) -> str:

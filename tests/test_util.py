@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import threading
 import zipfile
 from pathlib import Path
 
@@ -7,11 +9,49 @@ import pytest
 
 from app.util import (
     ZipSafetyError,
+    atomic_write_json,
     engine_payload_root,
     find_engine_exe,
     safe_extract_zip,
     version_key,
 )
+
+
+def test_atomic_write_json_creates_parents(tmp_path: Path) -> None:
+    target = tmp_path / "deep" / "nested" / "data.json"
+    atomic_write_json(target, {"a": 1})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"a": 1}
+
+
+def test_atomic_write_json_survives_concurrent_writers(tmp_path: Path) -> None:
+    """Regression: a fixed ``<name>.tmp`` made concurrent writers race.
+
+    Two writers sharing one temp file meant one ``os.replace`` consumed the temp
+    file the other was renaming, raising FileNotFoundError inside the job runner
+    when the worker thread and an HTTP thread updated the same snapshot.
+    """
+    target = tmp_path / "job.json"
+    target.write_text("{}", encoding="utf-8")
+    errors: list[BaseException] = []
+
+    def writer(tag: int) -> None:
+        try:
+            for index in range(60):
+                atomic_write_json(target, {"tag": tag, "index": index})
+        except BaseException as exc:  # noqa: BLE001 - surfaced by the assertion
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(tag,)) for tag in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert errors == [], errors
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert set(data) == {"tag", "index"}
+    # No stray temp files left behind.
+    assert list(tmp_path.glob("*.tmp")) == []
 
 
 def test_find_engine_exe_layouts(tmp_path: Path) -> None:

@@ -301,17 +301,29 @@ class JobStore:
     def _patch(self, job_id: str, patch: dict[str, Any], columns: dict[str, Any] | None = None) -> dict[str, Any]:
         job_id = _sanitize_id(job_id)
         path = self._snapshot_path(job_id)
-        snapshot = read_json(path, None)
-        if not isinstance(snapshot, dict):
-            raise JobError(f"任务不存在：{job_id}", "JOB_NOT_FOUND")
-        snapshot.update(patch)
-        atomic_write_json(path, snapshot)
-        if columns:
-            assignments = ", ".join(f"{name} = ?" for name in columns)
-            values = [columns[name] for name in columns]
-            with self._lock, self._db() as conn:
-                conn.execute(f"UPDATE jobs SET {assignments} WHERE id = ?", (*values, job_id))
+        # Read-modify-write must be one critical section: the runner thread and
+        # an HTTP thread (cancel) can update the same snapshot concurrently.
+        with self._lock:
+            snapshot = read_json(path, None)
+            if not isinstance(snapshot, dict):
+                raise JobError(f"任务不存在：{job_id}", "JOB_NOT_FOUND")
+            snapshot.update(patch)
+            atomic_write_json(path, snapshot)
+            if columns:
+                assignments = ", ".join(f"{name} = ?" for name in columns)
+                values = [columns[name] for name in columns]
+                with self._db() as conn:
+                    conn.execute(f"UPDATE jobs SET {assignments} WHERE id = ?", (*values, job_id))
         return snapshot
+
+    def update_plan(self, job_id: str, *, argv: list[str], display: str) -> dict[str, Any]:
+        """Persist the final argv once the job's asset paths are known."""
+        snapshot = self._patch(
+            job_id,
+            {"argv": list(argv or []), "display": display or ""},
+            columns={"argv_json": json.dumps(list(argv or []), ensure_ascii=False)},
+        )
+        return self._public(snapshot, include_spec=True)
 
     def mark_started(self, job_id: str, *, pid: int | None, engine_version: str | None) -> dict[str, Any]:
         started = now_iso()

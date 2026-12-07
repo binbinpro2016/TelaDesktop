@@ -1,0 +1,328 @@
+from __future__ import annotations
+
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+
+from app.events import EventBus
+from app.jobs import JobStore
+from app.runner import JobRunner
+
+
+FAKE_ENGINE = textwrap.dedent(
+    """
+    import sys
+    import time
+    from pathlib import Path
+
+    args = sys.argv[1:]
+    out_index = args.index("-o") if "-o" in args else -1
+    out_path = args[out_index + 1] if out_index >= 0 else ""
+
+    mode = "ok"
+    if "--fail" in args:
+        mode = "oom"
+    elif "--slow" in args:
+        mode = "slow"
+    elif "--crash" in args:
+        mode = "crash"
+
+    if mode == "oom":
+        print("loading checkpoint", flush=True)
+        print("CUDA out of memory. Tried to allocate 2.00 GiB", flush=True)
+        sys.exit(1)
+    if mode == "crash":
+        print("unexpected argument '--bogus' found", flush=True)
+        sys.exit(2)
+    if mode == "slow":
+        for step in range(1, 201):
+            print(f"step {step}/200", flush=True)
+            time.sleep(0.05)
+        sys.exit(0)
+
+    for step in range(1, 5):
+        print(f"step {step}/4", flush=True)
+    if out_path:
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_path).write_bytes(b"fake-mp4")
+    print("render complete", flush=True)
+    sys.exit(0)
+    """
+).strip()
+
+
+@pytest.fixture()
+def fake_engine(tmp_path: Path) -> Path:
+    script = tmp_path / "fake_tela.py"
+    script.write_text(FAKE_ENGINE, encoding="utf-8")
+    return script
+
+
+@pytest.fixture(autouse=True)
+def _stop_runners():
+    """Every ``_runner`` starts a daemon worker; leaving it alive leaks threads
+    into later tests and makes their timing assertions flaky."""
+    yield
+    while _LIVE_RUNNERS:
+        try:
+            _LIVE_RUNNERS.pop().shutdown(timeout=5)
+        except Exception:
+            pass
+
+
+_LIVE_RUNNERS: list[JobRunner] = []
+
+
+def _runner(
+    tmp_path: Path,
+    engine_script: Path | None,
+    *,
+    extra_args: list[str] | None = None,
+    validation_context=None,
+):
+    store = JobStore(tmp_path / "jobs")
+    bus = EventBus()
+    out_dir = tmp_path / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    events: list[tuple[str, dict]] = []
+    bus.publish = lambda event_type, data=None: (  # type: ignore[assignment]
+        events.append((event_type, dict(data or {}))),
+    ) or _DummyEvent()
+
+    def engine_provider():
+        if engine_script is None:
+            return None
+        return {
+            "exePath": sys.executable,
+            "version": "0.4.27",
+            "prefixArgs": [str(engine_script)],
+            "extraArgs": list(extra_args or []),
+        }
+
+    runner = JobRunner(
+        store=store,
+        bus=bus,
+        engine_provider=engine_provider,
+        env_provider=lambda: {},
+        output_dir_provider=lambda: out_dir,
+        validation_context_provider=(lambda: validation_context) if validation_context is not None else None,
+    )
+    _LIVE_RUNNERS.append(runner)
+    return runner, store, events, out_dir
+
+
+class _DummyEvent:
+    id = 0
+
+
+def _spec(tmp_path: Path, **overrides):
+    spec = {
+        "mode": "i2v",
+        "model": {"checkpoint": "h3-image-int4.safetensors"},
+        "prompt": {"text": "summary: a cat", "negative": ""},
+        "output": {"dir": str(tmp_path / "out"), "name": "out.mp4", "frames": 73},
+    }
+    spec.update(overrides)
+    return spec
+
+
+def _wait(store: JobStore, job_id: str, timeout: float = 30.0) -> dict:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        job = store.get(job_id)
+        if job["status"] not in {"queued", "running"}:
+            return job
+        time.sleep(0.05)
+    raise AssertionError(f"job {job_id} did not finish in {timeout}s: {store.get(job_id)['status']}")
+
+
+def _wait_event(events: list[tuple[str, dict]], name: str, timeout: float = 10.0) -> dict:
+    """Wait for a published event.
+
+    The runner commits the terminal state *before* publishing, so a client that
+    polls the job can legitimately see the new status a few microseconds before
+    the SSE event lands. Tests must wait on the event, not on the status.
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for event_name, payload in list(events):
+            if event_name == name:
+                return payload
+        time.sleep(0.01)
+    raise AssertionError(f"event {name} not published; got {[item[0] for item in events]}")
+
+
+def test_success_path(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, events, out_dir = _runner(tmp_path, fake_engine)
+    job = runner.submit(_spec(tmp_path), title="ok", extra_args=["--name", "out.mp4"])
+    done = _wait(store, job["id"])
+    assert done["status"] == "succeeded", done
+    assert done["exitCode"] == 0
+    assert (out_dir / "out.mp4").is_file()
+    assert done["artifacts"], done
+    # The terminal state is committed before the event is published, so poll the
+    # event too instead of assuming it landed with the status change.
+    _wait_event(events, "job.finished")
+    log = store.tail_log_text(job["id"], lines=50)
+    assert "render complete" in log
+
+
+def test_progress_is_reported(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, _events, _out = _runner(tmp_path, fake_engine)
+    job = runner.submit(_spec(tmp_path), title="ok")
+    _wait(store, job["id"])
+    logs = store.read_logs(job["id"], after=0, limit=500)["lines"]
+    assert any("step 4/4" in item["line"] for item in logs)
+
+
+def test_failure_is_diagnosed(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, events, _out = _runner(tmp_path, fake_engine)
+    job = runner.submit(_spec(tmp_path), title="fail", extra_args=["--fail"])
+    done = _wait(store, job["id"])
+    assert done["status"] == "failed"
+    assert done["error"]["code"] == "JOB_OOM"
+    assert done["exitCode"] == 1
+    _wait_event(events, "job.failed")
+
+
+def test_bad_argument_diagnosis(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, _events, _out = _runner(tmp_path, fake_engine)
+    job = runner.submit(_spec(tmp_path), title="crash", extra_args=["--crash"])
+    done = _wait(store, job["id"])
+    assert done["status"] == "failed"
+    assert done["error"]["code"] == "JOB_BAD_ARGUMENT"
+
+
+def test_cancel_running(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, events, _out = _runner(tmp_path, fake_engine)
+    job = runner.submit(_spec(tmp_path), title="slow", extra_args=["--slow"])
+    # Wait until it is actually running.
+    deadline = time.time() + 20
+    while time.time() < deadline and store.get(job["id"])["status"] != "running":
+        time.sleep(0.02)
+    assert store.get(job["id"])["status"] == "running"
+
+    runner.cancel(job["id"])
+    done = _wait(store, job["id"], timeout=20)
+    assert done["status"] == "cancelled", done
+    _wait_event(events, "job.cancelled")
+
+
+def test_cancel_queued(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, _events, _out = _runner(tmp_path, fake_engine)
+    first = runner.submit(_spec(tmp_path), title="slow", extra_args=["--slow"])
+    second = runner.submit(_spec(tmp_path), title="waiting")
+    runner.cancel(second["id"])
+    assert store.get(second["id"])["status"] == "cancelled"
+    runner.cancel(first["id"])
+    _wait(store, first["id"], timeout=20)
+
+
+def test_serial_execution(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, _events, _out = _runner(tmp_path, fake_engine)
+    first = runner.submit(_spec(tmp_path), title="a")
+    second = runner.submit(_spec(tmp_path), title="b")
+    _wait(store, first["id"])
+    _wait(store, second["id"])
+    # The worker is serial: the second job cannot start before the first ends.
+    first_done = store.get(first["id"])
+    second_done = store.get(second["id"])
+    assert first_done["finishedAt"] is not None
+    assert second_done["startedAt"] is not None
+    assert first_done["finishedAt"] <= second_done["startedAt"]
+
+
+def test_missing_engine_fails_fast(tmp_path: Path) -> None:
+    runner, store, events, _out = _runner(tmp_path, None)
+    job = runner.submit(_spec(tmp_path), title="no engine")
+    done = _wait(store, job["id"], timeout=15)
+    assert done["status"] == "failed"
+    assert done["error"]["code"] == "JOB_ENGINE_MISSING"
+    _wait_event(events, "job.failed")
+
+
+def test_retry_creates_new_job(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, _events, _out = _runner(tmp_path, fake_engine)
+    job = runner.submit(_spec(tmp_path), title="ok")
+    _wait(store, job["id"])
+    again = runner.retry(job["id"])
+    assert again["id"] != job["id"]
+    assert again["status"] in {"queued", "running", "succeeded"}
+    _wait(store, again["id"])
+
+
+def test_retry_missing_job(tmp_path: Path, fake_engine: Path) -> None:
+    from app.jobs import JobError
+
+    runner, _store, _events, _out = _runner(tmp_path, fake_engine)
+    with pytest.raises(JobError):
+        runner.retry("20261207-000000-deadbeef")
+
+
+def test_rejects_blocking_spec(tmp_path: Path, fake_engine: Path) -> None:
+    from app.jobs import JobError
+    from app.spec import prepare_spec
+    from app.validate import ValidationContext
+
+    # ``--mask`` without ``--canvas`` is rule 8, a hard block judged from the
+    # spec alone (no hardware / model context needed).
+    context = ValidationContext()
+    prepared, _ = prepare_spec(_spec(tmp_path, mode="inpaint", inpaint={"mask": "mask.png"}))
+    assert prepared["inpaint"] == {"mask": "mask.png"}, prepared["inpaint"]
+
+    runner, _store, events, _out = _runner(tmp_path, fake_engine, validation_context=context)
+    # Guard the premise: the validator itself must block this spec.
+    from app.validate import summarize as _summarize
+    from app.validate import validate_spec as _validate
+
+    direct = _validate(prepared, context)
+    assert _summarize(direct)["block"] >= 1, direct
+    with pytest.raises(JobError) as excinfo:
+        runner.submit(_spec(tmp_path, mode="inpaint", inpaint={"mask": "mask.png"}), title="blocked")
+    assert excinfo.value.code == "JOB_SPEC_BLOCKED"
+    assert "V08" in excinfo.value.detail
+    # Nothing was enqueued, so no job events were published.
+    assert not [name for name, _ in events if name == "job.created"]
+
+
+def test_validation_unavailable_fails_closed(tmp_path: Path, fake_engine: Path) -> None:
+    """A broken validation provider must refuse to enqueue, not skip the gate."""
+    from app.jobs import JobError
+
+    runner, store, events, _out = _runner(tmp_path, fake_engine)
+
+    def broken():
+        raise RuntimeError("context exploded")
+
+    runner._validation_context_provider = broken
+    with pytest.raises(JobError) as excinfo:
+        runner.submit(_spec(tmp_path), title="broken gate")
+    assert excinfo.value.code == "JOB_VALIDATION_UNAVAILABLE"
+    assert store.list() == []
+    assert not [name for name, _ in events if name == "job.created"]
+
+
+def test_events_are_published(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, events, _out = _runner(tmp_path, fake_engine)
+    job = runner.submit(_spec(tmp_path), title="ok")
+    _wait(store, job["id"])
+    _wait_event(events, "job.finished")
+    names = [name for name, _ in events]
+    assert "job.created" in names
+    assert "job.started" in names
+    assert "job.log" in names
+    assert "job.finished" in names
+
+
+def test_shutdown_cancels_running(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, _events, _out = _runner(tmp_path, fake_engine)
+    job = runner.submit(_spec(tmp_path), title="slow", extra_args=["--slow"])
+    deadline = time.time() + 20
+    while time.time() < deadline and store.get(job["id"])["status"] != "running":
+        time.sleep(0.02)
+    runner.shutdown(timeout=10)
+    done = store.get(job["id"])
+    assert done["status"] in {"cancelled", "failed", "interrupted"}
