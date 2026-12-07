@@ -1,0 +1,185 @@
+import type { Spec, SpecIssue } from "./types";
+
+export const SIX_SECTIONS = [
+  "subject_definitions",
+  "summary",
+  "retention_analysis",
+  "detailed_description",
+  "overall_soundscape",
+  "non_diegetic_music",
+] as const;
+
+export type SixSection = (typeof SIX_SECTIONS)[number];
+
+export const SECTION_LABELS: Record<SixSection, string> = {
+  subject_definitions: "主体定义",
+  summary: "一句话概述",
+  retention_analysis: "保持分析",
+  detailed_description: "详细描述",
+  overall_soundscape: "整体声景",
+  non_diegetic_music: "画外音乐",
+};
+
+const SECTION_HEAD_RE = new RegExp(`^\\s*(${SIX_SECTIONS.join("|")})\\s*[:：]`, "i");
+
+export function getPath(source: unknown, path: string): unknown {
+  if (!path) return source;
+  let current: unknown = source;
+  for (const key of path.split(".")) {
+    if (current === null || current === undefined) return undefined;
+    if (Array.isArray(current)) {
+      const index = Number(key);
+      if (!Number.isInteger(index)) return undefined;
+      current = current[index];
+    } else if (typeof current === "object") {
+      current = (current as Record<string, unknown>)[key];
+    } else {
+      return undefined;
+    }
+  }
+  return current;
+}
+
+export function setPath<T>(source: T, path: string, value: unknown): T {
+  const keys = path.split(".").filter(Boolean);
+  if (keys.length === 0) return source;
+  const clone = JSON.parse(JSON.stringify(source)) as unknown as Record<string, unknown>;
+  const root = clone;
+  let cursor: Record<string, unknown> = clone;
+  for (let index = 0; index < keys.length - 1; index += 1) {
+    const key = keys[index];
+    const next = cursor[key];
+    if (next === null || typeof next !== "object") {
+      cursor[key] = /^\d+$/.test(keys[index + 1]) ? [] : {};
+    }
+    cursor = cursor[key] as Record<string, unknown>;
+  }
+  cursor[keys[keys.length - 1]] = value;
+  return root as unknown as T;
+}
+
+export function applyFix(spec: Spec, issue: SpecIssue): Spec {
+  const fix = issue.fix;
+  if (!fix || !issue.field) return spec;
+  if (fix.kind === "set") return setPath(spec, issue.field, fix.value);
+  if (fix.kind === "clear") {
+    const current = getPath(spec, issue.field);
+    return setPath(spec, issue.field, Array.isArray(current) ? [] : "");
+  }
+  return spec;
+}
+
+/** True when a fix can be applied purely by editing the spec. */
+export function isAutoFixable(issue: SpecIssue): boolean {
+  return Boolean(issue.fix && issue.field && (issue.fix.kind === "set" || issue.fix.kind === "clear"));
+}
+
+export const FPS = 24;
+
+export function framesToSeconds(frames: number): number {
+  return Math.max(1, frames) / FPS;
+}
+
+export function formatFrames(frames: number): string {
+  if (!Number.isFinite(frames)) return "—";
+  if (frames <= 1) return "1 帧 · 静图";
+  return `${frames} 帧 · ${framesToSeconds(frames).toFixed(2)}s @${FPS}fps`;
+}
+
+/** Mirrors app/spec.py snap_frames so the UI can preview the snap. */
+export function nearestGrid(frames: number): number {
+  if (!Number.isFinite(frames) || frames <= 1) return 1;
+  if (frames < 5) return 5;
+  const steps = Math.round((frames - 5) / 17);
+  return Math.max(5, 17 * Math.max(0, steps) + 5);
+}
+
+/** Mirrors app/spec.py snap_dimension (round half up, minimum one step). */
+export function nearest32(value: number): number {
+  if (!Number.isFinite(value) || value <= 32) return 32;
+  return Math.max(32, Math.round(value / 32) * 32);
+}
+
+export function isFrameGridValid(frames: number): boolean {
+  return frames === 1 || (frames >= 5 && (frames - 5) % 17 === 0);
+}
+
+export function parseSections(text: string): Record<SixSection, string> {
+  const result = {} as Record<SixSection, string>;
+  for (const section of SIX_SECTIONS) result[section] = "";
+  const buffer: Partial<Record<SixSection, string[]>> = {};
+  let current: SixSection | null = null;
+  for (const line of (text || "").split(/\r?\n/)) {
+    const match = SECTION_HEAD_RE.exec(line);
+    if (match) {
+      current = match[1].toLowerCase() as SixSection;
+      buffer[current] = [line.slice(match[0].length).trim()];
+      continue;
+    }
+    if (current) buffer[current]!.push(line);
+  }
+  for (const section of SIX_SECTIONS) {
+    const lines = buffer[section];
+    if (lines) result[section] = lines.join("\n").trim();
+  }
+  return result;
+}
+
+export function serializeSections(sections: Record<SixSection, string>): string {
+  return SIX_SECTIONS.map((section) => `${section}: ${(sections[section] ?? "").trim()}`).join("\n\n");
+}
+
+export function sectionSkeleton(): string {
+  const empty = Object.fromEntries(SIX_SECTIONS.map((section) => [section, ""])) as Record<SixSection, string>;
+  return serializeSections(empty);
+}
+
+/** Insert only the sections that are missing from the prompt text. */
+export function mergeSkeleton(text: string): string {
+  const existing = parseSections(text);
+  const merged = {} as Record<SixSection, string>;
+  for (const section of SIX_SECTIONS) merged[section] = existing[section];
+  return serializeSections(merged);
+}
+
+export function presentSections(text: string): SixSection[] {
+  const source = text || "";
+  return SIX_SECTIONS.filter((section) => new RegExp(`\\b${section}\\s*[:：]`, "i").test(source));
+}
+
+export function countPictureRefs(text: string): number[] {
+  const found: number[] = [];
+  const re = /<Picture\s+(\d+)>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text || "")) !== null) {
+    const index = Number(match[1]);
+    if (Number.isInteger(index) && !found.includes(index)) found.push(index);
+  }
+  return found.sort((a, b) => a - b);
+}
+
+export function countDialogueTags(text: string): number {
+  const matches = (text || "").match(/<d>[\s\S]*?<\/d>/gi);
+  return matches ? matches.length : 0;
+}
+
+export function hasDialogueIntent(text: string): boolean {
+  return /(说话|唱歌|开口|台词|says|sings|dialogue)/i.test(text || "");
+}
+
+export function parseAdvancedArgs(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+export function formatArgsText(args: string[]): string {
+  return (args || []).join("\n");
+}
+
+export function specKey(spec: Spec | null): string {
+  return spec ? JSON.stringify(spec) : "none";
+}
+
+export const DRAFT_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
