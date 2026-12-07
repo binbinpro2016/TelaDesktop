@@ -132,6 +132,11 @@ export const api = {
   modes: () => request<{ version: number; modes: SpecModeMeta[] }>("/api/spec/modes"),
   defaults: (mode: string) =>
     request<{ spec: Spec }>(`/api/spec/defaults?mode=${encodeURIComponent(mode)}`),
+  batchJobs: (payload: { spec: Spec; title?: string; count: number; seed?: number; seedStep?: number }) =>
+    request<{ jobs: Job[]; count: number }>("/api/jobs/batch", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   validate: (spec: Spec) =>
     request<SpecValidation>("/api/validate", { method: "POST", body: JSON.stringify({ spec }) }),
   preview: (spec: Spec, engineExe = "tela.exe") =>

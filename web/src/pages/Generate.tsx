@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Command, ListChecks, Play, TriangleAlert } from "lucide-react";
+import { Command, Layers, ListChecks, Play, TriangleAlert } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import type { Bootstrap, Spec, SpecIssue } from "../lib/types";
 import { useCommandPreview, useModes, useValidation } from "../lib/queries";
@@ -9,7 +9,7 @@ import { applyFix, isAutoFixable, isNormalizationOf, mergeServerFixes, specKey }
 import { queueHash } from "../lib/router";
 import { useWorkbench } from "../stores/workbench";
 import { toast } from "../stores/toasts";
-import { Badge, Button, Card, CardBody, Spinner, Tooltip, usePageMeta } from "../components/ui";
+import { Badge, Button, Card, CardBody, Input, Modal, Spinner, Tooltip, usePageMeta } from "../components/ui";
 import { ModePicker } from "../components/workbench/ModePicker";
 import { AssetSlots } from "../components/workbench/AssetSlots";
 import { PromptEditor } from "../components/workbench/PromptEditor";
@@ -268,6 +268,40 @@ export function GeneratePage({
     });
   }, [startJob]);
 
+  // -- batch seed sweep ------------------------------------------------
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchCount, setBatchCount] = useState(4);
+  const [batchStep, setBatchStep] = useState(1);
+  const batchPending = useRef(false);
+
+  const runBatch = useCallback(async () => {
+    if (!spec || batchPending.current) return;
+    if ((effectiveSummary?.block ?? 0) > 0) {
+      setIssueOpen(true);
+      toast.warn("还有阻断项", "修掉阻断项后才能批量生成");
+      return;
+    }
+    batchPending.current = true;
+    try {
+      const seed = spec.output.seed;
+      const result = await api.batchJobs({
+        spec,
+        title: title || "批量",
+        count: Math.max(1, Math.min(50, batchCount)),
+        seed: seed >= 0 ? seed : undefined,
+        seedStep: batchStep,
+      });
+      setBatchOpen(false);
+      toast.success(`已入队 ${result.count} 个任务`, `seed 步进 ${batchStep}`);
+      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      onNavigate(queueHash(result.jobs[0]?.id ?? ""));
+    } catch (error) {
+      toast.error("批量入队失败", error instanceof ApiError ? error.message : String(error));
+    } finally {
+      batchPending.current = false;
+    }
+  }, [batchCount, batchStep, effectiveSummary, onNavigate, queryClient, spec, title]);
+
   // -- Ctrl+Enter starts the render ------------------------------------
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -374,8 +408,24 @@ export function GeneratePage({
         <Button variant="ghost" icon={<ListChecks size={14} />} onClick={() => setIssueOpen(true)}>
           校验详情
         </Button>
+        {validation.data?.estimate && (
+          <Tooltip content={validation.data.estimate.notes.join(" · ")}>
+            <span className={clsx("estimate-chip", `is-${validation.data.estimate.level}`)}>
+              ≈ {(validation.data.estimate.vramPeakMb / 1024).toFixed(1)} GB ·{" "}
+              {estLabel(validation.data.estimate.seconds)}
+            </span>
+          </Tooltip>
+        )}
         <Button variant="secondary" icon={<Command size={14} />} onClick={() => setCommandOpen(true)}>
           命令预览
+        </Button>
+        <Button
+          variant="ghost"
+          icon={<Layers size={14} />}
+          onClick={() => setBatchOpen(true)}
+          disabled={blockCount > 0}
+        >
+          批量
         </Button>
         {/* Only a *known* block disables the button. While a fresh verdict is
             still arriving the click must work: startOnce validates the current
@@ -407,6 +457,49 @@ export function GeneratePage({
         「开始生成」会用当前 Spec 入队并跳到队列页；取消、日志与失败诊断在队列页查看。
       </p>
 
+      <Modal
+        open={batchOpen}
+        onOpenChange={setBatchOpen}
+        title="批量生成"
+        description="同一个 Spec 用递增 seed 连续入队；串行执行，不会并发占显存。"
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setBatchOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={() => void runBatch()}>
+              入队 {batchCount} 个
+            </Button>
+          </>
+        }
+      >
+        <div className="form-grid-2">
+          <label className="field">
+            <span className="field-label">任务数</span>
+            <Input
+              type="number"
+              min={1}
+              max={50}
+              value={batchCount}
+              onChange={(event) => setBatchCount(Math.max(1, Math.min(50, Number(event.target.value) || 1)))}
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">seed 步进</span>
+            <Input
+              type="number"
+              min={1}
+              value={batchStep}
+              onChange={(event) => setBatchStep(Math.max(1, Number(event.target.value) || 1))}
+            />
+          </label>
+        </div>
+        <p className="muted small">
+          起始 seed：{spec && spec.output.seed >= 0 ? spec.output.seed : "随机（-1）时按 0 起算"}
+        </p>
+      </Modal>
+
       <IssueModal open={issueOpen} onOpenChange={setIssueOpen} issues={issues} onFix={fixIssue} onNavigate={onNavigate} />
       <CommandModal open={commandOpen} onOpenChange={setCommandOpen}>
         <CommandPreviewPanel result={preview.data} loading={preview.isFetching} />
@@ -422,4 +515,15 @@ function summarizeLevels(issues: SpecIssue[]): { block: number; warn: number; in
     else result.info += 1;
   }
   return result;
+}
+
+/** Compact duration for the estimate chip. */
+function estLabel(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "—";
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  if (minutes < 60) return `${minutes}m${String(rest).padStart(2, "0")}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h${String(minutes % 60).padStart(2, "0")}m`;
 }

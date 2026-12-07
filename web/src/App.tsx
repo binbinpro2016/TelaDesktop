@@ -1,10 +1,11 @@
 import { useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ApiError } from "./lib/api";
+import { api, ApiError } from "./lib/api";
 import { useBootstrap } from "./lib/queries";
 import { useRoute, settingsHash } from "./lib/router";
 import { useServerEvents } from "./lib/useEvents";
 import { useUiStore } from "./stores/ui";
+import { toast } from "./stores/toasts";
 import { AppShell } from "./components/AppShell";
 import { Onboarding } from "./components/Onboarding";
 import { Toaster } from "./components/Toaster";
@@ -29,6 +30,24 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.reduceMotion = reduceMotion ? "true" : "false";
   }, [reduceMotion]);
+
+  // Check for a newer engine once per launch (the backend caches the answer).
+  const checkOnStart = bootstrapQuery.data?.settings.settings.ui.checkOnStart !== false;
+  const engineReady = Boolean(bootstrapQuery.data?.engine?.active);
+  useEffect(() => {
+    if (!bootstrapQuery.data || !checkOnStart || !engineReady) return;
+    let cancelled = false;
+    api
+      .checkUpdate(false)
+      .then((result) => {
+        if (cancelled || !result.check.updateAvailable) return;
+        toast.info(`发现新引擎 ${result.check.latest}`, "可在「设置 → 引擎」更新");
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [bootstrapQuery.data, checkOnStart, engineReady]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

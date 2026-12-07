@@ -118,9 +118,12 @@ export function GeneralSettings({ bootstrap }: { bootstrap: Bootstrap }) {
             <div className="setting-row is-static">
               <div className="setting-row-text">
                 <span className="setting-label">启动时检查引擎更新</span>
-                <span className="setting-desc">发现新版本时在顶部状态条显示徽标，不会自动安装。</span>
+                <span className="setting-desc">发现新版本时提示，不会自动安装。</span>
               </div>
-              <Badge tone="neutral">M0.5</Badge>
+              <Switch
+                checked={settings.ui.checkOnStart !== false}
+                onCheckedChange={(value) => save.mutate({ ui: { checkOnStart: value } })}
+              />
             </div>
             <div className="setting-row is-static">
               <div className="setting-row-text">

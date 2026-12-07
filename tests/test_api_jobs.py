@@ -246,3 +246,42 @@ def test_artifact_of_deleted_job_is_no_longer_previewable(client_env) -> None:
     client.delete(f"/api/jobs/{job['id']}")
     # The record that granted access is gone, so the path is no longer allowed.
     assert client.get("/api/media/preview", params={"path": str(target)}).status_code == 403
+
+def test_batch_enqueues_sequential_seeds(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    spec = _runnable_spec(tmp_path)
+    spec["output"]["seed"] = 10
+
+    response = client.post("/api/jobs/batch", json={"spec": spec, "title": "sweep", "count": 3, "seedStep": 5})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["count"] == 3
+    seeds = []
+    for job in body["jobs"]:
+        assert job["title"].startswith("sweep")
+        seeds.append(job["spec"]["output"]["seed"])
+    assert seeds == [10, 15, 20]
+
+
+def test_batch_clamps_count(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    spec = _runnable_spec(tmp_path)
+    response = client.post("/api/jobs/batch", json={"spec": spec, "count": 999})
+    assert response.status_code == 200
+    assert response.json()["count"] == 50
+
+
+def test_batch_rejects_blocked_spec(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    spec = _runnable_spec(tmp_path)
+    spec["firstFrame"] = "a.png"
+    spec["output"]["frames"] = 1
+    response = client.post("/api/jobs/batch", json={"spec": spec, "count": 2})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "JOB_SPEC_BLOCKED"
+
+
+def test_batch_requires_spec(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    response = client.post("/api/jobs/batch", json={"count": 2})
+    assert response.status_code == 400

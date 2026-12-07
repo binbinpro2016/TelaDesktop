@@ -29,6 +29,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ui": {
         "theme": "dark",
         "language": "zh-CN",
+        # Check GitHub for a newer engine once when the app starts.
+        "checkOnStart": True,
     },
     "library": {
         # Write a `<name>.json` sidecar next to every indexed artefact (E05).

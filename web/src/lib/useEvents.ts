@@ -97,6 +97,18 @@ export function useServerEvents(): void {
         /* ignore malformed event */
       }
       applyJobEvent(name, payload as Record<string, unknown>);
+      // Terminal states are worth an in-app notification; logs/progress are not.
+      const jobTitle =
+        String((payload as Record<string, unknown>).title || "") ||
+        String(((payload as Record<string, unknown>).job as Record<string, unknown> | undefined)?.title || "");
+      if (name === "job.finished") {
+        toast.success("生成完成", jobTitle || undefined);
+      } else if (name === "job.failed") {
+        const diagnosis = (payload as Record<string, unknown>).diagnosis as Record<string, unknown> | undefined;
+        toast.error("生成失败", String(diagnosis?.message || jobTitle || "打开队列查看日志"));
+      } else if (name === "job.cancelled") {
+        toast.warn("任务已取消", jobTitle || undefined);
+      }
       if (payload.jobId) {
         void queryClient.invalidateQueries({ queryKey: ["job", payload.jobId] });
         void queryClient.invalidateQueries({ queryKey: ["job-logs", payload.jobId] });

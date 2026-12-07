@@ -29,6 +29,7 @@ from .dialogs import pick as pick_dialog
 from .drafts import DraftError, DraftStore
 from .engine import EngineError, EngineManager
 from .events import EventBus
+from .estimate import estimate_job
 from .hardware import collect as collect_hardware
 from .jobs import JobError, JobStore
 from .library import LibraryStore
@@ -129,6 +130,14 @@ class JobPayload(BaseModel):
 
 class JobActionPayload(BaseModel):
     pass
+
+
+class BatchPayload(BaseModel):
+    spec: dict[str, Any] = Field(default_factory=dict)
+    title: str = ""
+    count: int = 1
+    seed: int | None = None
+    seedStep: int = 1
 
 
 class LibraryPatch(BaseModel):
@@ -667,7 +676,12 @@ def create_app(ctx: AppContext) -> FastAPI:
         raw = payload.spec if payload.spec else {"mode": payload.mode or "ref2va-swap"}
         spec, issues = prepare_spec(raw)
         issues.extend(validate_spec(spec, await _validation_context()))
-        return {"spec": spec, "issues": issues, "summary": summarize(issues)}
+        return {
+            "spec": spec,
+            "issues": issues,
+            "summary": summarize(issues),
+            "estimate": estimate_job(spec, vram_limit_mb=_vram_limit_mb(ctx)),
+        }
 
     @app.post("/api/command/preview")
     async def command_preview(payload: PreviewPayload) -> dict[str, Any]:
@@ -798,6 +812,35 @@ def create_app(ctx: AppContext) -> FastAPI:
             lambda: ctx.runner.submit(payload.spec, title=payload.title, extra_args=None)
         )
         return {"job": job}
+
+    @app.post("/api/jobs/batch")
+    async def jobs_batch(payload: BatchPayload) -> dict[str, Any]:
+        """Enqueue the same spec with a run of seeds (batch seed sweep)."""
+        if not payload.spec:
+            raise HTTPException(status_code=400, detail="缺少 spec")
+        count = max(1, min(int(payload.count or 1), 50))
+        prepared, _issues = await run_in_threadpool(prepare_spec, payload.spec)
+        base_seed = prepared.get("output", {}).get("seed", -1)
+        if payload.seed is not None:
+            base_seed = int(payload.seed)
+        step = int(payload.seedStep or 1) or 1
+        if base_seed is None or int(base_seed) < 0:
+            # A random/-1 seed cannot be swept; fall back to sequential indexes.
+            base_seed = 0
+        jobs: list[dict[str, Any]] = []
+        for index in range(count):
+            candidate = dict(prepared)
+            candidate["output"] = dict(prepared.get("output") or {})
+            candidate["output"]["seed"] = int(base_seed) + index * step
+            title = payload.title or ""
+            if count > 1:
+                title = f"{title or '批量'} · #{index + 1}"
+            jobs.append(
+                await run_in_threadpool(
+                    lambda spec=candidate, name=title: ctx.runner.submit(spec, title=name, extra_args=None)
+                )
+            )
+        return {"jobs": jobs, "count": len(jobs)}
 
     @app.get("/api/jobs/{job_id}")
     async def jobs_get(job_id: str) -> dict[str, Any]:
@@ -1100,6 +1143,21 @@ def _build_diagnostics(ctx: AppContext, options: DiagnosticsPayload) -> Path:
                 except OSError:
                     pass
     return target
+
+
+def _vram_limit_mb(ctx: AppContext) -> int | None:
+    """Detected GPU memory, used to grade the estimate; None when unknown."""
+    try:
+        state = ctx.hardware.get()
+    except Exception:  # pragma: no cover - hardware probing is best effort
+        return None
+    gpu = (state or {}).get("gpu") or {}
+    memory = gpu.get("memoryMb")
+    try:
+        value = int(memory)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
 
 
 def _assert_no_running_job(ctx: AppContext) -> None:

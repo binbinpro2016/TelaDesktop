@@ -165,7 +165,7 @@ export interface SettingsFile {
   paths: { models: string; comfyui: string; cache: string; output: string };
   engine: { channel: string; keepZip: boolean };
   download: { mirror: string; proxy: string };
-  ui: { theme: string; language: string; onboarded?: boolean; startPage?: string; reduceMotion?: boolean; logFontSize?: number };
+  ui: { theme: string; language: string; onboarded?: boolean; startPage?: string; reduceMotion?: boolean; logFontSize?: number; checkOnStart?: boolean };
   advanced: { devtools: boolean };
 }
 
@@ -316,10 +316,19 @@ export interface SpecModeMeta {
   requires: string[];
 }
 
+export interface SpecEstimate {
+  vramPeakMb: number;
+  seconds: number;
+  level: "ok" | "tight" | "block";
+  notes: string[];
+  basis: { frames: number; megapixels: number; steps: number; precision: string };
+}
+
 export interface SpecValidation {
   spec: Spec;
   issues: SpecIssue[];
   summary: SpecSummary;
+  estimate?: SpecEstimate;
 }
 
 export interface CommandPreview {

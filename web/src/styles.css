@@ -4724,6 +4724,30 @@ html[data-reduce-motion="true"] *::after {
   background: #000;
 }
 
+.estimate-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-raised);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
+.estimate-chip.is-tight {
+  border-color: var(--warn-border, #7a5a24);
+  color: var(--warn, #f0b45e);
+}
+
+.estimate-chip.is-block {
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
 /* ------------------------------------------------------------------ */
 /* assets                                                              */
 /* ------------------------------------------------------------------ */
