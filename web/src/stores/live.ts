@@ -1,12 +1,24 @@
 import { create } from "zustand";
 import type { InstallState } from "../lib/types";
 
+export interface LiveJobEvent {
+  jobId: string;
+  status: string;
+  pct: number | null;
+  step: number | null;
+  total: number | null;
+  phase: string | null;
+  at: number;
+}
+
 interface LiveState {
   connected: boolean;
   install: InstallState | null;
   lastEventAt: number | null;
+  jobEvents: LiveJobEvent[];
   setConnected: (value: boolean) => void;
   applyInstallEvent: (payload: Record<string, unknown>) => void;
+  applyJobEvent: (name: string, payload: Record<string, unknown>) => void;
   setInstall: (state: InstallState | null) => void;
   reset: () => void;
 }
@@ -30,8 +42,38 @@ export const useLiveStore = create<LiveState>((set) => ({
   connected: false,
   install: null,
   lastEventAt: null,
+  jobEvents: [],
   setConnected: (value) => set({ connected: value }),
   setInstall: (state) => set({ install: state }),
+  applyJobEvent: (name, payload) =>
+    set((state) => {
+      const jobId = typeof payload.jobId === "string" ? payload.jobId : "";
+      if (!jobId) return { lastEventAt: Date.now() };
+      const status =
+        typeof payload.status === "string"
+          ? payload.status
+          : name === "job.finished"
+            ? "succeeded"
+            : name === "job.failed"
+              ? "failed"
+              : name === "job.cancelled"
+                ? "cancelled"
+                : name === "job.started"
+                  ? "running"
+                  : "queued";
+      const entry: LiveJobEvent = {
+        jobId,
+        status,
+        pct: typeof payload.pct === "number" ? payload.pct : null,
+        step: typeof payload.step === "number" ? payload.step : null,
+        total: typeof payload.total === "number" ? payload.total : null,
+        phase: typeof payload.phase === "string" ? payload.phase : null,
+        at: Date.now(),
+      };
+      // Keep only the recent tail; the queue list is the source of truth.
+      const next = [...state.jobEvents.filter((item) => item.jobId !== jobId), entry].slice(-50);
+      return { jobEvents: next, lastEventAt: Date.now() };
+    }),
   applyInstallEvent: (payload) =>
     set((state) => {
       const base = state.install ?? idleInstall;
@@ -52,7 +94,7 @@ export const useLiveStore = create<LiveState>((set) => ({
         },
       };
     }),
-  reset: () => set({ connected: false, install: null, lastEventAt: null }),
+  reset: () => set({ connected: false, install: null, lastEventAt: null, jobEvents: [] }),
 }));
 
 export function resolveInstall(

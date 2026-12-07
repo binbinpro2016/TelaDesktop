@@ -231,6 +231,22 @@ def test_list_rebuilds_from_snapshots(tmp_path: Path) -> None:
     assert listed[0]["title"] == "snapshot only"
 
 
+def test_duration_is_utc_not_local(tmp_path: Path) -> None:
+    """Regression: ``mktime`` treated the ``...Z`` stamp as local time.
+
+    On a UTC+8 host that inflated every duration by 8 hours (28800 s).
+    """
+    import time as _time
+
+    store = _store(tmp_path)
+    job = store.create(_spec(), title="a", argv=[], display="")
+    started = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(_time.time() - 5))
+    store._patch(job["id"], {"status": "running", "startedAt": started})
+    done = store.finish(job["id"], "succeeded", exit_code=0)
+    assert done["durationS"] is not None
+    assert 4.0 <= done["durationS"] <= 15.0, done["durationS"]
+
+
 def test_delete_removes_dir_and_row(tmp_path: Path) -> None:
     store = _store(tmp_path)
     job = store.create(_spec(), title="a", argv=[], display="")

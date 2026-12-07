@@ -12,6 +12,7 @@ import { Logo } from "./components/Logo";
 import { Button, Card, CardBody, PageMetaProvider, Spinner, TooltipProvider } from "./components/ui";
 import { OverviewPage } from "./pages/Overview";
 import { GeneratePage } from "./pages/Generate";
+import { QueuePage } from "./pages/Queue";
 import { SettingsPage } from "./pages/Settings";
 import { SoonPage } from "./pages/Soon";
 
@@ -85,6 +86,8 @@ export default function App() {
     switch (route.name) {
       case "generate":
         return <GeneratePage bootstrap={bootstrap} onNavigate={navigate} />;
+      case "queue":
+        return <QueuePage key={route.jobId} initialJobId={route.jobId} />;
       case "settings":
         return <SettingsPage tab={route.tab} bootstrap={bootstrap} onNavigate={navigate} />;
       case "soon":

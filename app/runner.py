@@ -15,6 +15,7 @@ frame or percentage token. Otherwise the job shows elapsed time only.
 from __future__ import annotations
 
 import ctypes
+import calendar
 import logging
 import os
 import queue
@@ -532,10 +533,11 @@ def _recent_files(directory: Path, limit: int = 40) -> list[Path]:
 
 
 def _parse_iso(value: Any) -> float | None:
+    """Parse ``...Z`` into a real UTC epoch (``mktime`` would assume local time)."""
     text = str(value or "")
     if not text:
         return None
     try:
-        return time.mktime(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ"))
+        return float(calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ")))
     except (ValueError, OverflowError):
         return None

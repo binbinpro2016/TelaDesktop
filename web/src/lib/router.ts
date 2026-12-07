@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 export type Route =
   | { name: "overview" }
   | { name: "generate" }
+  | { name: "queue"; jobId: string }
   | { name: "settings"; tab: string }
   | { name: "soon"; key: string }
   | { name: "notfound"; hash: string };
@@ -12,9 +13,14 @@ export function parseHash(hash: string): Route {
   const parts = clean.split("/").filter(Boolean);
   if (parts.length === 0) return { name: "overview" };
   if (parts[0] === "generate") return { name: "generate" };
+  if (parts[0] === "queue") return { name: "queue", jobId: parts[1] || "" };
   if (parts[0] === "settings") return { name: "settings", tab: parts[1] || "general" };
   if (parts[0] === "soon") return { name: "soon", key: parts[1] || "generate" };
   return { name: "notfound", hash: clean };
+}
+
+export function queueHash(jobId = ""): string {
+  return jobId ? `#/queue/${jobId}` : "#/queue";
 }
 
 export function useRoute(): { route: Route; navigate: (hash: string) => void } {

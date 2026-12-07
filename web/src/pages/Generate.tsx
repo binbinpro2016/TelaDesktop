@@ -6,6 +6,7 @@ import { api, ApiError } from "../lib/api";
 import type { Bootstrap, Spec, SpecIssue } from "../lib/types";
 import { useCommandPreview, useModes, useValidation } from "../lib/queries";
 import { applyFix, isAutoFixable, specKey } from "../lib/spec";
+import { queueHash } from "../lib/router";
 import { useWorkbench } from "../stores/workbench";
 import { toast } from "../stores/toasts";
 import { Badge, Button, Card, CardBody, Spinner, Tooltip, usePageMeta } from "../components/ui";
@@ -193,23 +194,57 @@ export function GeneratePage({
     }
   }, [queryClient, spec?.mode, startNew]);
 
-  // -- Ctrl+Enter: explain that running arrives with M1-C --------------
+  // -- start a render --------------------------------------------------
+  const startJob = useCallback(async () => {
+    if (!spec) return;
+    if ((summary?.block ?? 0) > 0) {
+      setIssueOpen(true);
+      toast.warn("还有阻断项", "修掉阻断项后才能开始生成");
+      return;
+    }
+    if (!summary) {
+      toast.info("校验尚未完成", "稍等一秒再点开始");
+      return;
+    }
+    try {
+      const result = await api.createJob(spec, title);
+      toast.success("已加入队列", result.job.id);
+      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      onNavigate(queueHash(result.job.id));
+    } catch (error) {
+      if (error instanceof ApiError) {
+        toast.error("无法开始生成", error.detail ? `${error.message}：${error.detail}` : error.message);
+      } else {
+        toast.error("无法开始生成", String(error));
+      }
+    }
+  }, [onNavigate, queryClient, spec, summary, title]);
+
+  const startPending = useRef(false);
+  const startOnce = useCallback(() => {
+    if (startPending.current) return;
+    startPending.current = true;
+    void startJob().finally(() => {
+      startPending.current = false;
+    });
+  }, [startJob]);
+
+  // -- Ctrl+Enter starts the render ------------------------------------
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
         event.preventDefault();
-        const blocked = (summary?.block ?? 0) > 0;
-        if (blocked) {
+        if ((summary?.block ?? 0) > 0) {
           setIssueOpen(true);
-          toast.warn("还有阻断项", "先修掉阻断项，出片能力在 M1-C 提供");
+          toast.warn("还有阻断项", "修掉阻断项后才能开始生成");
           return;
         }
-        toast.info("出片将在 M1-C 提供", "当前版本可以校验并复制命令，不会启动推理");
+        startOnce();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [summary]);
+  }, [startOnce, summary]);
 
   const modeMeta = modesQuery.data?.modes.find((mode) => mode.id === (spec?.mode ?? ""));
   const blockCount = summary?.block ?? 0;
@@ -295,9 +330,14 @@ export function GeneratePage({
         <Button variant="secondary" icon={<Command size={14} />} onClick={() => setCommandOpen(true)}>
           命令预览
         </Button>
-        <Tooltip content="出片能力在 M1-C 提供">
+        <Tooltip content={blockCount > 0 ? "先修掉阻断项" : "入队并跳到任务队列（Ctrl+Enter）"}>
           <span>
-            <Button variant="primary" icon={<Play size={15} />} disabled>
+            <Button
+              variant="primary"
+              icon={<Play size={15} />}
+              onClick={startOnce}
+              disabled={blockCount > 0 || !valid}
+            >
               开始生成
             </Button>
           </span>
@@ -319,7 +359,7 @@ export function GeneratePage({
 
       <p className="muted small row gap-1">
         <TriangleAlert size={12} />
-        当前构建只做“选素材 → 写提示词 → 校验 → 命令预览”，不会启动推理任务；出片、取消与日志在 M1-C 提供。
+        「开始生成」会用当前 Spec 入队并跳到队列页；取消、日志与失败诊断在队列页查看。结果预览与作品库在 M1-D 提供。
       </p>
 
       <IssueModal open={issueOpen} onOpenChange={setIssueOpen} issues={issues} onFix={fixIssue} onNavigate={onNavigate} />

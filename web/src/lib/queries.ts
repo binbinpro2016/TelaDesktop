@@ -80,3 +80,44 @@ export function useCommandPreview(spec: Spec | null, enabled = true) {
     placeholderData: (previous) => previous,
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* jobs (M1-C)                                                        */
+/* ------------------------------------------------------------------ */
+export function useJobs(status = "") {
+  return useQuery({
+    queryKey: ["jobs", status],
+    queryFn: () => api.jobs(status),
+    staleTime: 2_000,
+    // Poll faster while something is queued or running so progress feels live.
+    refetchInterval: (query) => {
+      const jobs = query.state.data?.jobs ?? [];
+      return jobs.some((job) => job.status === "running" || job.status === "queued") ? 2_000 : 10_000;
+    },
+  });
+}
+
+export function useJob(id: string | null) {
+  return useQuery({
+    queryKey: ["job", id],
+    queryFn: () => api.job(id as string),
+    enabled: Boolean(id),
+    staleTime: 1_000,
+    retry: 0,
+    refetchInterval: (query) => {
+      const status = query.state.data?.job?.status;
+      return status === "running" || status === "queued" ? 1_500 : false;
+    },
+  });
+}
+
+export function useJobLogs(id: string | null, after = 0) {
+  return useQuery({
+    queryKey: ["job-logs", id, after],
+    queryFn: () => api.jobLogs(id as string, after, 500),
+    enabled: Boolean(id),
+    staleTime: 1_000,
+    retry: 0,
+    refetchInterval: after === 0 ? 2_000 : false,
+  });
+}

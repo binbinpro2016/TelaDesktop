@@ -378,3 +378,65 @@ export interface AssetProbe {
   durationS: number | null;
   error: string;
 }
+
+/* ------------------------------------------------------------------ */
+/* jobs (M1-C)                                                        */
+/* ------------------------------------------------------------------ */
+export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted";
+
+export interface JobArtifact {
+  path: string;
+  sizeBytes: number;
+  kind: string;
+}
+
+export interface JobError {
+  code: string;
+  message: string;
+  detail: string;
+  hint: string;
+}
+
+export interface JobProgress {
+  phase: string;
+  step: number | null;
+  total: number | null;
+  pct: number | null;
+  activityAt: string | null;
+}
+
+export interface Job {
+  id: string;
+  status: JobStatus;
+  mode: string;
+  title: string;
+  createdAt: string;
+  createdEpoch: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationS: number | null;
+  exitCode: number | null;
+  pid: number | null;
+  engineVersion: string | null;
+  outputPath: string | null;
+  artifacts: JobArtifact[];
+  error: JobError | null;
+  progress: JobProgress | null;
+  spec?: Spec;
+  argv?: string[];
+  display?: string;
+}
+
+export interface JobLogLine {
+  seq: number;
+  stream: string;
+  level: "error" | "warn" | "info" | "debug";
+  line: string;
+  ts: string;
+}
+
+export interface JobLogs {
+  lines: JobLogLine[];
+  nextSeq: number;
+  total: number;
+}

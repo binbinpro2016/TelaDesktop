@@ -9,6 +9,8 @@ import type {
   EngineCheck,
   EngineEnvelope,
   Hardware,
+  Job,
+  JobLogs,
   ModelCatalog,
   PreviewResult,
   ProbeResult,
@@ -149,4 +151,26 @@ export const api = {
       body: JSON.stringify({ paths }),
     }),
   mediaUrl: (path: string) => `/api/media/preview?path=${encodeURIComponent(path)}`,
+
+  // -- jobs (M1-C) ------------------------------------------------------
+  jobs: (status = "", limit = 200) =>
+    request<{ jobs: Job[] }>(
+      `/api/jobs?${new URLSearchParams({ ...(status ? { status } : {}), limit: String(limit) })}`,
+    ),
+  job: (id: string) => request<{ job: Job }>(`/api/jobs/${encodeURIComponent(id)}`),
+  createJob: (spec: Spec, title = "") =>
+    request<{ job: Job }>("/api/jobs", { method: "POST", body: JSON.stringify({ spec, title }) }),
+  cancelJob: (id: string) =>
+    request<{ job: Job }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  retryJob: (id: string) =>
+    request<{ job: Job }>(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
+  jobLogs: (id: string, after = 0, limit = 500) =>
+    request<JobLogs>(
+      `/api/jobs/${encodeURIComponent(id)}/logs?${new URLSearchParams({
+        after: String(after),
+        limit: String(limit),
+      })}`,
+    ),
+  revealJob: (id: string) =>
+    request<{ ok: boolean; path: string }>(`/api/jobs/${encodeURIComponent(id)}/reveal`, { method: "POST" }),
 };

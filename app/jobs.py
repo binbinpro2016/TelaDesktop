@@ -16,6 +16,7 @@ The index is only a cache: :meth:`JobStore.list` falls back to reading
 
 from __future__ import annotations
 
+import calendar
 import contextlib
 import json
 import os
@@ -583,24 +584,28 @@ class JobStore:
 
 
 def _epoch_of(created_at: Any) -> float:
+    return _utc_epoch(created_at) or 0.0
+
+
+def _utc_epoch(value: Any) -> float | None:
+    """Parse the ``...Z`` timestamps written by :func:`now_iso`.
+
+    ``time.mktime`` treats the struct as *local* time, which silently shifted
+    every duration by the timezone offset (8 h in CST). ``calendar.timegm``
+    reads it as the UTC value it is.
+    """
+    text = str(value or "")
+    if not text:
+        return None
     try:
-        return time.mktime(time.strptime(str(created_at or ""), "%Y-%m-%dT%H:%M:%SZ"))
+        return float(calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ")))
     except (ValueError, OverflowError):
-        return 0.0
+        return None
 
 
 def _duration(started_at: Any, created_at: Any) -> float | None:
-    def parse(value: Any) -> float | None:
-        text = str(value or "")
-        if not text:
-            return None
-        try:
-            return time.mktime(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ"))
-        except (ValueError, OverflowError):
-            return None
-
     end = time.time()
-    start = parse(started_at) or parse(created_at)
+    start = _utc_epoch(started_at) or _utc_epoch(created_at)
     if start is None:
         return None
     return round(max(0.0, end - start), 3)
