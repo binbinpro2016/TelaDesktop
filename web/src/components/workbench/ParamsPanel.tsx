@@ -203,14 +203,25 @@ export function ParamsPanel({
                 variant="ghost"
                 size="sm"
                 icon={<Plus size={13} />}
-                onClick={() => patch((draft) => void draft.model.loras.push({ path: "", strength: 1 }))}
+                onClick={() =>
+                  patch((draft) => {
+                    // Seed the row with a real file when one is available: the
+                    // backend drops LoRA entries with an empty path, so pushing
+                    // `{ path: "" }` made the row vanish until a second click.
+                    const first = loraOptions[0]?.value ?? "";
+                    draft.model.loras.push({ path: first, strength: 1 });
+                  })
+                }
+                disabled={loraOptions.length === 0}
               >
                 添加
               </Button>
             </div>
             {spec.model.loras.length === 0 ? (
               <p className="muted small">
-                未挂载 LoRA（loras 目录里 {loras.length} 个）。INT4 / NVFP4 checkpoint 会自动加 <code>:branch</code>。
+                {loraOptions.length === 0
+                  ? "loras 目录里没有可用模型，先在设置里确认模型根。"
+                  : `未挂载 LoRA（loras 目录里 ${loras.length} 个）。INT4 / NVFP4 checkpoint 会自动加 :branch。`}
               </p>
             ) : (
               <div className="lora-list">

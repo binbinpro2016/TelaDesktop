@@ -276,6 +276,36 @@ def test_prepare_ignores_none_and_number_loras() -> None:
         assert spec["model"]["loras"] == []
 
 
+def test_prepare_keeps_unfilled_lora_row() -> None:
+    """A row the user just added must survive normalization.
+
+    Regression: the UI's "添加" pushed ``{path: "", strength: 1}`` and the
+    normalizer dropped it, so the row vanished and the button looked broken
+    until clicked twice.
+    """
+    spec, _issues = prepare_spec(
+        {"mode": "i2v", "model": {"loras": [{"path": "", "strength": 1}]}}
+    )
+    assert spec["model"]["loras"] == [{"path": "", "strength": 1.0}]
+
+    # Normalizing again must not drop it either (autosave round-trips).
+    again, _ = prepare_spec(spec)
+    assert again["model"]["loras"] == [{"path": "", "strength": 1.0}]
+
+
+def test_prepare_still_drops_fully_empty_lora() -> None:
+    """Pure junk (no path, no options) must not accumulate in the spec."""
+    spec, _issues = prepare_spec({"mode": "i2v", "model": {"loras": [{"path": ""}]}})
+    assert spec["model"]["loras"] == []
+
+
+def test_prepare_keeps_unfilled_lora_with_mode_only() -> None:
+    spec, _issues = prepare_spec(
+        {"mode": "i2v", "model": {"loras": [{"path": "", "mode": "branch"}]}}
+    )
+    assert spec["model"]["loras"] == [{"path": "", "mode": "branch"}]
+
+
 def test_prepare_wraps_single_ref_scalar() -> None:
     spec, _issues = prepare_spec({"mode": "ref2va-swap", "refs": "D:/assets/a.png"})
     assert [(ref["kind"], ref["id"]) for ref in spec["refs"]] == [("image", "r1")]

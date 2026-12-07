@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Command, Play, TriangleAlert } from "lucide-react";
+import { Command, ListChecks, Play, TriangleAlert } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import type { Bootstrap, Spec, SpecIssue } from "../lib/types";
 import { useCommandPreview, useModes, useValidation } from "../lib/queries";
@@ -371,6 +371,9 @@ export function GeneratePage({
               : "阻断项为 0 时才允许出片"}
         </span>
         <span className="spacer" />
+        <Button variant="ghost" icon={<ListChecks size={14} />} onClick={() => setIssueOpen(true)}>
+          校验详情
+        </Button>
         <Button variant="secondary" icon={<Command size={14} />} onClick={() => setCommandOpen(true)}>
           命令预览
         </Button>

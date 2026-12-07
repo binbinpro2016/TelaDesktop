@@ -426,6 +426,17 @@ def _normalize_loras(value: Any) -> list[dict[str, Any]]:
             continue
         path = _as_str(item.get("path"), "").strip()
         if not path:
+            # Keep an explicitly requested-but-not-yet-filled row. Dropping it
+            # made the UI's "添加" button look broken: the row appeared, then the
+            # normalized spec came back without it.
+            if item.get("mode") is not None or item.get("strength") is not None:
+                placeholder: dict[str, Any] = {"path": ""}
+                if item.get("strength") is not None:
+                    placeholder["strength"] = _as_float(item.get("strength"), 1.0)
+                lora_mode = _as_str(item.get("mode"), "").strip()
+                if lora_mode in _LORA_MODES:
+                    placeholder["mode"] = lora_mode
+                result.append(placeholder)
             continue
         lora: dict[str, Any] = {"path": path}
         if item.get("strength") is not None:
