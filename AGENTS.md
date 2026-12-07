@@ -29,7 +29,7 @@
   - `dist\TelaStudio\TelaStudio.exe` —— 免安装目录版。
   - `dist\TelaStudio-Setup-0.1.0.exe` —— NSIS 安装包。
   - `F:\TelaStudio-发布\TelaStudio-Setup-0.1.0.exe` —— 工作区外的发布副本。
-- **当前目录是 git 仓库。** `main` 保留 M0 基线；M1-A 在 `m1-a-foundation` 分支上开发。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
+- **当前目录是 git 仓库。** M1-A 已合入 `main`；后续 Phase B 等另开分支。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
 
 ---
@@ -313,7 +313,7 @@ python -m pytest -q
 
 - 不需要 GPU、真实 600 MB 引擎或网络。
 - `tests/conftest.py` 用 `make_engine_zip()` 生成带假 `tela.exe` 的 release 结构；monkeypatch `run_capture`，让 `--version` 读取假 exe 里的版本标记。
-- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试。
+- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、27 条校验规则、Spec/模型/校验/命令 API。
 
 改引擎安装逻辑时，至少补：
 
@@ -349,8 +349,8 @@ pnpm build
 ## 9. 已知缺口 / 易踩坑
 
 - `settings.engine.keepZip` 目前只是设置结构里的字段，**没有接到** `EngineManager`；实际生效的是环境变量 `TELA_KEEP_ENGINE_ZIP=1`。若要接线，把设置传入引擎层并补测试。
-- `design.md` 中的 SQLite、JobRunner、Downloader、ModelManager、ServeManager、Vitest、Playwright、ruff 等是 M1+ 目标；M0 代码里没有这些模块或配置。
-- 没有 git 仓库；不要假设可以 `git checkout` 回滚。改动前自行备份关键文件。
+- `design.md` 中的 SQLite、JobRunner、Downloader、ModelManager、ServeManager、Vitest、Playwright、ruff 等是 M1+ 目标；M1-A 代码里仍没有这些模块或配置，Phase C 才引入 JobRunner/SQLite。
+- 当前是 git 仓库，`main` 已包含 M1-A；不要假设可以随意 `git checkout` 回滚未提交改动。
 - `dist\` 中的 exe/安装包是上次构建的产物；源码或 `web/dist` 改动后不会自动更新。
 - 构建时如果 `dist\TelaStudio\logs\*.log` 被运行中的实例占用，`Remove-Item` 会失败；先关闭应用。
 - 真实引擎更新可能被杀毒软件/索引服务短暂锁定文件；当前实现会重试并保留缓存，但不要因此跳过错误处理。
