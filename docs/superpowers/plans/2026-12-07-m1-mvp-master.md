@@ -70,6 +70,20 @@ M1 包含四个可独立验证的子系统。按依赖顺序拆成 4 份可执�
 
 Phase C 尚未开始。
 
+**Phase C 状态：已完成（2026-12-07）。** 计划文件 `2026-12-07-m1c-runner-queue.md`；提交前缀 `M1-C:`。`python -m pytest -q` → **255 passed**（连续 6 次全绿）；`tsc --noEmit` 与 `pnpm build` 通过。用假引擎端到端验证了成功 / OOM 诊断 / 取消 / 重试 / 中断恢复五条路径。
+
+实现过程中发现并修掉了五个真实缺陷，均已补回归测试：
+
+1. **`JobStore` 读快照未加锁** → Windows 上 `os.replace` 期间文件短暂不可读，队列页轮询会拿到假的 `JOB_NOT_FOUND` 404。
+2. **`atomic_write_*` 用固定 `<name>.tmp`** → runner 线程与 HTTP 线程同时更新同一 `job.json` 时互相吞掉临时文件，`os.replace` 抛 `FileNotFoundError`；改为 pid + thread ident 唯一命名，并对 Windows 的短暂 `PermissionError` 重试。
+3. **SQLite 连接泄漏** → `with sqlite3.connect(...)` 只管理事务不关闭句柄，`index.sqlite3` 在 Windows 上被锁住无法删除/重建；改为显式关闭的上下文管理器，并在每次打开时确保 schema 存在（索引文件被删后可自愈）。
+4. **同秒创建的任务排序不稳定** → `createdAt` 精度只到秒，同一秒的两个任务会退化到比较随机 uuid；新增 `createdEpoch`（微秒）作为排序键。
+5. **`durationS` 差了整个时区** → `now_iso()` 产出 UTC 的 `...Z`，但 `time.mktime` 按本地时间解析，在东八区把 0.18 秒算成 28800 秒；改用 `calendar.timegm`。
+
+另有一处安全加固：`JobRunner._assert_runnable` 原本在构造 `ValidationContext` 失败时 `except Exception: return`，这会**静默跳过运行前校验**；现在改为拒绝入队（`JOB_VALIDATION_UNAVAILABLE`），fail closed。
+
+Phase D 尚未开始。
+
 ---
 
 ## 3. 跨阶段契约

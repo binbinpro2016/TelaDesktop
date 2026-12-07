@@ -156,8 +156,24 @@ jobs\ library\
 - **命令预览**：与 `tela` CLI 一致的 argv、展示串、PowerShell 与批处理片段，可复制。
 - **草稿**：改动后 1.2 秒自动保存到 `config\specs\<id>.json`；支持另存为与删除。
 
-**当前构建不会启动推理**：`开始生成` 按钮是禁用的，出片 / 取消 / 日志 / 结果预览在 M1-C，
-作品库与一键复现在 M1-D。命令预览中的 `.ps1` / `.bat` 目前只能复制，导出文件也在 M1-C。
+## 任务队列
+
+工作台的「开始生成」会把当前 Spec 交给 JobRunner 入队，并跳到队列页（`#/queue`）。
+
+- **串行执行**：同一时刻只跑一个渲染任务，避免多个进程抢显存。
+- **运行前校验**：入队前再跑一次后端权威校验；有阻断项直接拒绝，并返回具体规则号。
+  校验上下文构建失败时**拒绝入队**，不会静默放行。
+- **取消**：排队中的任务直接取消；运行中的通过 Windows Job Object 终止整棵进程树，
+  超时再退回 `taskkill /T /F`。
+- **进度**：只解析引擎明确输出的 `step n/m`、`frame n/m` 或 `NN %`。
+  解析不到时只显示运行时长与最近活动，**不伪造百分比**。
+- **日志**：stdout 与 stderr 合并写入 `jobs/<id>/run.log`，队列页可过滤、搜索、暂停滚动、复制。
+- **失败诊断**：退出码与日志特征映射成中文建议（显存不足、模型缺失、GPU 不支持、
+  驱动过旧、ffmpeg 缺失、权重损坏、参数被拒、权限、磁盘满），原始输出可展开。
+- **重试**：从失败的 Spec 复制出一个新任务；不覆盖原任务记录。
+- **崩溃恢复**：应用重启时，`running` 但进程已消失的任务标记为 `interrupted`，不自动重跑。
+
+产物文件会记录在任务的 `artifacts` 里；结果预览与作品库索引在 M1-D 提供。
 
 ## 引擎更新与回滚
 
@@ -199,6 +215,13 @@ jobs\ library\
 | GET/PUT/DELETE | `/api/specs/{id}` | 草稿读取 / 归一化保存 / 删除 |
 | POST | `/api/media/probe` | 素材探测（类型、尺寸、时长） |
 | GET | `/api/media/preview?path=` | 白名单内媒体流（图片 / 视频 / 音频） |
+| POST | `/api/jobs` | 校验通过后入队，返回 `{ job }` |
+| GET | `/api/jobs?status=&limit=` | 队列列表（可按状态过滤） |
+| GET | `/api/jobs/{id}` | 任务详情（含 spec、argv、诊断） |
+| GET | `/api/jobs/{id}/logs?after=&limit=` | 增量日志分页 |
+| POST | `/api/jobs/{id}/cancel` | 取消排队中或运行中的任务（终止进程树） |
+| POST | `/api/jobs/{id}/retry` | 复制为新任务重跑 |
+| POST | `/api/jobs/{id}/reveal` | 在资源管理器中定位产物 |
 | GET/PUT | `/api/settings` | 读取 / 深合并设置 |
 | POST | `/api/fs/pick`、`probe`、`reveal`、`open` | 原生文件操作 |
 | POST | `/api/system/diagnostics` | 生成诊断 zip |

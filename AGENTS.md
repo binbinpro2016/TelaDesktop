@@ -6,7 +6,7 @@
 2. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
 3. `features.md` —— 产品功能清单与 MVP 边界。
 
-当前仓库处于 **M1-B（生成工作台）**：在 M1-A 的后端权威层之上，已交付 `#/generate` 工作台（模式选择、素材槽、六段式提示词、参数面板、校验 UX、命令预览、草稿自动保存）与配套的草稿 / 素材 API。**还没有** JobRunner、队列、作品库、结果预览与 SQLite —— 出片、取消、日志属于 M1-C，作品索引属于 M1-D；不要把这些描述成已实现。`开始生成` 按钮是禁用的。
+当前仓库处于 **M1-C（任务队列）**：在 M1-A 后端权威层与 M1-B 工作台之上，已交付 JobRunner（串行队列 + Windows Job Object 取消）、SQLite 任务索引 + `job.json` 事实快照、进度解析、失败诊断、崩溃恢复，以及 `#/queue` 队列页与 `/api/jobs*`。**还没有**结果预览、作品库索引、`/api/files`、`/api/library*` —— 这些属于 M1-D；不要把这些描述成已实现。
 
 ---
 
@@ -22,15 +22,17 @@
   - PyInstaller onedir + NSIS 安装包；可选内置 tela 引擎；卸载保留用户数据。
   - M1-A：Spec 归一化、模型扫描、命令构建、27 条硬约束校验与只读 API（`/api/spec/*`、`/api/validate`、`/api/command/preview`、`/api/models*`）。
   - M1-B：`#/generate` 工作台（模式卡片、素材槽与排序、六段式/纯文本双向同步编辑器、参数面板、分级校验与一键修复、命令预览、草稿自动保存），以及 `/api/specs*`（草稿）、`/api/media/probe`、`/api/media/preview`（白名单媒体流）。
+  - M1-C：`app/runner.py` 串行 JobRunner（子进程 + Job Object + 取消兜底）、`app/jobs.py` 任务索引与快照、`app/jobprobe.py` 进度解析、`app/diagnose.py` 失败诊断；`/api/jobs*` 六个端点；`#/queue` 队列页；启动时把中断任务标记为 `interrupted`。
 - 验证状态（最近一次）：
-  - `python -m pytest -q`：**181 passed**。
+  - `python -m pytest -q`：**255 passed**（连续 6 次全绿）。
   - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
+  - 端到端（假引擎）：成功 / OOM 诊断 / 取消 / 重试 / 中断恢复 五条路径均验证通过。
   - PyInstaller 冒烟、安装/卸载、假引擎升级/回滚已人工验证。
-- 产物（M1-B 后未重新打包，仍为 M1-A 时期产物）：
+- 产物（M1-C 后未重新打包，仍为 M1-A 时期产物）：
   - `dist\TelaStudio\TelaStudio.exe` —— 免安装目录版。
   - `dist\TelaStudio-Setup-0.1.0.exe` —— NSIS 安装包。
   - `F:\TelaStudio-发布\TelaStudio-Setup-0.1.0.exe` —— 工作区外的发布副本。
-- **当前目录是 git 仓库。** M1-A 已在 `main`，M1-B 以 `M1-B:` 前缀提交在 `main` 之上。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
+- **当前目录是 git 仓库。** M1-A/B/C 均以 `M1-x:` 前缀提交在 `main` 之上。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
 
 ---
@@ -61,6 +63,10 @@ app/                     Python 后端
   validate.py            27 条硬约束规则、Issue 分级与修复建议
   drafts.py              草稿存储（config/specs/<id>.json）：id 校验、原子写、列表
   media.py               素材探测（图片头解析 / ffprobe 时长）与媒体预览白名单
+  jobs.py                任务索引（SQLite）+ job.json 快照 + run.log + 启动恢复
+  runner.py              串行 JobRunner：子进程 + Job Object、日志流、进度、取消
+  jobprobe.py            进度行解析（step/frame/百分比），解析不到就返回 None
+  diagnose.py            退出码 / 日志特征 → 中文诊断
   engine.py              引擎发现/下载/校验/解压/落位/激活/回滚/删除/doctor
   services.py            后台安装线程、进度状态机、SSE 事件
   events.py              线程安全事件总线 + SSE 流（心跳/重放）
@@ -74,15 +80,16 @@ app/                     Python 后端
 tests/                   pytest；假 tela.exe，不依赖 GPU/真实引擎
 web/                     React + TypeScript 前端
   src/App.tsx            QueryClient、首屏 bootstrap、路由分发、Onboarding
-  src/pages/             Overview / Generate（工作台）/ Settings / Soon 占位
+  src/pages/             Overview / Generate（工作台）/ Queue（队列）/ Settings / Soon 占位
   src/components/        AppShell、Sidebar、TopBar、Toaster、设置分区
   src/components/workbench/  模式选择器、素材槽、提示词编辑器、参数面板、IssueList、命令预览、草稿条
+  src/components/queue/  JobList、JobDetail、LogPanel（日志/诊断/产物/命令）
   src/lib/api.ts         fetch 封装与 ApiError
-  src/lib/queries.ts     TanStack Query hooks（含 useValidation / useCommandPreview）
+  src/lib/queries.ts     TanStack Query hooks（含 useJobs / useJob / useJobLogs）
   src/lib/spec.ts        Spec 路径读写、六段式解析/序列化、帧数与尺寸吸附镜像
-  src/lib/useEvents.ts   EventSource + SSE 事件到 store/query 的桥接
-  src/lib/router.ts      手写 hash 路由
-  src/stores/            Zustand：ui / live / toasts / workbench
+  src/lib/useEvents.ts   EventSource + SSE 事件到 store/query 的桥接（engine.* 与 job.*）
+  src/lib/router.ts      手写 hash 路由（含 #/queue/<jobId>）
+  src/stores/            Zustand：ui / live（含 jobEvents）/ toasts / workbench
   src/styles.css         Tailwind v4 + 设计令牌 + 全局样式
 installer/               installer.nsi、LICENSE、version_info.txt 模板
 build.ps1                前端 → PyInstaller → 冒烟 → NSIS 流水线
@@ -99,8 +106,9 @@ README.md                用户向说明、命令、API 表、排障
 
 - `#/` → 总览
 - `#/generate` → 生成工作台（模式 / 素材 / 提示词 / 参数 / 校验 / 命令预览 / 草稿）
+- `#/queue` 或 `#/queue/<jobId>` → 任务队列（列表 / 详情 / 日志 / 取消 / 重试）
 - `#/settings` 或 `#/settings/<tab>` → 设置；tab 为 `general`、`paths`、`engine`、`appearance`、`diagnostics`、`about`
-- `#/soon/<key>` → 尚未实现功能的占位页（`queue`、`library`、`assets`、`tools`、`serve`）
+- `#/soon/<key>` → 尚未实现功能的占位页（`library`、`assets`、`tools`、`serve`）
 - 其他 → 404 页
 
 ---
@@ -245,6 +253,8 @@ engines/tela/
 - **新连接**（没有 `Last-Event-ID` / `since`）只回放最近一条 `engine.state`，不要重放历史通知；否则每次打开窗口会重复弹出旧的“更新完成”提示。
 - **断线重连**带 `Last-Event-ID` 时补发该 id 之后的事件。
 - 安装事件：`engine.install.started`、`engine.state`、`engine.install.finished`、`engine.install.failed`、`engine.install.cancelled`、`engine.changed`。
+- 任务事件：`job.created`、`job.started`、`job.log`、`job.progress`、`job.finished`、`job.failed`、`job.cancelled`。
+  日志按 100ms 批量合并推送，进度 250ms 或百分点变化 ≥1 才推；**不要在循环里逐行 publish**，否则 SSE 会被高频日志淹没。
 - 前端 `useServerEvents()` 负责把 SSE 映射到 Zustand live store 与 TanStack Query 失效；不要在多个组件里重复创建 EventSource。
 
 ### 5.7 设置与用户数据
@@ -255,6 +265,18 @@ engines/tela/
 - 引擎环境变量：`TELA_MODELS`、`TELA_CACHE`、`TELA_OUTPUT_DIR`、`COMFYUI_MODELS`、`NO_COLOR`、以及可选 `HTTP_PROXY` / `HTTPS_PROXY`。
 - 路径探测（`/api/fs/probe`）会尝试写一个临时文件判断可写；不要把用户路径限制在某个固定根，除非新需求明确要求。
 - 用户数据、日志、诊断包不要随意删除；卸载逻辑见 5.5。
+
+### 5.8 任务运行（M1-C）
+
+- **单 GPU 独占**：`JobRunner` 是唯一的渲染入口，worker 线程串行消费队列；不要旁路它直接 Popen 渲染。
+- **取消顺序**：Job Object 终止 → 3s → `taskkill /T /F` → 2s。不要只 `terminate()` 父进程，tela 会派生子进程。
+- **进度不伪造**：`jobprobe.parse_progress` 解析不到明确进度就返回 `None`，前端显示已运行时长，不要补一个假百分比。
+- **终态先落盘再发事件**：`store.finish()` 先提交状态，再 `publish`。读状态比读事件快是正常的，测试必须等事件（`_wait_event`），不能靠状态断言事件。
+- **入队即校验**：`submit()` 先 `prepare_spec` 再跑 `validate_spec`；**校验上下文构建失败必须拒绝入队**（`JOB_VALIDATION_UNAVAILABLE`），不要 `except: return` 静默放行。
+- **快照读写必须同锁**：`JobStore.get()/list()` 与写入共享 `self._lock`。Windows 上 `os.replace` 期间文件会短暂不可读，不加锁会出现假的 404。
+- **`atomic_write_*` 的临时文件名必须唯一**（pid + thread ident）。固定 `<name>.tmp` 在并发写同一文件时会互相吞掉临时文件。
+- **UTC 时间戳**：`now_iso()` 产出的是 UTC（`...Z`），解析必须用 `calendar.timegm`；`time.mktime` 会按本地时区解析，在东八区把耗时算成 8 小时。
+- **崩溃恢复**：启动时 `JobStore.recover()` 只把 `running` 且 PID 已消失的任务标为 `interrupted`，`queued` 保留，`running` 且进程还活着不动。
 
 ---
 
@@ -322,7 +344,7 @@ python -m pytest -q
 
 - 不需要 GPU、真实 600 MB 引擎或网络。
 - `tests/conftest.py` 用 `make_engine_zip()` 生成带假 `tela.exe` 的 release 结构；monkeypatch `run_capture`，让 `--version` 读取假 exe 里的版本标记。
-- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、27 条校验规则、Spec/模型/校验/命令 API；M1-B 另含草稿存储（id 校验、体积上限、损坏容忍、往返）、媒体探测（PNG/JPEG/GIF/BMP 头解析、缺失/未知类型）、预览白名单（允许根、原生选择记忆、跨根拒绝、草稿引用回灌）、草稿与媒体 API。
+- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、27 条校验规则、Spec/模型/校验/命令 API；M1-B 另含草稿存储（id 校验、体积上限、损坏容忍、往返）、媒体探测（PNG/JPEG/GIF/BMP 头解析、缺失/未知类型）、预览白名单（允许根、原生选择记忆、跨根拒绝、草稿引用回灌）、草稿与媒体 API；M1-C 另含进度解析（step/frame/百分比、不伪造、不越界）、失败诊断（9 类映射 + 未知回退 + 取消退出码）、任务存储（快照/日志序号/分页/恢复/索引重建/同秒排序/并发读写不 404/UTC 耗时）、JobRunner（成功/OOM/参数错/取消/排队取消/串行/缺引擎/重试/阻断/事件/关闭清理）、jobs API（形状/鉴权/校验 400/取消 409/重试新 id）。
 
 改引擎安装逻辑时，至少补：
 
@@ -358,10 +380,12 @@ pnpm build
 ## 9. 已知缺口 / 易踩坑
 
 - `settings.engine.keepZip` 目前只是设置结构里的字段，**没有接到** `EngineManager`；实际生效的是环境变量 `TELA_KEEP_ENGINE_ZIP=1`。若要接线，把设置传入引擎层并补测试。
-- `design.md` 中的 SQLite、JobRunner、Downloader、ModelManager、ServeManager、Vitest、Playwright、ruff 等是 M1+ 目标；M1-A/B 代码里仍没有这些模块或配置，Phase C 才引入 JobRunner/SQLite。
-- M1-B 的工作台**不能出片**：`开始生成` 是禁用的，`Ctrl+Enter` 只做提示；`.ps1`/`.bat` 导出还没接写文件端点（只能复制）。这些留给 M1-C。
-- 素材拖放导入未实现：WebView2 的 HTML5 drop 拿不到真实本地路径，本阶段统一走原生选择对话框。
-- 当前是 git 仓库，`main` 已包含 M1-A 与 M1-B；不要假设可以随意 `git checkout` 回滚未提交改动。
+- `design.md` 中的 Downloader、ModelManager、ServeManager、Vitest、Playwright、ruff 等是 M1+ / M3+ 目标；M1-A/B/C 代码里仍没有这些模块或配置。SQLite 与 JobRunner 已在 M1-C 引入（只用标准库 `sqlite3`，未新增依赖）。
+- M1-C **不做结果预览与作品库**：`/api/files`、`/api/library*`、缩略图都属于 M1-D；队列页只列出产物路径并提供「打开产物位置」。
+- `.ps1` / `.bat` 命令导出仍未接写文件端点（只能复制）。
+- 素材拖放导入未实现：WebView2 的 HTML5 drop 拿不到真实本地路径，统一走原生选择对话框。
+- 真实 tela 的进度输出格式未在真机验证：`jobprobe` 只认 `step n/m`、`frame n/m`、`NN %`；如果上游格式不同，进度会显示为「未知」而不是错误百分比。真实引擎接上后需要校准一次。
+- 当前是 git 仓库，`main` 已包含 M1-A / M1-B / M1-C；不要假设可以随意 `git checkout` 回滚未提交改动。
 - `dist\` 中的 exe/安装包是上次构建的产物；源码或 `web/dist` 改动后不会自动更新。
 - 构建时如果 `dist\TelaStudio\logs\*.log` 被运行中的实例占用，`Remove-Item` 会失败；先关闭应用。
 - 真实引擎更新可能被杀毒软件/索引服务短暂锁定文件；当前实现会重试并保留缓存，但不要因此跳过错误处理。
