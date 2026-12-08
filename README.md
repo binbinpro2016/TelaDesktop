@@ -12,6 +12,14 @@ Tela Desktop 是 [tela](https://github.com/sfumato-ai/tela) 推理引擎的 Wind
 页面级使用说明（工作台、队列、引擎更新、启动排障、已知限制）见
 [`docs/usage.md`](docs/usage.md)；本地 API 的完整端点表见 [`docs/api.md`](docs/api.md)。
 
+## 界面预览
+
+![Tela Desktop 任务队列页：已完成任务、运行信息与视频产物预览](docs/preview.png)
+
+任务队列页：左侧是工作区导航与硬件 / 引擎状态，中间是任务列表，右侧是选中任务的
+状态、运行信息、日志与产物预览。图片显示缩略图，视频可直接播放；完整参数与一键复现
+在作品库。
+
 ## 快速开始（开发）
 
 要求：
@@ -348,3 +356,42 @@ Tela Desktop 本身不打包 tela 引擎（除非构建时显式传入 `-EngineD
 | Microsoft Edge WebView2 Runtime | Microsoft Edge WebView2 Runtime 许可条款 |
 
 安装器会把上述组件的归属说明附在许可页末尾（`installer\LICENSE.txt`）。
+
+## 共建邀请
+
+Tela Desktop 是一个仍在快速成型的个人项目，欢迎任何人参与——无论你写代码、做设计、
+写文档，还是只是把用得不顺手的地方讲清楚。
+
+### 特别欢迎的方向
+
+- **不支持硬件的验证**：启动阻断逻辑已经写好，但开发者手上只有 RTX 5090，
+  RTX 20 系 / A100 / H100 等未验证机型的真实表现需要有人帮忙跑一遍。
+- **下载中心**（计划中）：模型下载、断点续传、SHA256、镜像切换、离线导入。
+- **本地 LLM 提示词助手**（计划中）：集成 llama.cpp，做提示词优化 / 扩写。
+  这里要重点处理与渲染任务的显存竞争。
+- **专业工具页**：RefMod 向导、故事板镜头编辑器、局部重绘 / FaceFix 遮罩、
+  量化向导。
+- **真实引擎下的边界情况**：不同驱动版本、长视频、超大分辨率、显存不足的失败路径。
+
+### 怎么参与
+
+- 发现 bug 或有想法：开 [Issue](https://github.com/mailzwj/TelaDesktop/issues)，
+  尽量附上系统信息、`tela --version` 和复现步骤。诊断包（设置 → 诊断）会把
+  `token` / `secret` / `password` / `apikey` 这类键名替换成 `***`，但路径与日志
+  原文仍会保留，分享前请自己扫一眼。
+- 想改代码：先开 Issue 说一下方向，避免和正在进行的工作撞车；然后 Fork、
+  在分支上改、提 Pull Request。
+- 提交前请确认：
+  - `python -m pytest -q` 全绿；
+  - `cd web; pnpm exec tsc --noEmit` 通过；
+  - 涉及后端 API 时，`docs/api.md` 与 `web/src/lib/api.ts`、`types.ts` 同步；
+  - 没有把计划中的功能写成已实现。
+
+仓库里的 [`AGENTS.md`](AGENTS.md) 记录了架构约定、必须保持的不变量（安全边界、
+引擎安装流水线、进度不伪造等）和已知易踩坑点，动手前值得先读一遍。
+
+### 关于 AI 辅助开发
+
+本项目在开发过程中大量使用 AI 编码代理，`AGENTS.md` 就是为此写的。如果你也用 AI
+工具参与，请让它先读 `AGENTS.md`——里面的不变量都是踩过坑总结出来的，绕过去很容易
+引入回归。
