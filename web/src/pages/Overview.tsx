@@ -83,7 +83,12 @@ export function OverviewPage({
       ? doctor.gpu.vramTotalMb - doctor.gpu.vramFreeMb
       : null;
 
-  const modelsReady = Boolean(doctor?.models?.checkpoints?.length) && Boolean(doctor?.models?.textEncoder);
+  // Prefer the catalog-backed verdict from either source: doctor resolves the
+  // model root from its own working directory, while the app actually injects
+  // TELA_MODELS. The bootstrap payload already carries the catalog result.
+  const models = doctor?.models ?? bootstrap.doctor.models;
+  const modelsReady = models?.ready ?? (Boolean(models?.checkpoints?.length) && Boolean(models?.textEncoder));
+  const diffusionCount = models?.checkpoints?.length ?? 0;
   const engineReady = Boolean(engine.active?.exists);
   const pathsReady = Boolean(settings.resolved.models);
 
@@ -339,10 +344,22 @@ export function OverviewPage({
                 title="模型文件"
                 description={
                   modelsReady
-                    ? `${doctor?.models?.checkpoints.length ?? 0} 个 DiT · 文本编码器就绪`
-                    : "尚未检测到完整模型；可在「资产」页查看扫描结果（下载器在后续里程碑提供）"
+                    ? `${diffusionCount} 个 DiT · 文本编码器就绪`
+                    : models?.dir
+                      ? `模型根 ${models.dir} 里尚未找到 DiT / 文本编码器；可在「资产」页查看扫描结果（下载器在后续里程碑提供）`
+                      : "尚未检测到模型；可在「资产」页查看扫描结果（下载器在后续里程碑提供）"
                 }
-                action={!modelsReady && <Badge tone="neutral">M2</Badge>}
+                action={
+                  modelsReady ? (
+                    <Button size="sm" variant="ghost" onClick={() => onNavigate("#/assets")}>
+                      查看
+                    </Button>
+                  ) : (
+                    <Button size="sm" variant="ghost" onClick={() => onNavigate("#/assets")}>
+                      去资产
+                    </Button>
+                  )
+                }
               />
               <ChecklistItem
                 done
