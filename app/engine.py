@@ -487,6 +487,10 @@ class EngineManager:
                 "textEncoder": bool(models.get("text_encoder")),
                 "videoVaeEnc": bool(models.get("video_vae_enc")),
                 "videoVaeDec": bool(models.get("video_vae_dec")),
+                # The exact filename the engine opened (empty when it found
+                # none). Lets the UI tell the user what to name the file rather
+                # than guessing from a list of candidates.
+                "videoVaeDecFile": models.get("video_vae_dec_file") or "",
                 "imageVae": models.get("image_vae") or "",
                 "audioVae": bool(models.get("audio_vae")),
             },

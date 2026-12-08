@@ -8,13 +8,13 @@
 4. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
 5. `features.md` —— 产品功能清单与 MVP 边界。
 
-当前仓库处于 **M2 完结 + P1 收尾**：M1 全链路 + M2 的模型资产页、引擎互斥、显存/耗时预估、批量 seed、任务通知与启动检查更新均已交付；M2-F 补上了阻止休眠、记住页面、`keepZip` 接线与命令导出，M2-G 用真实引擎（`tela 0.4.27` + `F:\Workspace\tela-models`）完成了真实出片与进度校准。版本 **`0.3.1`**。下载中心（M2-C）按决定**推后**，界面上相关入口统一标注为「后续里程碑」。**仍未验证**：不支持硬件的启动阻断（本机只有 RTX 5090）。
+当前仓库处于 **M2 完结 + P1 收尾**：M1 全链路 + M2 的模型资产页、引擎互斥、显存/耗时预估、批量 seed、任务通知与启动检查更新均已交付；M2-F 补上了阻止休眠、记住页面、`keepZip` 接线与命令导出，M2-G 用真实引擎（`tela 0.4.27` + `F:\Workspace\tela-models`）完成了真实出片与进度校准。版本 **`0.3.2`**。下载中心（M2-C）按决定**推后**，界面上相关入口统一标注为「后续里程碑」。**仍未验证**：不支持硬件的启动阻断（本机只有 RTX 5090）。
 
 ---
 
 ## 1. 当前状态（2026-12-08）
 
-- 应用版本：`0.3.1`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
+- 应用版本：`0.3.2`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
 - 已完成：
   - WebView2 桌面外壳（pywebview + edgechromium），失败时降级到默认浏览器。
   - FastAPI 本地 API、会话 Cookie、Origin 白名单、CSP、单实例、日志、SSE。
@@ -36,8 +36,9 @@
   - M2-H（进度可用性修复）：runner 在作业开始时立刻落一个 `starting` 阶段并发布 `job.progress`；没有 step/百分比的日志行交给 `jobprobe.stage_of` 映射成 `loading / encoding / decoding / saving`（只给阶段，不给百分比），同阶段每 5 s 心跳一次，采样开始后不再回退到 `loading`。前端队列详情按阶段显示中文标签 + 每秒跳动的「已运行 mm:ss」，`succeeded` 后进度卡保留显示 100%；SSE 的 `job.progress` 用 `setQueryData` 局部 patch 缓存，修掉进度条与文字不同步的竞态。
   - M2-I（总览模型判定修复）：**`tela doctor` 解析的模型目录不受 `TELA_MODELS` 影响**（真机实测扫的是 `E:\Workspace\ComfyUI\models` 而不是注入的 `F:\Workspace\tela-models`，报 0 个 DiT / 无 video_vae_dec）。现在 bootstrap 与 `/api/system/doctor` 都以 `ModelCatalog`（扫描注入根）为准覆盖 `models` 检查行；与 doctor 结论不一致时额外插一行 `doctor_models` 说明差异并移除 `MODELS_MISSING`。bootstrap 首次请求会在缓存为空时现跑 doctor，不再依赖先点「运行体检」。
   - M2-J（队列终态残留修复 + 应用图标）：任务结束后进度卡不再停在运行中的「写入文件」。根因有三处：`patchJobProgressQueries` 用 `patchProgress(null, …)` 生成补丁，缓存为空时 `job.finished` 生成不出 `done`；`mergeNewerProgress` 用 `WeakMap<JobProgress, number>` 按对象记时间戳，SSE 首次写入的块会永久压过后续轮询结果；`JobDetail` 直接渲染 `PHASE_LABEL[progress.phase]`，引擎退出时最后停在的 `saving` 就一直是「写入文件」。现在 `mergeNewerProgress(jobId, current, next, seq)` 改成按 **jobId** 记逻辑时间（`Map<string, number>`），`patchProgress` 以缓存自身为基准生成终态块，`JobDetail` 的标签与提示按 `job.status` 判定（`succeeded` → 「已完成 / 100.0%」），不再依赖后端残留的 `phase`。**`JobStore.finish()` 未改动**：runner 真实停在 `saving` 是既成事实（`tests/test_runner.py:412` 断言 `phases[-1] == "saving"`），进度不伪造。同时把应用图标换成新源图（1024×1024 深色圆角方块），`installer\icon.ico` 仍是 7 档 16–256，`installer\icon.png` 与 `web\public\icon.png` 为同一张 256×256，字节一致。
+  - M2-K（ComfyUI 模型复用修复）：两个真机报告的根因。① 模型下拉看不到 ComfyUI 的模型：`ModelCatalog` 只扫 `paths.models`，而引擎根本不读 `COMFYUI_MODELS`。② 把模型根指向 ComfyUI 目录后报 `JOB_WEIGHTS_CORRUPT`：这是**误诊**——`diagnose.py` 的 `JOB_WEIGHTS_CORRUPT` 里有一条裸 `"safetensors"` 子串，任何 `… not found: x.safetensors` 都会命中，排在后面的真实原因被吃掉。现在：`ModelCatalog(root_provider)` 合并「主根 + 用户在 `paths.comfyui` 显式指定的只读目录」，条目带 `root` / `isPrimary`，目录返回 `roots`；下拉对「角色目录下的文件」仍传文件名，对嵌套与外部目录一律传**绝对路径**（引擎对 `--checkpoint` / `--lora` / `--image-vae` 认绝对路径）；`missing_models` 用 `_unresolvable` 区分「不存在」与「存在但引擎取不到」；校验新增 `V22_MODEL_UNRESOLVABLE` / `V22_MODEL_ROOT_SCOPE` / `V22_MODEL_NAME_MISMATCH`，其中 `V22_MODEL_NAME_MISMATCH` 用 `doctor` 的 `models`（**camelCase**，且仅当 `models.dir` 与主根一致时）判断「角色有文件但文件名不是引擎要的」；诊断规则重排并收窄（新增 `JOB_VAE_MISSING` / `JOB_TEXT_ENCODER_MISSING`，`JOB_WEIGHTS_CORRUPT` 只保留真正的损坏特征）。自动探测的 ComfyUI 目录**不**自动并入，只有显式配置才合并，模型列表因此保持确定。真机验证：合并后 392 个文件；ComfyUI 的嵌套 DiT 以绝对路径成功出片（exit 0，26.1 s，9646 字节 mp4）。
 - 验证状态（最近一次）：
-  - `python -m pytest -q`：**353 passed**。
+  - `python -m pytest -q`：**370 passed**（沙箱内需 `--basetemp` 指向工作区，否则 pytest 的 `mode=0700` 临时目录会被拒绝列目录）。
   - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
   - 端到端（假引擎）：成功 / OOM 诊断 / 取消 / 重试 / 中断恢复 / 复现 六条路径。
   - 真实引擎：doctor 返回（RTX 5090 sm_120、驱动 13.0.15、ffmpeg ok、INT4 DiT + Qwen3-VL 32B int8 文本编码器 + int8 Video VAE）；`--version` = `sfumato tela 0.4.27 (abi v2)`。
@@ -46,8 +47,8 @@
   - M2-F/G 新增：阻止休眠开关在渲染前后各调一次 API（关闭时零调用）；keepZip 两种取值与设置读取异常；导出 ps1 带 BOM + 落盘 prompt、bat 无 BOM、扩展名/目录校验、按 job.json 导出；HUD 日志去噪与进度解析；真实出片闭环。
 - 产物（最近一次打包：产品改名 Tela Desktop + 新图标）：
   - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版。
-  - `dist\TelaDesktop-Setup-0.3.1.exe` —— NSIS 安装包。
-  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.1.exe` —— 工作区外的发布副本。
+  - `dist\TelaDesktop-Setup-0.3.2.exe` —— NSIS 安装包。
+  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.2.exe` —— 工作区外的发布副本。
 - **当前目录是 git 仓库。** M1-A/B/C/D/E 与 M2-A/B/D/E 均以里程碑前缀提交在 `main` 之上；M2-F..I 改动尚未提交。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
 
@@ -285,8 +286,9 @@ engines/tela/
 
 - 设置保存在 `config/settings.json`，`SettingsStore` 做深合并并原子写；默认值在 `app/config.py` 的 `DEFAULT_SETTINGS`。
 - 设置结构变更时同步更新 `web/src/lib/types.ts` 的 `SettingsFile`。
-- 默认路径：模型 `~/.tela/models`、缓存 `~/.cache/h3`、输出 `~/tela-output`；ComfyUI 自动探测 `~/ComfyUI/models`、`~/Documents/ComfyUI/models`。
-- 引擎环境变量：`TELA_MODELS`、`TELA_CACHE`、`TELA_OUTPUT_DIR`、`COMFYUI_MODELS`、`NO_COLOR`、以及可选 `HTTP_PROXY` / `HTTPS_PROXY`。
+- 默认路径：模型 `~/.tela/models`、缓存 `~/.cache/h3`、输出 `~/tela-output`；ComfyUI 自动探测 `~/ComfyUI/models`、`~/Documents/ComfyUI/models`（仅作为设置页的建议值，不自动并入模型目录）。
+- 引擎环境变量：`TELA_MODELS`、`TELA_CACHE`、`TELA_OUTPUT_DIR`、`COMFYUI_MODELS`、`NO_COLOR`、以及可选 `HTTP_PROXY` / `HTTPS_PROXY`。其中 `COMFYUI_MODELS` 引擎并不读取，ComfyUI 复用由应用的 `ModelCatalog` 合并扫描实现。
+- 模型目录可以是「主根 + 一个只读 ComfyUI 目录」：`SettingsStore.model_roots()` 返回这个列表，`ModelCatalog` 按它扫描；只读目录不会被写入。
 - 路径探测（`/api/fs/probe`）会尝试写一个临时文件判断可写；不要把用户路径限制在某个固定根，除非新需求明确要求。
 - 用户数据、日志、诊断包不要随意删除；卸载逻辑见 5.5。
 
@@ -415,6 +417,9 @@ pnpm build
 - 真实 tela 进度已校准：管道（非 TTY）下 `--preview auto` 不输出任何进度，`--preview on` 输出 ANSI HUD 的 `step n/m`。runner 现在强制 `--preview on`（仅当引擎能力含该 flag），并负责剥控制码、按 `\r` 切行、丢弃 HUD 帧。`done n/m` 完成行**刻意不解析**：它按「分窗口」计数，不是最终进度。
 - 真实渲染里 step 计数来得晚：一次 73 帧 / 4 步的作业约 18 s，前 ~14 s 全在编码提示词与加载权重，**只有阶段可显示**。不要为了「有百分比」去伪造编码进度。
 - `tela doctor --json` 的 `models.dir` 可能与应用注入的 `TELA_MODELS` 不同（真机扫到了 ComfyUI 目录）。判断模型是否就绪一律以 `ModelCatalog` 扫描注入根的结果为准；doctor 的模型行只作补充展示。
+- **`doctor()` 返回的 `models` 是映射后的 camelCase**（`textEncoder` / `videoVaeDec` / `videoVaeEnc` / `imageVae`），不是引擎原生的 snake_case。要拿它做判断时别再写 `video_vae_dec`——那会永远读成 `None`，`V22_MODEL_NAME_MISMATCH` 就会在健康的模型根上误报（这条已经踩过一次）。
+- **模型根外的 DiT / LoRA 只能以绝对路径传给引擎**：`--checkpoint` / `--lora` / `--image-vae` 认绝对路径，但文本编码器与视频 VAE 是按固定文件名从模型根读的。ComfyUI 目录里常常缺 `vae/minimax_h3_video_vae_int8_convrot.safetensors`（那里一般只有 fp16 版），把它当模型根就会在加载权重阶段失败。
+- **`COMFYUI_MODELS` 对引擎无效**：引擎只认 `TELA_MODELS`（以及默认值 / `--models`），`COMFYUI_MODELS` 只是应用自己注入的摆设。ComfyUI 复用完全由应用的 `ModelCatalog` 合并扫描实现，不要指望引擎去读那个变量。
 - 当前是 git 仓库，`main` 已包含 M1-A..E 与 M2-A/B/D/E；不要假设可以随意 `git checkout` 回滚未提交改动。
 - 在当前沙箱里 `python -m pytest` 可能因临时目录 ACL 直接报 `PermissionError: [WinError 5]`（pytest 会按 `mode=0700` 建目录，沙箱拒绝列目录）。这不是代码问题；需要以完整权限运行，或 `--basetemp` 指向可访问的位置。
 - `dist\` 中的 exe/安装包是上次构建的产物；源码或 `web/dist` 改动后不会自动更新。

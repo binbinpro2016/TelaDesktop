@@ -35,6 +35,40 @@ def test_corrupt_weights() -> None:
     assert result["code"] == "JOB_WEIGHTS_CORRUPT"
 
 
+def test_missing_file_is_not_reported_as_corrupt() -> None:
+    # Regression: every "…not found: x.safetensors" path ends with the literal
+    # "safetensors", which used to match the corruption rule and produced a
+    # bogus 权重损坏 report for plain missing-file failures.
+    result = diagnose(
+        1,
+        "tela: video VAE decoder not found: "
+        "E:\\Workspace\\ComfyUI\\models\\vae\\minimax_h3_video_vae_int8_convrot.safetensors",
+    )
+    assert result["code"] == "JOB_VAE_MISSING"
+    assert "损坏" not in result["message"]
+
+
+def test_missing_vae_decoder_is_reported_as_missing() -> None:
+    result = diagnose(
+        1, "tela: video VAE decoder not found: C:\\m\\vae\\minimax_h3_video_vae_int8_convrot.safetensors"
+    )
+    assert result["code"] == "JOB_VAE_MISSING"
+    assert result["hint"]
+
+
+def test_missing_text_encoder_is_reported_as_missing() -> None:
+    result = diagnose(
+        1, "tela: text encoder not found: C:\\m\\text_encoders\\qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+    )
+    assert result["code"] == "JOB_TEXT_ENCODER_MISSING"
+
+
+def test_missing_lora_is_reported_as_missing() -> None:
+    result = diagnose(1, "tela: LoRA not found: C:\\m\\loras\\missing_lora.safetensors")
+    assert result["code"] == "JOB_MODEL_MISSING"
+    assert "损坏" not in result["message"]
+
+
 def test_bad_argument() -> None:
     result = diagnose(2, "error: unexpected argument '--bogus' found")
     assert result["code"] == "JOB_BAD_ARGUMENT"

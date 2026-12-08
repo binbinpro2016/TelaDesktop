@@ -139,7 +139,7 @@ export function IssueModal({
       open={open}
       onOpenChange={onOpenChange}
       title="校验结果"
-      description="后端权威校验（features.md §6 的 27 条规则）"
+      description="以本机引擎能力与模型目录为准。阻断项需处理后才能入队，警告不影响入队。"
       size="lg"
       footer={
         <Button variant="secondary" onClick={() => onOpenChange(false)}>

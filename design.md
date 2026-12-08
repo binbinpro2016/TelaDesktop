@@ -92,7 +92,7 @@
 |---|---|
 | 环境 | GPU/驱动/sm 架构判定与阻断、`doctor --json` 可视化、ffmpeg 检测 |
 | 引擎 | 内置引擎、版本展示、检查更新、安装/切换/回滚（含备份） |
-| 模型 | 扫描、缺失检测、推荐包下载（断点续传 + 校验）、ComfyUI 复用 |
+| 模型 | 扫描（主根 + 可选只读 ComfyUI 目录）、缺失检测、可解析性校验、推荐包下载（断点续传 + 校验）、ComfyUI 复用（DiT / LoRA 走绝对路径） |
 | 生成 | Ref2VA 角色替换、I2V 单图动画、16.82 MP 静图、六段式提示词编辑器 |
 | 校验 | §6 全量规则 + 字段定位 + 一键修复 |
 | 运行 | 队列、日志、取消、失败诊断、显存采样 |
@@ -664,13 +664,16 @@ install(versionOrZip):
 
 #### 6.5.2 扫描与状态
 
-- 扫描 `TELA_MODELS`（以及 `COMFYUI_MODELS` 只读回退）下的五个子目录。
+- 扫描 `TELA_MODELS` 主根，外加用户显式配置的一个只读 ComfyUI 目录（`paths.comfyui`；自动探测只提供建议值，不自动并入）。引擎不读 `COMFYUI_MODELS`，这个环境变量对扫描没有作用。
+- 角色子目录：`diffusion_models` / `text_encoders` / `vae` / `loras` / `refmods`。
 - 状态判定：
   - `complete`：文件存在且大小匹配（默认）；开启严格模式时校验 SHA256。
   - `partial`：存在 `.part` / `.incomplete` 或大小不符。
   - `unknown`：清单外文件（仍可被选择，标记"未收录"）。
-- 每个模型显示：名称、精度、大小、来源根（`tela` / `comfyui` / `custom`）、适用架构、被哪些配方引用。
-- 同名多根冲突：优先 `TELA_MODELS`；UI 标注"同时在 ComfyUI 中存在"。
+- 每个模型显示：名称、精度、大小、来源根（`root` + `isPrimary`：主根 / 只读外部目录）、适用架构、被哪些配方引用。
+- 同名多根冲突：主根优先（`isPrimary`），外部同名文件标记为"外部目录"。
+- **可解析性**：引擎对 `--checkpoint` / `--lora` / `--image-vae` 接受绝对路径，但对相对值只在 `<模型根>/<角色目录>/` 下查一层、不递归、不跨根。因此外部目录与嵌套子目录里的文件必须以绝对路径传给引擎（下拉里直接给绝对路径），校验侧对应 `V22_MODEL_UNRESOLVABLE`。
+- **文本编码器与视频 VAE 不可跨根**：引擎按固定文件名从主根读取，外部目录里的同名文件不会被使用；校验侧对应 `V22_MODEL_ROOT_SCOPE`。主根里有该角色但文件名不是引擎要的固定文件名时，用 `tela doctor` 的 `models`（camelCase）判定为 `V22_MODEL_NAME_MISMATCH`。
 
 #### 6.5.3 下载器
 

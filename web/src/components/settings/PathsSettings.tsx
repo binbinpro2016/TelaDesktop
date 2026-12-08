@@ -124,7 +124,10 @@ export function PathsSettings({ bootstrap }: { bootstrap: Bootstrap }) {
               <div className="form-block-head">
                 <div>
                   <h4>ComfyUI 模型目录（可选）</h4>
-                  <p>对应 <code>COMFYUI_MODELS</code>。只读回退，用于复用已有模型；留空则自动探测常见位置。</p>
+                  <p>
+                    对应 <code>COMFYUI_MODELS</code>。该目录里的 DiT / LoRA 会并入模型下拉（标记「外部目录」，以绝对路径传入）；
+                    文本编码器与 VAE 仍只从模型根读取。留空则自动探测常见位置。
+                  </p>
                 </div>
                 {settings.resolved.comfyuiDetected && (
                   <Button

@@ -128,10 +128,15 @@ export interface DoctorIssue {
 
 export interface DoctorModels {
   dir: string;
+  /** Empty-object placeholders: only the count is meaningful (catalog sends one per DiT). */
   checkpoints: string[];
   textEncoder: boolean;
   videoVaeEnc?: boolean;
   videoVaeDec?: boolean;
+  /** Catalog-derived: the model root the runner injects has a Video VAE. */
+  videoVae?: boolean;
+  /** Every scanned root, primary first (catalog-derived). */
+  roots?: string[];
   /** Catalog-derived: the model root the runner actually injects has DiT + text encoder. */
   ready?: boolean;
   /** ``catalog`` when the verdict came from the asset scan rather than doctor. */
@@ -359,6 +364,20 @@ export interface ModelEntry {
   name: string;
   relPath: string;
   path: string;
+  /** Root this entry was scanned from (the primary root is `ModelCatalog.root`). */
+  root: string;
+  isPrimary: boolean;
+  /**
+   * Whether the engine can actually open this file: it only ever looks at the
+   * top level of the primary root's role directory, never recursing.
+   */
+  engineResolvable: boolean;
+  /**
+   * DiT only: whether tela's loader can open it at all (`adaln_t_table`).
+   * `undefined` when the header could not be read; `false` means the engine
+   * will fail with "no tensor ...adaln_t_table".
+   */
+  engineLoadable?: boolean | null;
   role: string;
   sizeBytes: number;
   precision: string;
@@ -368,6 +387,8 @@ export interface ModelEntry {
 
 export interface ModelCatalog {
   root: string;
+  /** Every scanned root, primary (the engine's TELA_MODELS) first. */
+  roots: string[];
   exists: boolean;
   scannedAt: string;
   roles: Record<string, ModelEntry[]>;

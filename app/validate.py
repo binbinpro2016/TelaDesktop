@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .command import build_args
-from .models import missing_models
+from .models import ENGINE_FIXED_ASSETS, ROLE_DIRS, find_model, missing_models
 from .spec import MODE_META, make_issue, normalize_size_expr, snap_dimension
 from .util import version_key
 
@@ -50,6 +50,12 @@ class ValidationContext:
     serve_running: bool = False
     output_dir: Path | None = None
     extra_allowed_flags: set[str] = field(default_factory=set)
+    # ``tela doctor``'s own view of the model root. It resolves the exact
+    # filenames the engine will open (video VAE, text encoder, image VAE) and
+    # honours TELA_MODELS, so it is the only source that can tell a *wrong
+    # filename* from a *missing role*. The catalog cannot: it lists whatever is
+    # there, and a file named differently still looks like a present role.
+    doctor_models: dict[str, Any] | None = None
 
 
 def _add(
@@ -541,6 +547,25 @@ def _rule_models(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict
     for item in missing_models(spec, ctx.models):
         if item["field"] == "model.checkpoint" and "checkpoint" not in requires:
             continue
+        if item.get("reason") == "relative":
+            # The file exists in some scanned root, but the value is a bare or
+            # root-relative name the engine cannot reach (no recursion, no
+            # cross-root lookup). Re-picking writes an absolute path instead.
+            _add(
+                issues,
+                "V22_MODEL_UNRESOLVABLE",
+                22,
+                "block",
+                f"引擎无法定位模型：{item['label'] or item['value']}",
+                field=item["field"],
+                hint="这个文件不在模型根的角色目录顶层，引擎不会递归查找。请在下拉框里重新选择一次（会写入绝对路径）。",
+                fix={
+                    "kind": "openSettings",
+                    "label": "打开模型路径设置",
+                    "route": "#/settings/paths",
+                },
+            )
+            continue
         _add(
             issues,
             "V22_MODEL_MISSING",
@@ -555,6 +580,210 @@ def _rule_models(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict
                 "route": "#/settings/paths",
             },
         )
+    if "checkpoint" in requires:
+        _rule_primary_root_roles(ctx, issues)
+        _rule_checkpoint_loadable(spec, ctx, issues)
+
+
+def _rule_checkpoint_loadable(
+    spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]
+) -> None:
+    """Block a DiT the engine cannot open at all.
+
+    Borrowing checkpoints from a ComfyUI tree is supported only when the file is
+    a tela-format model. ComfyUI-native exports of the same family keep a
+    different tensor layout (``time_embedder`` + ``comfy_quant`` instead of
+    ``adaln_t_table``), and the job dies immediately with
+    "no tensor model.diffusion_model.adaln_t_table". Catch it before queueing
+    instead of after the user waits for weight loading.
+    """
+    catalog = ctx.models
+    if not catalog:
+        return
+    model = spec.get("model") or {}
+    checkpoint = str(model.get("checkpoint") or "").strip()
+    if not checkpoint:
+        return
+    item = find_model(catalog, checkpoint, "diffusion")
+    if not item or item.get("engineLoadable") is not False:
+        return
+    _add(
+        issues,
+        "V22_CHECKPOINT_UNLOADABLE",
+        22,
+        "block",
+        f"该 checkpoint 不是 tela 可加载的格式：{item['name']}",
+        field="model.checkpoint",
+        hint=(
+            "引擎对 DiT 有硬性格式要求：要有 `adaln_t_table`，量化也得是 tela 的 "
+            "int8 convrot 方案。ComfyUI 原生导出常缺其中一项（例如用 `time_embedder` "
+            "或 per-row 量化），加载权重时就会失败。换用 tela 格式的 checkpoint，"
+            "或先用 `tela quantize` 转换。"
+        ),
+        fix={
+            "kind": "openSettings",
+            "label": "打开模型路径设置",
+            "route": "#/settings/paths",
+        },
+    )
+
+
+def _same_path(left: str, right: str) -> bool:
+    if not left or not right:
+        return False
+    try:
+        return Path(left).resolve() == Path(right).resolve()
+    except OSError:
+        return left.rstrip("\\/").lower() == right.rstrip("\\/").lower()
+
+
+def _rule_primary_root_roles(ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    """Role assets the engine looks up by fixed name must live in the model root.
+
+    The engine resolves the video VAE, text encoder and image VAE by hardcoded
+    filename under ``<TELA_MODELS>/<role dir>`` — no recursion, no absolute-path
+    flag. Only ``--checkpoint`` / ``--lora`` accept a path. Two distinct traps:
+
+    * a merged root (ComfyUI) that has the file, which the engine will never
+      read; the catalog knows this because the entry is not ``isPrimary``;
+    * a primary root whose ``vae/`` exists but holds a differently named file;
+      the catalog cannot see that, so ``doctor_models`` is consulted.
+    """
+    catalog = ctx.models
+    if not catalog:
+        return
+    roles = catalog.get("roles") or {}
+    roots = catalog.get("roots") or []
+    primary = str(catalog.get("root") or "")
+    doctor = ctx.doctor_models or {}
+    # Doctor may resolve a different directory than the injected TELA_MODELS
+    # (documented M2-I behaviour). Only trust it when it describes our root.
+    doctor_known = bool(doctor.get("dir")) and _same_path(str(doctor.get("dir") or ""), primary)
+
+    for role, label, doctor_keys in (
+        ("text_encoder", "文本编码器", ("textEncoder",)),
+        # Rendering needs the *decoder*; the encoder alone is not enough (a
+        # ComfyUI-shaped root can have video_vae_enc yet fail to decode).
+        ("vae", "VAE", ("videoVaeDec",)),
+    ):
+        items = list(roles.get(role) or [])
+        has_primary = any(item.get("isPrimary") for item in items)
+
+        if len(roots) > 1 and items and not has_primary:
+            elsewhere = sorted(
+                {str(item.get("root") or "") for item in items if item.get("root")}
+            )
+            _add(
+                issues,
+                "V22_MODEL_ROOT_SCOPE",
+                22,
+                "block",
+                f"模型根里没有{label}：引擎只从模型根读取，不会使用 {'、'.join(elsewhere)} 中的同名文件",
+                field="model.checkpoint",
+                hint=(
+                    f"引擎按固定文件名从 {primary}\\"
+                    f"{'text_encoders' if role == 'text_encoder' else 'vae'} 读取，"
+                    "不递归子目录、也不跨根。把该文件复制或硬链接到模型根，"
+                    "或把模型根直接指向含它的目录。"
+                ),
+                fix={
+                    "kind": "openSettings",
+                    "label": "打开模型路径设置",
+                    "route": "#/settings/paths",
+                },
+            )
+            continue
+
+        # Doctor resolves the actual filename. When it says the role is missing
+        # while the catalog lists files for it, the engine will not find them —
+        # either because they sit in a subdirectory (the engine never recurses)
+        # or because the name differs from the one it hardcodes. Distinguish the
+        # two, and say what to move/rename: the hint must match the role, or a
+        # text-encoder failure ends up advising a video-VAE filename.
+        # Require *all* the keys to be false so a single-flag mapping change
+        # cannot turn this into a false block.
+        if doctor_known and has_primary and not any(doctor.get(k) for k in doctor_keys):
+            dirs = ROLE_DIRS.get(role) or ()
+            target = f"{primary}\\{dirs[0] if dirs else role}"
+
+            # ``engineResolvable`` is set by the scan: primary root, file sitting
+            # directly in the role directory. That is the only shape the engine
+            # opens, so anything false is unreachable for this role.
+            unreachable = sorted(
+                (item for item in items if not item.get("engineResolvable")),
+                key=lambda item: item["relPath"],
+            )
+            reachable = [item for item in items if item.get("engineResolvable")]
+
+            if reachable:
+                # Files sit exactly where the engine looks, but the engine opens
+                # a *specific* filename. Compare against the names it hardcodes
+                # instead of trusting doctor, which can be stale or disagree
+                # about env-driven roots.
+                expected = ENGINE_FIXED_ASSETS.get(role, ())
+                if not expected or any(item["name"] in expected for item in reachable):
+                    continue
+                names = "、".join(f"`{item['name']}`" for item in reachable[:3])
+                need = "、".join(f"`{name}`" for name in expected)
+                _add(
+                    issues,
+                    "V22_MODEL_NAME_MISMATCH",
+                    22,
+                    "block",
+                    f"引擎找不到它要的{label}：模型根里虽然有文件，但文件名不匹配",
+                    field="model.checkpoint",
+                    hint=(
+                        f"`{target}` 下有 {names}，但引擎只按固定文件名打开，需要 {need}。"
+                        "重命名或补上该文件即可；引擎不做模糊匹配。"
+                    ),
+                    fix={
+                        "kind": "openSettings",
+                        "label": "打开模型路径设置",
+                        "route": "#/settings/paths",
+                    },
+                )
+                continue
+
+            if unreachable:
+                # Every candidate is out of reach: say where, but do not single
+                # one out (the wrong move leaves the user failing again).
+                if len(unreachable) == 1:
+                    where = unreachable[0]["relPath"]
+                    hint = (
+                        f"`{where}` 不在引擎的查找路径上（仅认 `{target}` 顶层）。"
+                        f"把该文件移到 `{target}` 下再试。"
+                    )
+                else:
+                    sample = "、".join(f"`{item['relPath']}`" for item in unreachable[:3])
+                    more = f" 等 {len(unreachable)} 个" if len(unreachable) > 3 else ""
+                    hint = (
+                        f"该角色的文件都不在引擎的查找路径上（如 {sample}{more}）。"
+                        f"引擎只认 `{target}` 顶层、按固定文件名查找，不递归子目录、也不跨根。"
+                        f"把引擎需要的那一个放到 `{target}` 下再试。"
+                    )
+                message = f"引擎找不到它要的{label}：文件位置或文件名不符合引擎的查找规则"
+            else:
+                message = f"引擎找不到它要的{label}：模型根里没有这类文件"
+                expected = ENGINE_FIXED_ASSETS.get(role, ())
+                need = f"（它需要 `{expected[0]}`）" if expected else ""
+                hint = (
+                    f"把引擎需要的{label}放进 `{target}`{need}。"
+                    "引擎按固定文件名查找，不递归子目录、也不跨根。"
+                )
+            _add(
+                issues,
+                "V22_MODEL_NAME_MISMATCH",
+                22,
+                "block",
+                message,
+                field="model.checkpoint",
+                hint=hint,
+                fix={
+                    "kind": "openSettings",
+                    "label": "打开模型路径设置",
+                    "route": "#/settings/paths",
+                },
+            )
 
 
 def _estimate_bytes(spec: dict[str, Any]) -> int:

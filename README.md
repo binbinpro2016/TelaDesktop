@@ -5,7 +5,7 @@ Tela Desktop 是 [tela](https://github.com/sfumato-ai/tela) 推理引擎的 Wind
 本地 GUI：硬件检测、引擎安装与回滚、生成工作台、任务队列、作品库与诊断，全部跑在本机，
 不联网、不上传数据。
 
-- 当前版本：`0.3.1`
+- 当前版本：`0.3.2`
 - 平台：Windows 10/11 x64（仅 NVIDIA RTX 30/40/50 系，`sm_86` / `sm_89` / `sm_120` / `sm_121`）
 - 形态：单实例桌面进程，WebView2 窗口 + 本地 FastAPI，SPA 与 API 同源
 
@@ -211,8 +211,17 @@ library\             作品库索引与缩略图缓存
 ```
 
 模型、输出、缓存默认位于用户目录（`~/.tela/models`、`~/.cache/h3`、
-`~/tela-output`），可通过 `TELA_MODELS`、`TELA_CACHE`、`TELA_OUTPUT_DIR` 覆盖，
-也支持复用 ComfyUI 的模型目录（`~/ComfyUI/models`、`~/Documents/ComfyUI/models`）。
+`~/tela-output`），可通过 `TELA_MODELS`、`TELA_CACHE`、`TELA_OUTPUT_DIR` 覆盖。
+模型根可以在「设置 → 路径」里指向任意目录；另外还能指定一个**只读的 ComfyUI 模型目录**
+（`~/ComfyUI/models`、`~/Documents/ComfyUI/models` 会被自动探测，也可以手填）：
+该目录下的 DiT 与 LoRA 会并入工作台的模型下拉，选中后以**绝对路径**传给引擎，
+文件本身不会被复制或改写。
+
+注意引擎的读取规则：`--checkpoint` / `--lora` / `--image-vae` 既接受绝对路径，
+也接受相对 `TELA_MODELS` 的文件名；但**文本编码器与视频 VAE 只能放在模型根下**，
+引擎按固定文件名读取，不递归子目录、也不跨根查找。所以只把模型根指向 ComfyUI 目录
+通常会缺 `vae/minimax_h3_video_vae_int8_convrot.safetensors` 这类文件，
+入队前的校验会直接拦下并说明缺哪一个。
 它们都在安装目录之外，不随卸载删除。
 
 交互式卸载会询问是否保留 `config / jobs / library / logs`；静默卸载
@@ -238,7 +247,7 @@ library\             作品库索引与缩略图缓存
 | ✅ | 引擎发现、检查更新、断点续传下载、SHA256 校验、安全解压、`--version` 冒烟、原子落位 |
 | ✅ | 引擎激活、单备份回滚、删除非活动版本、外部只读链接、能力（flags / 子命令）探测 |
 | ✅ | 有任务运行时引擎操作返回 `409 ENGINE_BUSY`；启动时检查更新（12h 缓存，只提示） |
-| ✅ | 路径与模型根管理、ComfyUI 目录只读复用、代理 / 镜像设置（只注入子进程） |
+| ✅ | 路径与模型根管理、ComfyUI 目录只读复用（DiT / LoRA 以绝对路径借用）、代理 / 镜像设置（只注入子进程） |
 | ✅ | 诊断：支持信息、doctor、日志查看、可脱敏的诊断 zip |
 | ✅ | 可选内置 tela 引擎的安装包组件 |
 | 🚧 | 不支持硬件（RTX 20 系等）的启动阻断 —— 逻辑已有，缺真实机器验证 |
@@ -249,7 +258,8 @@ library\             作品库索引与缩略图缓存
 | --- | --- |
 | ✅ | 模型扫描与角色分组（DiT / 文本编码器 / VAE / LoRA / RefMod），精度与量化徽标 |
 | ✅ | 空角色与关键缺失提示、定位文件、复制路径、重新扫描 |
-| ✅ | ComfyUI 模型目录只读说明与复用 |
+| ✅ | ComfyUI 目录复用：DiT / LoRA 并入下拉并标记「外部目录」，以绝对路径传给引擎 |
+| ✅ | 入队前拦截引擎取不到的模型：缺文件、相对路径越界、只存在于外部目录、文件名不匹配 |
 | 🚧 | 下载中心：模型下载、断点续传、SHA256、镜像切换、离线导入 |
 | 🚧 | 推荐方案包（极简 / 标准 / 全能 / Blackwell NVFP4）与手动导入 |
 | 🚧 | LoRA 管理、缓存管理、存储体检 |

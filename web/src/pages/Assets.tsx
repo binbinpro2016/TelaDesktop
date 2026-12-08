@@ -40,6 +40,12 @@ export function AssetsPage({
     mutationFn: () => api.modelsScan(),
     onSuccess: (result) => {
       queryClient.setQueryData(["models"], { models: result.models });
+      // A rescan is how a user says "I just added the file". Anything derived
+      // from the old model state (doctor, readiness, validation) must refetch,
+      // otherwise the workbench keeps showing the pre-fix error.
+      queryClient.invalidateQueries({ queryKey: ["doctor"] });
+      queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      queryClient.invalidateQueries({ queryKey: ["validate"] });
       toast.success("扫描完成", `${result.models.count} 个模型文件`);
     },
     onError: (error) => toast.error("扫描失败", error instanceof ApiError ? error.message : String(error)),
@@ -70,7 +76,11 @@ export function AssetsPage({
     );
   }, [catalog]);
 
-  const comfy = bootstrap.settings.resolved.comfyuiDetected || bootstrap.settings.resolved.comfyui;
+  // Report the root that is actually merged into the scan. Auto-detection only
+  // offers a suggestion in the settings page; it does not silently join the
+  // catalog, so showing a detected-but-unused path here would be misleading.
+  const configuredComfy = (bootstrap.settings.settings.paths.comfyui || "").trim();
+  const mergedComfy = catalog?.roots[1] ?? "";
 
   return (
     <div className="page assets-page">
@@ -79,7 +89,7 @@ export function AssetsPage({
           <h2>模型资产</h2>
           <p className="muted small">
             {catalog
-              ? `模型根 ${catalog.root} · ${catalog.count} 个文件 · ${bytes(catalog.totalBytes)}`
+              ? `模型根 ${catalog.root}${catalog.roots.length > 1 ? ` · 另合并 ${catalog.roots.length - 1} 个只读目录` : ""} · ${catalog.count} 个文件 · ${bytes(catalog.totalBytes)}`
               : "正在扫描模型根…"}
           </p>
         </div>
@@ -182,8 +192,15 @@ export function AssetsPage({
                       </div>
                       {items.map((item: ModelEntry) => (
                         <div key={item.path} className="assets-row">
-                          <span className="mono truncate" title={item.relPath}>
+                          <span className="mono truncate" title={item.path}>
                             {item.relPath}
+                            {!item.isPrimary && <Badge tone="neutral">外部目录</Badge>}
+                            {!item.engineResolvable && item.isPrimary && (
+                              <Badge tone="warn">子目录，引擎取不到</Badge>
+                            )}
+                            {item.engineLoadable === false && (
+                              <Badge tone="danger">引擎无法加载</Badge>
+                            )}
                           </span>
                           <span className="row gap-1 wrap">
                             {item.precision && <Badge tone="neutral">{item.precision}</Badge>}
@@ -218,12 +235,24 @@ export function AssetsPage({
       <Card>
         <CardHeader title="ComfyUI 目录复用" subtitle="只读，不复制文件" icon={<FolderOpen size={18} />} />
         <CardBody>
-          {comfy ? (
-            <p className="small">
-              已检测到 <span className="mono">{comfy}</span>。工作台不会写入该目录；如需纳入扫描，请在路径设置里把模型根指向它的 models 目录。
+          {mergedComfy ? (
+            <div className="form-stack">
+              <p className="small">
+                已合并 <span className="mono">{mergedComfy}</span>，其中的 DiT 与 LoRA 出现在上面的列表里并标记为「外部目录」，
+                选中后以绝对路径传给引擎。工作台不会写入该目录。
+              </p>
+              <p className="muted small">
+                文本编码器与 VAE 例外：引擎按固定文件名从模型根读取，不会跨目录查找。
+                这两类文件必须存在于模型根（可复制或硬链接），否则任务会在加载权重阶段失败。
+              </p>
+            </div>
+          ) : configuredComfy ? (
+            <p className="muted small">
+              已配置 <span className="mono">{configuredComfy}</span>，但该目录下没有扫描到可用文件
+              （需要 diffusion_models / loras 等角色子目录）。
             </p>
           ) : (
-            <p className="muted small">未检测到 ComfyUI 目录。可在路径设置里手动指定。</p>
+            <p className="muted small">未配置 ComfyUI 目录。可在路径设置里指定，指定后其 DiT / LoRA 会并入上面的列表。</p>
           )}
         </CardBody>
         <CardFooter>

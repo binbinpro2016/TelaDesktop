@@ -87,4 +87,24 @@
 - 真实 tela 在管道（非 TTY）下只有加 `--preview on` 才输出进度；一次 73 帧 / 4 步的作业
   前 ~14 秒全在编码提示词与加载权重，**只有阶段可显示**，不要为「有百分比」而伪造进度。
 - `tela doctor --json` 的 `models.dir` 可能与应用注入的 `TELA_MODELS` 不同；
-  判断模型是否就绪一律以 `ModelCatalog` 扫描注入根的结果为准。
+  判断模型是否就绪一律以 `ModelCatalog` 扫描注入根的结果为准。doctor 的 `models` 只在
+  两者目录一致时用于补充判断「引擎要的固定文件名与实际文件是否对得上」。
+- **复用 ComfyUI 目录有边界**：把模型根直接指向 `ComfyUI\models` 通常出不了片。引擎对
+  `--checkpoint` / `--lora` / `--image-vae` 接受绝对路径，所以工作台会把外部目录里的
+  DiT / LoRA 以绝对路径传过去；但文本编码器与视频 VAE 是**按固定文件名从模型根读取**的，
+  不递归子目录、也不跨根查找，常见缺失是
+  `vae\minimax_h3_video_vae_int8_convrot.safetensors`。入队前的校验会拦下这类情况
+  （`V22_MODEL_ROOT_SCOPE` / `V22_MODEL_NAME_MISMATCH`），修复方式是把该文件复制或
+  硬链接进模型根。
+- **ComfyUI 里的 checkpoint 多数不能直接跑**：tela 对 DiT 有两项硬要求——
+  必须含 `adaln_t_table`，且 `comfy_quant` 描述的量化必须是 int8 convrot
+  （`{"format": "int8_tensorwise", "convrot": true, "convrot_groupsize": 256}`）。
+  ComfyUI 原生导出常缺其一：要么用 `time_embedder`（报
+  `no tensor model.diffusion_model.adaln_t_table`），要么用 per-row 量化（报
+  `qkv_proj.comfy_quant is not {...}`）。资产页与下拉框会把这类文件标为
+  「引擎无法加载」，校验报 `V22_CHECKPOINT_UNLOADABLE`，不用靠跑一次任务去试。
+  实测本机 ComfyUI 的 54 个 checkpoint 里只有 3 个能直接加载。
+- **扫描是递归的，引擎不是**：资产页会列出角色目录下所有层级的文件，但引擎只打开
+  「主根 + 角色目录 + 顶层」这一种形状。资产页会把取不到的文件标为「子目录，引擎取不到」，
+  校验里对应 `V22_MODEL_NAME_MISMATCH`。ComfyUI 常见这种布局（例如 `text_encoders\qwen\`），
+  把引擎要的那个文件移到角色目录顶层即可。

@@ -146,6 +146,16 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 | POST | `/api/command/preview` | 生成 argv、展示串、`.ps1` / `.bat` 片段；`{ engineExe }` 可覆盖可执行文件 |
 | POST | `/api/command/export` | 导出脚本：`{ spec \| jobId, format: "ps1" \| "bat", path }` |
 
+规则 22 的模型类阻断码（都在 `model.checkpoint` 字段上报，修复入口指向模型路径设置）：
+
+| code | 含义 |
+| --- | --- |
+| `V22_MODEL_MISSING` | 模型根里没有该文件（也没选 preset） |
+| `V22_MODEL_UNRESOLVABLE` | 文件存在，但值的形式引擎取不到：相对路径落在角色目录的子目录里或来自外部根；按提示重选即可换成绝对路径 |
+| `V22_MODEL_ROOT_SCOPE` | 文本编码器 / 视频 VAE 只存在于外部（ComfyUI）目录；引擎按固定文件名只从模型根读取 |
+| `V22_MODEL_NAME_MISMATCH` | 模型根里该角色有文件，但引擎取不到：文件在子目录里，或名字不是引擎要的固定文件名（`tela doctor` 与主根目录一致时才能判定） |
+| `V22_CHECKPOINT_UNLOADABLE` | 选中的 DiT 不是 tela 可加载的格式（缺 `adaln_t_table`，或量化不是 int8 convrot），引擎会在加载权重时直接报错。ComfyUI 目录里这类文件很常见，换用 tela 格式或用 `tela quantize` 转换 |
+
 `/api/command/export` 的行为：
 
 - `format` 只接受 `ps1` / `bat`，`path` 的扩展名必须与之一致，父目录必须已存在。
@@ -182,7 +192,7 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/models` | 模型目录扫描（缓存 10 秒），按角色分组 |
+| GET | `/api/models` | 模型目录扫描（缓存 10 秒），按角色分组；`root` 为主根，`roots` 是全部扫描根（主根 + 显式配置的只读 ComfyUI 目录），每个条目带 `root`、`isPrimary` 与 `engineResolvable`（后者为 `true` 才表示引擎真能打开：只有主根角色目录顶层的文件才算，扫描本身会递归）；DiT 条目另有 `engineLoadable`，`false` 表示不是 tela 可加载的格式（缺 `adaln_t_table` 或量化描述不兼容），`null` 表示头部读不出来 |
 | POST | `/api/models/scan` | 强制刷新扫描 |
 | GET | `/api/specs` | 草稿列表 |
 | GET | `/api/specs/{id}` | 读取草稿 |

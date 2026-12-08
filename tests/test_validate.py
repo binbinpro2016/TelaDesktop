@@ -364,6 +364,213 @@ def test_unknown_model_catalog_skips_v22() -> None:
     assert "V22_MODEL_MISSING" not in _codes(validate_spec(spec))
 
 
+def _two_roots(tmp_path: Path, *, primary_vae: bool = False) -> list:
+    primary = tmp_path / "primary"
+    borrowed = tmp_path / "borrowed"
+    (primary / "diffusion_models").mkdir(parents=True)
+    (primary / "diffusion_models" / "dit.safetensors").write_bytes(b"x" * 16)
+    (primary / "text_encoders").mkdir()
+    (primary / "text_encoders" / "te.safetensors").write_bytes(b"x" * 16)
+    if primary_vae:
+        (primary / "vae").mkdir()
+        (primary / "vae" / "v.safetensors").write_bytes(b"x" * 16)
+    (borrowed / "vae").mkdir(parents=True)
+    (borrowed / "vae" / "v.safetensors").write_bytes(b"x" * 16)
+    return [primary, borrowed]
+
+
+def test_vae_only_in_secondary_root_blocks(tmp_path: Path) -> None:
+    spec = _spec({"mode": "t2v", "model": {"checkpoint": "dit.safetensors"}})
+    issues = validate_spec(spec, ValidationContext(models=scan_models(_two_roots(tmp_path))))
+    issue = _issue(issues, "V22_MODEL_ROOT_SCOPE")
+    assert issue["level"] == "block"
+    assert "VAE" in issue["message"]
+
+
+def test_vae_in_primary_root_passes(tmp_path: Path) -> None:
+    spec = _spec({"mode": "t2v", "model": {"checkpoint": "dit.safetensors"}})
+    catalog = scan_models(_two_roots(tmp_path, primary_vae=True))
+    assert "V22_MODEL_ROOT_SCOPE" not in _codes(validate_spec(spec, ValidationContext(models=catalog)))
+
+
+def test_single_root_never_reports_root_scope(tmp_path: Path) -> None:
+    root = tmp_path / "only"
+    (root / "diffusion_models").mkdir(parents=True)
+    (root / "diffusion_models" / "dit.safetensors").write_bytes(b"x" * 16)
+    spec = _spec({"mode": "t2v", "model": {"checkpoint": "dit.safetensors"}})
+    catalog = scan_models(root)
+    assert "V22_MODEL_ROOT_SCOPE" not in _codes(validate_spec(spec, ValidationContext(models=catalog)))
+
+
+def test_nested_checkpoint_blocks_as_unresolvable(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    (root / "diffusion_models" / "minimax").mkdir(parents=True)
+    (root / "diffusion_models" / "minimax" / "dit.safetensors").write_bytes(b"x" * 16)
+    spec = _spec({"mode": "t2v", "model": {"checkpoint": "dit.safetensors"}})
+    issue = _issue(
+        validate_spec(spec, ValidationContext(models=scan_models(root))),
+        "V22_MODEL_UNRESOLVABLE",
+    )
+    assert issue["level"] == "block"
+    assert issue["field"] == "model.checkpoint"
+
+
+def _doctor(tmp_path: Path, root: Path, **overrides) -> dict:
+    """Mirror ``EngineManager.doctor()["models"]`` (camelCase, post-mapping)."""
+    data = {
+        "dir": str(root),
+        "checkpoints": [{"name": "dit.safetensors"}],
+        "textEncoder": True,
+        "videoVaeEnc": True,
+        "videoVaeDec": True,
+        "imageVae": "",
+        "audioVae": True,
+    }
+    data.update(overrides)
+    return data
+
+
+def test_wrong_vae_filename_is_reported_as_name_mismatch(tmp_path: Path) -> None:
+    """A root whose vae/ holds a differently named file must not pass.
+
+    This is the reported failure mode: the catalog sees a VAE, the engine opens
+    a hardcoded filename and dies ~20 s into weight loading.
+    """
+    root = tmp_path / "root"
+    (root / "diffusion_models").mkdir(parents=True)
+    (root / "diffusion_models" / "dit.safetensors").write_bytes(b"x" * 16)
+    (root / "vae").mkdir()
+    (root / "vae" / "minimax_h3_video_vae_fp16.safetensors").write_bytes(b"x" * 16)
+    spec = _spec({"mode": "t2v", "model": {"checkpoint": "dit.safetensors"}})
+    catalog = scan_models(root)
+    issue = _issue(
+        validate_spec(
+            spec,
+            ValidationContext(
+                models=catalog,
+                doctor_models=_doctor(tmp_path, root, videoVaeDec=False),
+            ),
+        ),
+        "V22_MODEL_NAME_MISMATCH",
+    )
+    assert issue["level"] == "block"
+    assert issue["field"] == "model.checkpoint"
+    # The hint must name the video VAE, not some other role's file.
+    assert "minimax_h3_video_vae_int8_convrot.safetensors" in issue["hint"]
+
+
+def test_correct_files_never_block_even_when_doctor_disagrees(tmp_path: Path) -> None:
+    """Reported bug: adding a ComfyUI root made rule 22 block a complete setup.
+
+    ``tela doctor`` can disagree (stale cache, or an env-driven root it resolves
+    differently), but when the engine's exact filenames are present in the right
+    place the render works — verified against the real engine — so validation
+    must not block. Both roles are checked because the report hit both.
+    """
+    root = tmp_path / "root"
+    (root / "diffusion_models").mkdir(parents=True)
+    (root / "diffusion_models" / "dit.safetensors").write_bytes(b"x" * 16)
+    (root / "text_encoders").mkdir()
+    (root / "text_encoders" / "qwen3vl_32b_minimax_h3_int8_convrot.safetensors").write_bytes(b"x" * 16)
+    (root / "vae").mkdir()
+    (root / "vae" / "minimax_h3_video_vae_int8_convrot.safetensors").write_bytes(b"x" * 16)
+    spec = _spec({"mode": "t2v", "model": {"checkpoint": "dit.safetensors"}})
+    codes = _codes(
+        validate_spec(
+            spec,
+            ValidationContext(
+                models=scan_models(root),
+                # Doctor wrongly says both roles are missing.
+                doctor_models=_doctor(tmp_path, root, textEncoder=False, videoVaeDec=False),
+            ),
+        )
+    )
+    assert "V22_MODEL_NAME_MISMATCH" not in codes
+    assert "V22_MODEL_ROOT_SCOPE" not in codes
+
+
+def test_text_encoder_in_subdirectory_is_not_reported_as_vae_problem(tmp_path: Path) -> None:
+    """The engine never recurses, but the catalog does (rglob).
+
+    Reported symptom: with both roots configured, the text encoder sat one
+    level down while doctor said it was missing — and the hint told the user to
+    fix a *video VAE* filename, which is a different role entirely.
+    """
+    root = tmp_path / "root"
+    (root / "diffusion_models").mkdir(parents=True)
+    (root / "diffusion_models" / "dit.safetensors").write_bytes(b"x" * 16)
+    (root / "text_encoders" / "sub").mkdir(parents=True)
+    (root / "text_encoders" / "sub" / "te.safetensors").write_bytes(b"x" * 16)
+    (root / "vae").mkdir()
+    (root / "vae" / "v.safetensors").write_bytes(b"x" * 16)
+    spec = _spec({"mode": "t2v", "model": {"checkpoint": "dit.safetensors"}})
+    issue = _issue(
+        validate_spec(
+            spec,
+            ValidationContext(
+                models=scan_models(root),
+                doctor_models=_doctor(tmp_path, root, textEncoder=False),
+            ),
+        ),
+        "V22_MODEL_NAME_MISMATCH",
+    )
+    assert "文本编码器" in issue["message"]
+    assert "查找规则" in issue["message"]
+    # The hint must point at the role's own directory, never a VAE filename.
+    assert "text_encoders" in issue["hint"]
+    assert "minimax_h3_video_vae_int8_convrot.safetensors" not in issue["hint"]
+
+
+def test_matching_vae_filename_passes(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    (root / "diffusion_models").mkdir(parents=True)
+    (root / "diffusion_models" / "dit.safetensors").write_bytes(b"x" * 16)
+    (root / "vae").mkdir()
+    (root / "vae" / "minimax_h3_video_vae_int8_convrot.safetensors").write_bytes(b"x" * 16)
+    spec = _spec({"mode": "t2v", "model": {"checkpoint": "dit.safetensors"}})
+    codes = _codes(
+        validate_spec(
+            spec,
+            ValidationContext(
+                models=scan_models(root),
+                doctor_models=_doctor(tmp_path, root),
+            ),
+        )
+    )
+    assert "V22_MODEL_NAME_MISMATCH" not in codes
+
+
+def test_doctor_describing_another_root_is_ignored(tmp_path: Path) -> None:
+    """M2-I: doctor may resolve a different tree; never let it block our root."""
+    root = tmp_path / "root"
+    (root / "diffusion_models").mkdir(parents=True)
+    (root / "diffusion_models" / "dit.safetensors").write_bytes(b"x" * 16)
+    (root / "vae").mkdir()
+    (root / "vae" / "some_vae.safetensors").write_bytes(b"x" * 16)
+    spec = _spec({"mode": "t2v", "model": {"checkpoint": "dit.safetensors"}})
+    codes = _codes(
+        validate_spec(
+            spec,
+            ValidationContext(
+                models=scan_models(root),
+                doctor_models=_doctor(tmp_path, tmp_path / "elsewhere", videoVaeDec=False),
+            ),
+        )
+    )
+    assert "V22_MODEL_NAME_MISMATCH" not in codes
+
+
+def test_absent_doctor_skips_name_check(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    (root / "diffusion_models").mkdir(parents=True)
+    (root / "diffusion_models" / "dit.safetensors").write_bytes(b"x" * 16)
+    (root / "vae").mkdir()
+    (root / "vae" / "whatever.safetensors").write_bytes(b"x" * 16)
+    spec = _spec({"mode": "t2v", "model": {"checkpoint": "dit.safetensors"}})
+    codes = _codes(validate_spec(spec, ValidationContext(models=scan_models(root))))
+    assert "V22_MODEL_NAME_MISMATCH" not in codes
+
+
 @pytest.mark.parametrize("mode", ["refmod", "quantize"])
 def test_non_render_modes_do_not_require_checkpoint(mode: str, tmp_path: Path) -> None:
     spec = _spec({"mode": mode})

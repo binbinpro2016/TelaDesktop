@@ -85,9 +85,17 @@ export function OverviewPage({
 
   // Prefer the catalog-backed verdict from either source: doctor resolves the
   // model root from its own working directory, while the app actually injects
-  // TELA_MODELS. The bootstrap payload already carries the catalog result.
+  // TELA_MODELS. Both payloads now carry the catalog result in `models`.
+  //
+  // If an older/hand-rolled payload has no `ready` flag, only conclude "not
+  // ready" when it actually reports zero files. Falling back to a bare
+  // `textEncoder` check used to claim nothing was found for a root whose text
+  // encoders were right there.
   const models = doctor?.models ?? bootstrap.doctor.models;
-  const modelsReady = models?.ready ?? (Boolean(models?.checkpoints?.length) && Boolean(models?.textEncoder));
+  const hasAnyRoleFile =
+    Boolean(models?.checkpoints?.length) || models?.textEncoder === true || models?.videoVae === true;
+  const modelsReady =
+    typeof models?.ready === "boolean" ? models.ready : hasAnyRoleFile;
   const diffusionCount = models?.checkpoints?.length ?? 0;
   const engineReady = Boolean(engine.active?.exists);
   const pathsReady = Boolean(settings.resolved.models);
@@ -345,9 +353,17 @@ export function OverviewPage({
                 description={
                   modelsReady
                     ? `${diffusionCount} 个 DiT · 文本编码器就绪`
-                    : models?.dir
-                      ? `模型根 ${models.dir} 里尚未找到 DiT / 文本编码器；可在「资产」页查看扫描结果（下载器在后续里程碑提供）`
-                      : "尚未检测到模型；可在「资产」页查看扫描结果（下载器在后续里程碑提供）"
+                    : (() => {
+                        // Say what is actually missing instead of a blanket
+                        // "没找到 DiT / 文本编码器".
+                        const missing: string[] = [];
+                        if (!diffusionCount) missing.push("DiT");
+                        if (!models?.textEncoder) missing.push("文本编码器");
+                        const what = missing.length ? missing.join(" / ") : "模型";
+                        return models?.dir
+                          ? `模型根 ${models.dir} 里还没有${what}；可在「资产」页查看扫描结果（下载器在后续里程碑提供）`
+                          : "尚未检测到模型；可在「资产」页查看扫描结果（下载器在后续里程碑提供）";
+                      })()
                 }
                 action={
                   modelsReady ? (

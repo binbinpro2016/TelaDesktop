@@ -110,6 +110,33 @@ class SettingsStore:
         detected = detect_comfyui()
         return Path(detected) if detected else None
 
+    def comfyui_configured(self) -> Path | None:
+        """The ComfyUI root the user pinned, ignoring auto-detection.
+
+        Auto-detection only feeds the settings-page suggestion; merging a
+        detected tree into the catalog behind the user's back would make the
+        model list depend on whatever happens to live in ``~/ComfyUI``.
+        """
+        value = str(self._data.get("paths", {}).get("comfyui") or "").strip()
+        if not value or value.lower() in {"off", "none"}:
+            return None
+        return Path(value).expanduser()
+
+    def model_roots(self) -> list[Path]:
+        """Roots the model catalog scans, primary (writable) first.
+
+        The engine only resolves ``<TELA_MODELS>/<role dir>/<name>`` for the
+        files it looks up by fixed name (video VAE, text encoder, refmods), but
+        it accepts an absolute path for ``--checkpoint`` and ``--lora``. So a
+        borrowed tree such as ComfyUI's can contribute those two roles without
+        pretending the rest of its layout is usable.
+        """
+        roots = [self.models_dir()]
+        comfy = self.comfyui_configured()
+        if comfy is not None:
+            roots.append(comfy)
+        return roots
+
     def cache_dir(self) -> Path:
         value = str(self._data.get("paths", {}).get("cache") or "").strip()
         return Path(value).expanduser() if value else paths.home_cache_dir()

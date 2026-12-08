@@ -162,15 +162,39 @@ export function ParamsPanel({
 
   // Each picker must only offer files from its own model directory. Mixing all
   // roles into one list let a user select a LoRA as the checkpoint.
-  const toOptions = (entries: ModelEntry[]) =>
-    entries.map((entry) => ({
-      value: entry.name,
-      label: entry.relPath && entry.relPath !== entry.name ? `${entry.name} · ${entry.relPath}` : entry.name,
-    }));
+  //
+  // The value has to be something the engine can resolve. The engine joins a
+  // relative value onto `<TELA_MODELS>/<role dir>/` with no recursion and no
+  // cross-root lookup, so only a file sitting directly in the primary root's
+  // role directory may keep its bare name. Everything else — nested, or from a
+  // borrowed root such as ComfyUI — is passed as an absolute path, which the
+  // engine does accept for --checkpoint / --lora / --image-vae.
+  //
+  // `relPath` includes the role directory (`diffusion_models/x.safetensors`),
+  // so compare against the path relative to that directory, not the raw value.
+  const toOptions = (entries: ModelEntry[], primaryRoot: string) =>
+    entries.map((entry) => {
+      const sameRoot = !primaryRoot || entry.root === primaryRoot;
+      const cut = entry.relPath.indexOf("/");
+      const inner = cut >= 0 ? entry.relPath.slice(cut + 1) : entry.name;
+      const bareName = sameRoot && inner === entry.name;
+      const value = bareName ? entry.name : entry.path;
+      const where = sameRoot ? "" : " · 外部目录";
+      // A checkpoint the engine cannot load at all (wrong tensor layout, e.g. a
+      // ComfyUI-native export) still shows up in the scan. Say so in the label
+      // instead of letting the user discover it from a failed job.
+      const broken = entry.role === "diffusion" && entry.engineLoadable === false;
+      const warn = broken ? " · 引擎无法加载" : "";
+      const label = bareName
+        ? `${entry.name}${where}${warn}`
+        : `${inner}${where}${warn}`;
+      return { value, label, broken };
+    });
 
-  const checkpointOptions = useMemo(() => toOptions(diffusion), [diffusion]);
-  const loraOptions = useMemo(() => toOptions(loras), [loras]);
-  const vaeOptions = useMemo(() => toOptions(vaes), [vaes]);
+  const primaryRoot = modelsQuery.data?.models.root ?? "";
+  const checkpointOptions = useMemo(() => toOptions(diffusion, primaryRoot), [diffusion, primaryRoot]);
+  const loraOptions = useMemo(() => toOptions(loras, primaryRoot), [loras, primaryRoot]);
+  const vaeOptions = useMemo(() => toOptions(vaes, primaryRoot), [vaes, primaryRoot]);
 
   // Keep a selected value visible even when the scan no longer returns it
   // (e.g. the file moved): otherwise the <select> silently shows the first item
@@ -178,6 +202,13 @@ export function ParamsPanel({
   const withCurrent = (options: { value: string; label: string }[], current: string) => {
     const value = (current || "").trim();
     if (!value || options.some((item) => item.value === value)) return options;
+    // A draft may still hold the bare filename of a nested or external file.
+    // The engine cannot resolve that (which is why options now carry a full
+    // path), so keep the value — silently rewriting the draft would hide the
+    // change — but label it with the real entry and ask for a re-pick.
+    const stem = value.split(/[\\/]/).pop() ?? value;
+    const sameFile = options.find((item) => item.value.split(/[\\/]/).pop() === stem);
+    if (sameFile) return [{ value, label: `${sameFile.label}（旧值，请重选）` }, ...options];
     return [{ value, label: `${value}（未在模型目录中）` }, ...options];
   };
 
@@ -219,7 +250,10 @@ export function ParamsPanel({
             </div>
             <span className="field-hint">
               {modelsQuery.data
-                ? `diffusion_models · ${diffusion.length} 个 · 根目录 ${modelsQuery.data.models.root}`
+                ? `diffusion_models · ${diffusion.length} 个 · 根目录 ${modelsQuery.data.models.root}` +
+                  (modelsQuery.data.models.roots.length > 1
+                    ? `（另含 ${modelsQuery.data.models.roots.length - 1} 个只读目录）`
+                    : "")
                 : "扫描中…"}
             </span>
           </label>

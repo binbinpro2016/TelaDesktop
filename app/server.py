@@ -243,12 +243,15 @@ def _models_check_merged(
     merged: list[dict[str, Any]] = []
     ready = bool(catalog_state.get("ready"))
     doctor_ready = bool(doctor_models.get("checkpoints")) and bool(doctor_models.get("textEncoder"))
+    roots = [str(item) for item in (catalog_state.get("roots") or []) if item]
     detail = (
         f"{catalog_state.get('diffusionCopies', 0)} 个 DiT · 文本编码器"
         f"{'就绪' if catalog_state.get('textEncoder') else '缺失'} · "
         f"Video VAE {'就绪' if catalog_state.get('vae') else '缺失'} · "
         f"扫描根 {catalog_state.get('root') or '—'}"
     )
+    if len(roots) > 1:
+        detail += f"（另合并 {len(roots) - 1} 个只读目录，角色文件仍只从扫描根读取）"
     if ready:
         # doctor resolves models from its own cwd; say so when it disagrees
         # instead of letting the two pages contradict each other.
@@ -281,19 +284,41 @@ def _with_models_check(doctor: dict[str, Any], catalog_state: dict[str, Any]) ->
     data["modelsReady"] = bool(catalog_state.get("ready"))
     data["modelsRoot"] = catalog_state.get("root") or ""
 
+    # ``models`` is doctor's own view and may describe a different directory than
+    # the injected TELA_MODELS (or be stale). Consumers such as the overview
+    # read this block directly to decide whether files were found, so overlay the
+    # catalog verdict here too — otherwise the checklist says "尚未找到 DiT /
+    # 文本编码器" while the体检 row right above it says the roles are ready.
+    catalog_ready = bool(catalog_state.get("ready"))
+    data["models"] = {
+        **doctor_models,
+        "dir": catalog_state.get("root") or doctor_models.get("dir") or "",
+        "roots": list(catalog_state.get("roots") or []),
+        "checkpoints": [{}] * int(catalog_state.get("diffusionCopies") or 0),
+        "textEncoder": bool(catalog_state.get("textEncoder")),
+        "videoVaeDec": bool(catalog_state.get("vae")),
+        "ready": catalog_ready,
+        "source": "catalog",
+    }
+
     doctor_ready = bool(doctor_models.get("checkpoints")) and bool(doctor_models.get("textEncoder"))
-    if doctor_models and doctor_ready != bool(catalog_state.get("ready")):
-        # Insert right after the authoritative row so the explanation sits with it.
+    if doctor_models and doctor_ready != catalog_ready and not catalog_ready:
+        # Only worth a row when the app itself is reporting trouble. When the
+        # catalog says ready, doctor's dissent is not something the user can act
+        # on: the engine reads the catalog's root and a real render succeeds. A
+        # second, contradicting "文本编码器缺失" line under a green "就绪" line
+        # just makes the体检 look untrustworthy, so drop it entirely.
         data["checks"].insert(
             1,
             {
                 "id": DOCTOR_MODELS_CHECK_ID,
                 "label": "tela doctor · 模型",
-                "status": "ok" if doctor_ready else "warn",
+                "status": "warn" if doctor_ready else "error",
                 "detail": (
                     f"{len(doctor_models.get('checkpoints') or [])} 个 DiT · 文本编码器"
                     f"{'有' if doctor_models.get('textEncoder') else '缺失'} · "
-                    f"目录 {doctor_models.get('dir') or '—'}"
+                    f"目录 {doctor_models.get('dir') or '—'}。"
+                    "以上面的模型目录扫描结果为准。"
                 ),
             },
         )
@@ -336,6 +361,30 @@ class DoctorCache:
 
     def cached(self) -> dict[str, Any] | None:
         return self._data
+
+    def fresh_cached(self) -> dict[str, Any] | None:
+        """The cached verdict, or ``None`` once it is older than ``ttl``.
+
+        Callers that must not spawn a subprocess cannot refresh; they should
+        read this instead of ``cached()`` so an expired verdict is treated as
+        "unknown" rather than as a fact about the current disk state.
+        """
+        with self._lock:
+            if self._data is None or time.time() - self._at >= self.ttl:
+                return None
+            return self._data
+
+    def invalidate(self) -> None:
+        """Forget the cached verdict.
+
+        Doctor answers about a *specific* model root, so anything that can change
+        that root — saving paths, rescanning models, adding files — must drop it.
+        Keeping it made rule 22 block a spec whose file had since appeared, which
+        looks like the app "can't see" a file sitting right there.
+        """
+        with self._lock:
+            self._data = None
+            self._at = 0.0
 
 
 class HardwareCache:
@@ -383,7 +432,7 @@ class AppContext:
         self.external_engine = external_engine
         self.doctor = DoctorCache(engine)
         self.hardware = HardwareCache()
-        self.models = ModelCatalog(settings.models_dir)
+        self.models = ModelCatalog(settings.model_roots)
         self.drafts = DraftStore(paths.config_dir() / "specs")
         self.media = MediaGuard()
         # ``jobs_root`` is injectable so tests can isolate their data directory
@@ -441,7 +490,30 @@ class AppContext:
             capabilities=None,
             serve_running=False,
             output_dir=self.settings.output_dir(),
+            doctor_models=self._doctor_models(refresh=False),
         )
+
+    def _doctor_models(self, *, refresh: bool = True) -> dict[str, Any] | None:
+        """Doctor's ``models`` block, or ``None`` when it is unavailable.
+
+        Only used to confirm which fixed filenames the engine will open. A
+        failure here must never block a render, so every error degrades to
+        ``None`` (the rule then simply cannot run).
+
+        ``refresh=False`` is for the job-submission path: enqueueing must not
+        spawn a ``tela doctor`` subprocess. It therefore reads the *fresh* cached
+        verdict only — an expired one is treated as unknown, so a stale result
+        can never block a job whose files are present. The HTTP validate path may
+        refresh, and it already runs in a threadpool.
+        """
+        try:
+            data = self.doctor.get() if refresh else self.doctor.fresh_cached()
+        except Exception:  # pragma: no cover - doctor is best effort
+            return None
+        if not isinstance(data, dict) or not data.get("available"):
+            return None
+        models = data.get("models")
+        return models if isinstance(models, dict) and models.get("dir") else None
 
     # -- model root consistency ------------------------------------------
     def _models_scan(self, refresh: bool = False) -> dict[str, Any]:
@@ -458,11 +530,20 @@ class AppContext:
         """
         catalog = self._models_scan()
         roles = catalog.get("roles") or {}
-        diffusion = list(roles.get("diffusion") or [])
-        text = bool(roles.get("text_encoder"))
-        vae = bool(roles.get("vae") or [])
+        # The catalog merges a borrowed root (ComfyUI) so the dropdown can list
+        # its checkpoints, but the engine reads text encoder / VAE by fixed name
+        # from the primary root only. Readiness must therefore be judged on
+        # primary-root entries, or the overview would claim "ready" for a setup
+        # that is guaranteed to fail at load time.
+        def _primary(role: str) -> list[dict[str, Any]]:
+            return [item for item in (roles.get(role) or []) if item.get("isPrimary")]
+
+        diffusion = _primary("diffusion")
+        text = bool(_primary("text_encoder"))
+        vae = bool(_primary("vae"))
         return {
             "root": str(catalog.get("root") or ""),
+            "roots": list(catalog.get("roots") or []),
             "exists": bool(catalog.get("exists")),
             "diffusionCopies": len(diffusion),
             "textEncoder": text,
@@ -633,6 +714,18 @@ def create_app(ctx: AppContext) -> FastAPI:
                 log.exception("doctor probe failed during bootstrap")
                 doctor = None
         models_state = await run_in_threadpool(ctx.effective_models_state)
+        # Same rule as /api/system/doctor: a cached verdict that contradicts the
+        # filesystem is more likely stale than correct, so re-run it once.
+        if doctor:
+            cached_models = doctor.get("models") or {}
+            cached_ready = bool(cached_models.get("checkpoints")) and bool(
+                cached_models.get("textEncoder")
+            )
+            if cached_ready != bool(models_state.get("ready")):
+                try:
+                    doctor = await run_in_threadpool(ctx.doctor.get, True)
+                except Exception:  # pragma: no cover - doctor is best effort
+                    log.exception("doctor refresh failed during bootstrap")
         settings_data = settings_public.get("settings", {})
         ui = settings_data.get("ui", {}) if isinstance(settings_data, dict) else {}
         return {
@@ -654,7 +747,17 @@ def create_app(ctx: AppContext) -> FastAPI:
                 "available": bool(doctor and doctor.get("available")),
                 "ok": bool(doctor and doctor.get("ok")),
                 "ranAt": doctor.get("ranAt") if doctor else None,
-                "issues": doctor.get("issues") if doctor else [],
+                # Drop doctor's own "models missing" complaint when the catalog
+                # can see the files: otherwise the overview shows an error toast
+                # (or the checklist warning) for a root that is actually ready.
+                "issues": [
+                    issue
+                    for issue in ((doctor.get("issues") if doctor else None) or [])
+                    if not (
+                        models_state.get("ready")
+                        and issue.get("code") in {"MODELS_MISSING"}
+                    )
+                ],
                 "checks": _models_check_merged(
                     (doctor.get("checks") if doctor else None) or [],
                     (doctor.get("models") if doctor else None) or {},
@@ -689,9 +792,18 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.get("/api/system/doctor")
     async def system_doctor(refresh: bool = False) -> dict[str, Any]:
         data = await run_in_threadpool(ctx.doctor.get, refresh)
-        # Overlay the catalog-backed model verdict so the overview, the asset
-        # page and the run gate all agree about the injected TELA_MODELS root.
-        return _with_models_check(data, await run_in_threadpool(ctx.effective_models_state))
+        catalog_state = await run_in_threadpool(ctx.effective_models_state)
+        # If doctor disagrees with what is plainly on disk, re-run it once before
+        # reporting. The usual cause is a cached verdict from before the files
+        # (or the path) were in place, and showing "文本编码器缺失" for a root that
+        # clearly has one is worse than paying ~250 ms for a fresh answer.
+        cached_models = data.get("models") or {}
+        cached_doctor_ready = bool(cached_models.get("checkpoints")) and bool(
+            cached_models.get("textEncoder")
+        )
+        if not refresh and cached_doctor_ready != bool(catalog_state.get("ready")):
+            data = await run_in_threadpool(ctx.doctor.get, True)
+        return _with_models_check(data, catalog_state)
 
     @app.get("/api/system/ports")
     async def system_ports(port: int = 8765) -> dict[str, Any]:
@@ -818,6 +930,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             capabilities=capabilities,
             serve_running=False,
             output_dir=ctx.settings.output_dir(),
+            doctor_models=await run_in_threadpool(ctx._doctor_models),
         )
 
     @app.get("/api/spec/modes")
@@ -948,6 +1061,9 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.post("/api/models/scan")
     async def models_scan() -> dict[str, Any]:
+        # "重新扫描" is what a user presses right after adding a missing file, so
+        # the model-dependent doctor verdict has to be recomputed too.
+        await run_in_threadpool(ctx.doctor.invalidate)
         return {"models": await run_in_threadpool(ctx.models.scan, True)}
 
     # ------------------------------------------------------------------
@@ -1222,6 +1338,10 @@ def create_app(ctx: AppContext) -> FastAPI:
         if not isinstance(patch, dict):
             raise HTTPException(status_code=400, detail="settings 必须是对象")
         data = await run_in_threadpool(ctx.settings.update, patch)
+        # The model root may have just changed; doctor's verdict describes the
+        # old one. Drop every root-dependent cache so the next read is honest.
+        ctx.doctor.invalidate()
+        ctx.models.scan(refresh=True)
         return {"settings": data, "resolved": ctx.settings.public()["resolved"], "env": ctx.settings.env_for_engine()}
 
     @app.post("/api/fs/pick")

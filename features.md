@@ -154,7 +154,7 @@ app/
 | A07 | 版本能力探测 | P1 | 解析 `tela --help` / 子命令帮助生成 capability map；上游新增/删除 flag 时自动禁用或灰显对应控件；锁定支持区间（v0.4.x） |
 | A08 | ffmpeg / ffprobe | P0 | 优先级：内置 → PATH → 自定义；缺失时阻断 mp4 输出并给一键获取；子进程 PATH 注入内置目录 |
 | A09 | `tela doctor` 面板 | P0 | 调 `tela doctor --json`，解析 GPU、sm_arch、显存、6–24 GB residency plan、模型根、缓存、ffmpeg、codec_gazer；问题项直接给"去修复"按钮 |
-| A10 | 路径与模型根管理 | P0 | `TELA_MODELS`、`COMFYUI_MODELS`、`TELA_CACHE`、`TELA_OUTPUT_DIR`；打开目录、容量统计、严格单根（`--models`）开关 |
+| A10 | 路径与模型根管理 | P0 | `TELA_MODELS`、`TELA_CACHE`、`TELA_OUTPUT_DIR`；打开目录、容量统计；模型根 + 可选只读 ComfyUI 目录（引擎不认 `COMFYUI_MODELS`，由应用自己合并扫描） |
 | A11 | 环境变量与代理 | P1 | `HF_ENDPOINT`、`HF_TOKEN`、`HTTP(S)_PROXY`、`NO_PROXY`、`TELA_*`；只注入子进程；可查看"本次生效环境" |
 | A12 | 自检与诊断包 | P1 | 一键体检（doctor + 权限 + 磁盘 + 端口 + 路径）；导出 zip（版本、doctor、脱敏配置、最近日志） |
 
@@ -168,7 +168,7 @@ app/
 | B04 | 推荐方案包 | P1 | 「极简包 / 标准包 / 全能包 / Blackwell NVFP4 包」；按 GPU 自动选中；显示总量与预计首次出图时间 |
 | B05 | 手动导入 | P1 | 拖入 `.safetensors`、选择目录、从 ComfyUI 复制/引用（不移动原文件）；文件头与大小校验；同名冲突处理 |
 | B06 | 完整性校验 | P1 | 大小校验默认开启；SHA256 支持抽样/全量；中断残留识别为"未完成"，不参与渲染 |
-| B07 | ComfyUI 目录复用 | P1 | 自动发现 `~/ComfyUI/models`、`%USERPROFILE%\Documents\ComfyUI\models`；只读回退提示；一键复用已有文件 |
+| B07 | ComfyUI 目录复用 | P1 | 自动发现 `~/ComfyUI/models`、`%USERPROFILE%\Documents\ComfyUI\models`，也可手动指定；仅在用户显式配置后合并，DiT / LoRA 以绝对路径传给引擎并标记「外部目录」；文本编码器与视频 VAE 例外，引擎按固定文件名只从模型根读取 |
 | B08 | 模型详情卡 | P1 | 精度（INT4 / NVFP4 / INT8 / BF16）、适用 sm、显存参考、配套文本编码器/VAE、推荐 quant、来源链接、许可提示 |
 | B09 | LoRA 管理 | P1 | 列表、默认强度/模式推断（INT4→branch，INT8→fold）、精度兼容性检查、启用/禁用、生成页快速挂载 |
 | B10 | 删除 / 移动模型 | P2 | 删除到回收站；跨盘移动带进度；完成后重建索引 |

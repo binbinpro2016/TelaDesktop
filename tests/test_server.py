@@ -115,6 +115,135 @@ def test_settings_patch_deep_merges(app_env) -> None:
     assert bootstrap["firstRun"] is False
 
 
+def test_saving_paths_invalidates_the_cached_doctor(app_env) -> None:
+    """Doctor answers about one model root; changing the root must drop it.
+
+    Otherwise rule 22 keeps reporting a filename mismatch for a file that the
+    new root contains, which is exactly what the bug report showed.
+    """
+    client, ctx, tmp_path = app_env
+    client.get("/")
+
+    ctx.doctor._data = {
+        "available": True,
+        "models": {"dir": str(tmp_path / "old"), "textEncoder": False},
+    }
+    client.put("/api/settings", json={"patch": {"paths": {"models": str(tmp_path / "new")}}})
+    assert ctx.doctor.cached() is None
+
+
+def test_models_rescan_invalidates_the_cached_doctor(app_env) -> None:
+    """「重新扫描」 is what a user presses after adding a missing model file."""
+    client, ctx, tmp_path = app_env
+    client.get("/")
+
+    ctx.doctor._data = {
+        "available": True,
+        "models": {"dir": str(tmp_path / "models"), "textEncoder": False},
+    }
+    assert client.post("/api/models/scan").status_code == 200
+    assert ctx.doctor.cached() is None
+
+
+def test_expired_doctor_is_not_used_to_block_a_job(app_env) -> None:
+    """Enqueueing cannot refresh doctor, so an expired verdict cannot block."""
+    client, ctx, _tmp = app_env
+    client.get("/")
+
+    ctx.doctor._data = {"available": True, "models": {"dir": "x", "textEncoder": False}}
+    ctx.doctor._at = 0.0  # older than any ttl
+    assert ctx._doctor_models(refresh=False) is None
+
+    # A fresh verdict is still used.
+    ctx.doctor._at = time.time()
+    assert ctx._doctor_models(refresh=False) is not None
+
+
+def test_overview_models_block_follows_the_catalog(app_env) -> None:
+    """The overview builds its "模型文件" line from doctor's ``models`` block.
+
+    Doctor can describe a different (or stale) directory, so that block must be
+    overlaid with the catalog verdict — otherwise the checklist says "尚未找到
+    DiT / 文本编码器" while the体检 row above it says the roles are ready.
+    """
+    client, ctx, tmp_path = app_env
+    client.get("/")
+
+    root = tmp_path / "models"
+    (root / "diffusion_models").mkdir(parents=True)
+    (root / "diffusion_models" / "dit.safetensors").write_bytes(b"x" * 16)
+    (root / "text_encoders").mkdir()
+    (root / "text_encoders" / "te.safetensors").write_bytes(b"x" * 16)
+    client.put("/api/settings", json={"patch": {"paths": {"models": str(root)}}})
+
+    # Doctor disagrees: it reports an empty root.
+    ctx.doctor._data = {
+        "available": True,
+        "ok": False,
+        "checks": [],
+        "issues": [{"code": "MODELS_MISSING", "severity": "error", "message": "缺少模型"}],
+        "models": {
+            "dir": str(root),
+            "checkpoints": [],
+            "textEncoder": False,
+            "videoVaeEnc": True,
+            "videoVaeDec": False,
+        },
+    }
+    ctx.doctor._at = time.time()
+
+    doc = client.get("/api/system/doctor").json()
+    assert doc["models"]["ready"] is True
+    assert doc["models"]["textEncoder"] is True
+    assert doc["models"]["checkpoints"], "overview counts DiT from this list"
+    assert doc["models"]["source"] == "catalog"
+
+    boot = client.get("/api/bootstrap").json()
+    assert boot["doctor"]["models"]["ready"] is True
+    # A stale "models missing" complaint must not survive into the overview.
+    codes = [issue.get("code") for issue in boot["doctor"]["issues"]]
+    assert "MODELS_MISSING" not in codes
+
+
+def test_stale_doctor_row_is_rechecked_instead_of_shown(app_env) -> None:
+    """A cached "文本编码器缺失" must not surface once the files are there.
+
+    The "tela doctor · 模型" row is inserted to explain a disagreement. If the
+    disagreement is only stale cache, refresh doctor before rendering it —
+    otherwise the体检 shows a contradicting verdict for a root that is ready.
+    """
+    client, ctx, tmp_path = app_env
+    client.get("/")
+
+    root = tmp_path / "models"
+    (root / "diffusion_models").mkdir(parents=True)
+    (root / "diffusion_models" / "dit.safetensors").write_bytes(b"x" * 16)
+    (root / "text_encoders").mkdir()
+    (root / "text_encoders" / "te.safetensors").write_bytes(b"x" * 16)
+    client.put("/api/settings", json={"patch": {"paths": {"models": str(root)}}})
+
+    # Stale cache from before the files existed.
+    ctx.doctor._data = {
+        "available": True,
+        "ok": False,
+        "checks": [],
+        "issues": [],
+        "models": {
+            "dir": str(root),
+            "checkpoints": [{"name": "dit.safetensors"}],
+            "textEncoder": False,
+            "videoVaeEnc": True,
+            "videoVaeDec": False,
+        },
+    }
+    ctx.doctor._at = time.time()
+
+    doc = client.get("/api/system/doctor").json()
+    rows = [c for c in doc.get("checks") or [] if c.get("id") == "doctor_models"]
+    assert rows == [], "stale disagreement must be re-checked, not reported"
+    assert doc["models"]["ready"] is True
+
+
 def test_engine_install_endpoint_runs_pipeline(app_env) -> None:
     client, ctx, tmp_path = app_env
     client.get("/")

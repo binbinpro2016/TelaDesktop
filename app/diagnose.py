@@ -45,11 +45,40 @@ RULES: tuple[Rule, ...] = (
         "换一个有写权限的输出目录，或把杀毒软件 / 文件夹保护的拦截排除。",
         ("permission denied", "permissionerror", "access is denied", "winerror 5", "拒绝访问"),
     ),
+    # The engine resolves VAE / text encoder by a hard-coded filename inside
+    # ``<models>/vae`` and ``<models>/text_encoders``, so a model root that only
+    # borrows another tool's tree (ComfyUI, A1111, ...) fails here even though
+    # the files visibly exist under a different name or quantisation. Keep this
+    # ahead of JOB_MODEL_MISSING so the hint can say that.
+    _rule(
+        "JOB_VAE_MISSING",
+        "缺少引擎要求的视频 VAE",
+        "引擎只认模型根 vae 目录下它期望的那一档 VAE 文件；"
+        "把对应文件放进 <模型根>/vae，或把模型根换到已含该文件的目录。"
+        "复用 ComfyUI 目录时通常缺这一档量化版本。",
+        ("vae decoder not found", "vae encoder not found", "video vae not found", "audio vae not found"),
+    ),
+    _rule(
+        "JOB_TEXT_ENCODER_MISSING",
+        "缺少引擎要求的文本编码器",
+        "把引擎期望的文本编码器放进 <模型根>/text_encoders，或把模型根换到已含该文件的目录。",
+        ("text encoder not found", "tokenizer not found", "text_encoder not found"),
+    ),
     _rule(
         "JOB_MODEL_MISSING",
         "找不到所需模型文件",
-        "在「设置 → 路径」确认模型根，并确认文件名与 checkpoint / LoRA / VAE 选择一致。",
-        ("checkpoint not found", "model not found", "missing model", "cannot find model", "no such file", "找不到模型"),
+        "在「设置 → 路径」确认模型根，并确认文件名与 checkpoint / LoRA / VAE 选择一致。"
+        "裸文件名只会在模型根对应的角色目录下解析，不会递归子目录。",
+        (
+            "checkpoint not found",
+            "lora not found",
+            "refmod not found",
+            "model not found",
+            "missing model",
+            "cannot find model",
+            "no such file",
+            "找不到模型",
+        ),
     ),
     _rule(
         "JOB_GPU_UNSUPPORTED",
@@ -73,7 +102,17 @@ RULES: tuple[Rule, ...] = (
         "JOB_WEIGHTS_CORRUPT",
         "模型权重损坏或格式不匹配",
         "重新下载该 .safetensors；如果是自己量化的产物，确认量化格式与架构匹配。",
-        ("invalid header", "safetensors", "unexpected end of file", "checksum mismatch", "权重损坏"),
+        # Never match the bare word ``safetensors``: every "…not found: x.safetensors"
+        # path ends with it, which turned every missing-file failure into a bogus
+        # corruption report. Only match corruption-shaped phrases.
+        (
+            "invalid header",
+            "safetensors: ",
+            "safetensors error",
+            "unexpected end of file",
+            "checksum mismatch",
+            "权重损坏",
+        ),
     ),
     _rule(
         "JOB_BAD_ARGUMENT",
