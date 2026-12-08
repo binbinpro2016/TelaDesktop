@@ -19,6 +19,7 @@ import calendar
 import logging
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -26,12 +27,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from . import power
 from .command import build_args, default_output_path, format_command_line
 from .diagnose import diagnose, engine_missing, engine_unavailable
 from .events import EventBus
 from .jobs import JobError, JobStore
-from .jobprobe import classify_line, parse_progress
+from .jobprobe import classify_line, parse_progress, stage_of
 from .spec import prepare_spec
+from .util import now_iso
 from .validate import ValidationContext, summarize, validate_spec
 
 log = logging.getLogger(__name__)
@@ -40,9 +43,28 @@ CREATE_NO_WINDOW = 0x08000000
 LOG_FLUSH_INTERVAL = 0.1
 LOG_BATCH_MAX = 40
 PROGRESS_MIN_INTERVAL = 0.25
+# A stage without a step counter is re-published at most this often so the
+# elapsed timer keeps ticking through long encodes without spamming SSE.
+PHASE_HEARTBEAT_S = 5.0
 CANCEL_GRACE_S = 3.0
 TASKKILL_GRACE_S = 2.0
 ARTIFACT_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".png", ".jpg", ".jpeg", ".webp", ".wav", ".flac"}
+
+# The live HUD is an ANSI redraw stream. Control codes are never useful in
+# ``run.log`` or the SSE log panel, and the animated frames would flood both.
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_OSC_RE = re.compile(r"\x1b\][^\x07]*(?:\x07|\x1b\\)")
+_HUD_BLOCK_RE = re.compile(r"[\u2580-\u259f]")
+
+
+def _clean_output_line(raw: str) -> str:
+    """Strip terminal control codes from one tela output chunk."""
+    return _OSC_RE.sub("", _ANSI_RE.sub("", raw)).strip()
+
+
+def _is_hud_frame(line: str) -> bool:
+    """Whether a cleaned line is part of the animated preview HUD."""
+    return bool(_HUD_BLOCK_RE.search(line))
 
 
 class _JobObject:
@@ -125,6 +147,7 @@ class JobRunner:
         env_provider: Callable[[], dict[str, str]] | None = None,
         output_dir_provider: Callable[[], Path] | None = None,
         validation_context_provider: Callable[[], ValidationContext] | None = None,
+        prevent_sleep_provider: Callable[[], bool] | None = None,
     ) -> None:
         self.store = store
         self.bus = bus
@@ -132,6 +155,7 @@ class JobRunner:
         self._env_provider = env_provider or (lambda: {})
         self._output_dir_provider = output_dir_provider or (lambda: Path.cwd())
         self._validation_context_provider = validation_context_provider
+        self._prevent_sleep_provider = prevent_sleep_provider or (lambda: False)
 
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._lock = threading.Lock()
@@ -141,6 +165,9 @@ class JobRunner:
         self._current: str | None = None
         self._cancel_requested = threading.Event()
         self._stopping = False
+        # Owned by the worker thread. ``SetThreadExecutionState`` is thread
+        # scoped, so acquire and release must happen on that same thread.
+        self._sleep_guard: power.SleepGuard | None = None
 
     # -- lifecycle -------------------------------------------------------
     def start(self) -> None:
@@ -250,6 +277,13 @@ class JobRunner:
         return self._current
 
     # -- internals --------------------------------------------------------
+    def _prevent_sleep_enabled(self) -> bool:
+        try:
+            return bool(self._prevent_sleep_provider())
+        except Exception:  # pragma: no cover - local settings read, stay safe
+            log.warning("preventSleep setting could not be read; continuing without it", exc_info=True)
+            return False
+
     def _assert_runnable(self, spec: dict[str, Any]) -> None:
         if self._validation_context_provider is None:
             return
@@ -303,6 +337,9 @@ class JobRunner:
             finally:
                 self._current = None
                 self._process = None
+                if self._sleep_guard is not None:
+                    self._sleep_guard.release()
+                    self._sleep_guard = None
                 if self._job_object is not None:
                     self._job_object.close()
                     self._job_object = None
@@ -310,6 +347,15 @@ class JobRunner:
     def _run_one(self, job_id: str) -> None:
         self._cancel_requested = threading.Event()
         self._current = job_id
+
+        # Record a phase right away so the queue can show "运行中 · 加载/编码"
+        # instead of "进度未知" during the long stretch before tela prints a
+        # step counter (weights load + prompt encode dominate small renders).
+        self.store.set_progress(job_id, phase="starting", step=None, total=None, pct=None)
+        self.bus.publish(
+            "job.progress",
+            {"jobId": job_id, "phase": "starting", "step": None, "total": None, "pct": None, "activityAt": now_iso()},
+        )
 
         engine = self._engine_provider()
         if not engine or not engine.get("exePath"):
@@ -323,11 +369,21 @@ class JobRunner:
         stored_argv = list(job.get("argv") or [])
         body = stored_argv[1:] if stored_argv else []
         argv = [str(engine.get("exePath")), *list(engine.get("prefixArgs") or []), *body]
+        # Force the HUD on: with a pipe (no TTY) ``auto`` prints no progress at
+        # all, while ``on`` yields ``step n/m`` frames that jobprobe can read.
+        # runner.handle_line strips the ANSI/block frames before logging.
+        argv.extend(engine.get("previewArgs") or [])
         if engine.get("extraArgs"):
             argv.extend(engine["extraArgs"])
 
         env = os.environ.copy()
         env.update({str(key): str(value) for key, value in (self._env_provider() or {}).items()})
+
+        # The setting is read per job, so toggling it takes effect on the next
+        # render. ``SetThreadExecutionState`` is thread scoped and this worker
+        # thread releases the same state in its cleanup block.
+        self._sleep_guard = power.SleepGuard(self._prevent_sleep_enabled())
+        self._sleep_guard.acquire()
 
         creationflags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
         try:
@@ -372,6 +428,10 @@ class JobRunner:
         last_flush = time.time()
         last_pct: float | None = None
         last_progress_at = 0.0
+        # Phase changes are cheap and rare; only emit when the phase really
+        # changes so the SSE stream is not flooded by load-counter ticks.
+        current_phase = "starting"
+        last_phase_at = 0.0
 
         def flush(force: bool = False) -> None:
             nonlocal pending, last_flush
@@ -386,10 +446,54 @@ class JobRunner:
             last_flush = now
 
         assert process.stdout is not None
-        for raw in process.stdout:
-            line = raw.rstrip("\r\n")
-            if not line:
-                continue
+
+        def publish_progress(phase: str, step: int | None, total: int | None, pct: float | None) -> None:
+            self.store.set_progress(job_id, phase=phase, step=step, total=total, pct=pct)
+            snapshot = self.store.get(job_id).get("progress") or {}
+            self.bus.publish(
+                "job.progress",
+                {
+                    "jobId": job_id,
+                    "phase": phase,
+                    "step": step,
+                    "total": total,
+                    "pct": pct,
+                    "activityAt": snapshot.get("activityAt"),
+                },
+            )
+
+        def handle_line(line: str) -> None:
+            nonlocal last_pct, last_progress_at, current_phase, last_phase_at
+            progress = parse_progress(line)
+            if progress:
+                now = time.time()
+                pct = progress.get("pct")
+                phase = str(progress.get("phase") or "running")
+                big_step = pct is None or last_pct is None or abs(pct - last_pct) >= 1.0
+                if big_step and now - last_progress_at >= PROGRESS_MIN_INTERVAL:
+                    last_progress_at = now
+                    last_pct = pct
+                    current_phase = phase
+                    publish_progress(phase, progress.get("step"), progress.get("total"), pct)
+            else:
+                # No step/percentage token: still report the stage tela is in
+                # (loading / encode / decode / save) so elapsed-time mode has a
+                # label. Percentages stay untouched.
+                phase = stage_of(line)
+                now = time.time()
+                if phase and (phase != current_phase or now - last_phase_at >= PHASE_HEARTBEAT_S):
+                    # After sampling started, never move the phase back to
+                    # "loading" just because a log line mentions it.
+                    if not (phase == "loading" and last_pct is not None):
+                        current_phase = phase
+                        last_phase_at = now
+                        publish_progress(phase, None, None, None)
+
+            # HUD frames are the only output with block-drawing glyphs. They
+            # carry progress (handled above) but must not enter the log stream.
+            if _is_hud_frame(line):
+                return
+
             level = classify_line(line)
             seq = self.store.append_log(job_id, "stdout", level, line)
             pending.append({"seq": seq, "stream": "stdout", "level": level, "line": line})
@@ -401,32 +505,13 @@ class JobRunner:
             if len(tail) > 200:
                 del tail[:100]
 
-            progress = parse_progress(line)
-            if progress:
-                now = time.time()
-                pct = progress.get("pct")
-                big_step = pct is None or last_pct is None or abs(pct - last_pct) >= 1.0
-                if big_step and now - last_progress_at >= PROGRESS_MIN_INTERVAL:
-                    last_progress_at = now
-                    last_pct = pct
-                    self.store.set_progress(
-                        job_id,
-                        phase=str(progress.get("phase") or "running"),
-                        step=progress.get("step"),
-                        total=progress.get("total"),
-                        pct=pct,
-                    )
-                    self.bus.publish(
-                        "job.progress",
-                        {
-                            "jobId": job_id,
-                            "phase": progress.get("phase"),
-                            "step": progress.get("step"),
-                            "total": progress.get("total"),
-                            "pct": pct,
-                            "activityAt": self.store.get(job_id)["progress"]["activityAt"],
-                        },
-                    )
+        for raw in process.stdout:
+            # The HUD redraws with CR instead of LF, so split on both to keep
+            # progress lines from being glued together.
+            for chunk in raw.split("\r"):
+                cleaned = _clean_output_line(chunk)
+                if cleaned:
+                    handle_line(cleaned)
 
         flush(force=True)
         try:

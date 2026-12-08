@@ -278,3 +278,47 @@ def test_install_release_reuses_cached_zip(manager: EngineManager, monkeypatch) 
     assert state["active"]["version"] == version
     assert not cached.exists()
 
+
+def test_keep_zip_provider_keeps_package_after_install(tmp_path: Path, fake_probe) -> None:
+    manager = EngineManager(root=tmp_path / "engines" / "tela", keep_zip_provider=lambda: True)
+    version = "0.4.34"
+    asset_name = f"tela-{version}-windows-x86_64.zip"
+    cached = manager.downloads_dir / f"{version}-{asset_name}"
+    make_engine_zip(cached, version)
+    digest = sha256_file(cached)
+    size = cached.stat().st_size
+
+    manager._fetch_release = lambda version=None: {  # type: ignore[method-assign]
+        "tag_name": f"v{version}" if version else "v0.4.34",
+        "name": "tela 0.4.34",
+        "published_at": "2026-11-01T00:00:00Z",
+        "body": "",
+        "html_url": "https://example.invalid/release",
+        "prerelease": False,
+        "assets": [
+            {
+                "name": asset_name,
+                "size": size,
+                "digest": f"sha256:{digest}",
+                "browser_download_url": "https://example.invalid/tela.zip",
+            }
+        ],
+    }
+
+    state = manager.install_release()
+
+    assert state["active"]["version"] == version
+    # The setting is wired into the same decision the env var controls.
+    assert cached.exists()
+
+
+def test_keep_zip_provider_unreadable_defaults_to_discard(tmp_path: Path, fake_probe) -> None:
+    def broken() -> bool:
+        raise RuntimeError("settings exploded")
+
+    manager = EngineManager(root=tmp_path / "engines" / "tela", keep_zip_provider=broken)
+    zip_path = make_engine_zip(tmp_path / "1.0.0.zip", "1.0.0")
+    manager.install_zip(zip_path, cleanup_zip=not manager._state_settings_keep_zip())
+    assert not zip_path.exists()
+
+

@@ -1,8 +1,9 @@
 import clsx from "clsx";
-import { AlertTriangle, FileCode2, Terminal } from "lucide-react";
+import { AlertTriangle, Download, FileCode2, Terminal } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { CommandPreview, PreviewResult } from "../../lib/types";
-import { CopyButton, Spinner } from "../ui";
+import type { CommandPreview, PreviewResult, Spec } from "../../lib/types";
+import { exportCommandScript } from "../../lib/exportCommand";
+import { Button, CopyButton, Spinner } from "../ui";
 
 type Format = "display" | "ps1" | "bat";
 
@@ -12,13 +13,32 @@ const TABS: { key: Format; label: string }[] = [
   { key: "bat", label: "批处理" },
 ];
 
-export function CommandPreviewPanel({ result, loading }: { result: PreviewResult | undefined; loading: boolean }) {
+export function CommandPreviewPanel({
+  result,
+  loading,
+  spec,
+}: {
+  result: PreviewResult | undefined;
+  loading: boolean;
+  spec?: Spec;
+}) {
   const [format, setFormat] = useState<Format>("display");
+  const [exporting, setExporting] = useState<"ps1" | "bat" | null>(null);
   const preview: CommandPreview | undefined = result?.preview;
 
   const argv = preview?.argv ?? [];
   const value = preview ? preview[format] : "";
   const body = useMemo(() => renderArgv(argv), [argv]);
+
+  const runExport = async (kind: "ps1" | "bat") => {
+    if (!spec) return;
+    setExporting(kind);
+    try {
+      await exportCommandScript({ spec, format: kind });
+    } finally {
+      setExporting(null);
+    }
+  };
 
   if (loading && !preview) {
     return (
@@ -51,6 +71,26 @@ export function CommandPreviewPanel({ result, loading }: { result: PreviewResult
         </div>
         <span className="spacer" />
         <CopyButton value={value} label="复制命令" />
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={<Download size={13} />}
+          onClick={() => void runExport("ps1")}
+          loading={exporting === "ps1"}
+          disabled={!spec || exporting !== null}
+        >
+          导出 .ps1
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={<Download size={13} />}
+          onClick={() => void runExport("bat")}
+          loading={exporting === "bat"}
+          disabled={!spec || exporting !== null}
+        >
+          导出 .bat
+        </Button>
       </div>
 
       {format === "display" ? (
@@ -83,7 +123,7 @@ export function CommandPreviewPanel({ result, loading }: { result: PreviewResult
 
       <p className="muted small row gap-1">
         <AlertTriangle size={12} />
-        暂不支持导出 .ps1 / .bat 文件；可复制命令或 PowerShell 片段到终端手动执行。
+        导出会保存可执行脚本，并把提示词写成同名的 <code>.prompt.txt</code>；预览里的 <code>&lt;jobDir&gt;</code> 在脚本中使用真实路径。
       </p>
     </div>
   );

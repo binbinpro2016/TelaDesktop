@@ -97,11 +97,11 @@ export function GeneralSettings({ bootstrap }: { bootstrap: Bootstrap }) {
                 onChange={(event) => save.mutate({ ui: { startPage: event.target.value } })}
               >
                 <option value="overview">总览</option>
-                <option value="last" disabled>
-                  上次打开的页面（后续）
-                </option>
+                <option value="last">上次打开的页面</option>
               </Select>
-              <span className="field-hint">当前版本固定进入总览；记住上次页面与生成工作台入口属于后续里程碑。</span>
+              <span className="field-hint">
+                默认进入总览；选择「上次打开的页面」后，重启会回到上次访问的页面（只记页面，不记具体任务或作品）。
+              </span>
             </label>
           </div>
 
@@ -128,9 +128,12 @@ export function GeneralSettings({ bootstrap }: { bootstrap: Bootstrap }) {
             <div className="setting-row is-static">
               <div className="setting-row-text">
                 <span className="setting-label">任务运行时阻止系统休眠</span>
-                <span className="setting-desc">长任务防止系统睡眠中断，尚未实现。</span>
+                <span className="setting-desc">仅在渲染期间阻止系统睡眠，显示器仍可熄灭；默认关闭。</span>
               </div>
-              <Badge tone="neutral">后续</Badge>
+              <Switch
+                checked={settings.ui.preventSleep === true}
+                onCheckedChange={(value) => save.mutate({ ui: { preventSleep: value } })}
+              />
             </div>
           </div>
         </CardBody>

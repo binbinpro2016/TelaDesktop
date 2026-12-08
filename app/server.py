@@ -23,7 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, instance, paths
-from .command import preview_command
+from .command import build_args, default_output_path, format_bat, format_ps1, preview_command
 from .config import SettingsStore
 from .dialogs import pick as pick_dialog
 from .drafts import DraftError, DraftStore
@@ -41,6 +41,7 @@ from .thumbs import cached_thumb
 from .spec import MODE_META, SPEC_VERSION, SpecError, default_spec, prepare_spec
 from .validate import ValidationContext, summarize, validate_spec
 from .util import (
+    atomic_write_text,
     directory_size,
     human_bytes,
     now_iso,
@@ -112,6 +113,12 @@ class SpecPayload(BaseModel):
 
 class PreviewPayload(SpecPayload):
     engineExe: str | None = None
+
+
+class ExportPayload(SpecPayload):
+    format: str = "ps1"
+    path: str = ""
+    jobId: str | None = None
 
 
 class DraftPayload(BaseModel):
@@ -205,6 +212,96 @@ def _port_free(port: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def _active_engine_exe(ctx: "AppContext") -> str:
+    """Absolute engine path for exported scripts, or the PATH name as fallback."""
+    try:
+        active = ctx.engine.public_state().get("active") or {}
+    except EngineError:
+        return "tela.exe"
+    return str(active.get("exePath") or "") or "tela.exe"
+
+
+MODEL_CHECK_ID = "models"
+DOCTOR_MODELS_CHECK_ID = "doctor_models"
+
+
+def _models_check_merged(
+    checks: list[dict[str, Any]],
+    doctor_models: dict[str, Any],
+    catalog_state: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Put the catalog-backed ``models`` check first in the doctor check list.
+
+    ``tela doctor`` may look at a different directory than the one the engine is
+    launched with, so when the catalog (which scans the injected ``TELA_MODELS``)
+    says the files exist while doctor says they are missing, the catalog wins.
+    ``checks`` may represent that (ids ``models`` / ``doctor_models``) when it
+    came from :func:`_with_models_check`; they are replaced rather than merged.
+    """
+    merged: list[dict[str, Any]] = []
+    ready = bool(catalog_state.get("ready"))
+    doctor_ready = bool(doctor_models.get("checkpoints")) and bool(doctor_models.get("textEncoder"))
+    detail = (
+        f"{catalog_state.get('diffusionCopies', 0)} 个 DiT · 文本编码器"
+        f"{'就绪' if catalog_state.get('textEncoder') else '缺失'} · "
+        f"Video VAE {'就绪' if catalog_state.get('vae') else '缺失'} · "
+        f"扫描根 {catalog_state.get('root') or '—'}"
+    )
+    if ready:
+        # doctor resolves models from its own cwd; say so when it disagrees
+        # instead of letting the two pages contradict each other.
+        if not doctor_ready:
+            detail += "（doctor 使用的工作目录与 TELA_MODELS 不同）"
+        merged.append({"id": MODEL_CHECK_ID, "label": "模型文件", "status": "ok", "detail": detail})
+    else:
+        merged.append(
+            {
+                "id": MODEL_CHECK_ID,
+                "label": "模型文件",
+                "status": "warn" if doctor_ready else "error",
+                "detail": "尚未在模型根中找到 DiT / 文本编码器 · " + detail,
+            }
+        )
+    for check in checks:
+        if check.get("id") in {MODEL_CHECK_ID, DOCTOR_MODELS_CHECK_ID}:
+            continue
+        merged.append(check)
+    return merged
+
+
+def _with_models_check(doctor: dict[str, Any], catalog_state: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of doctor with the catalog-backed model verdict applied."""
+    if not isinstance(doctor, dict):
+        return doctor
+    data = dict(doctor)
+    doctor_models = dict(doctor.get("models") or {})
+    data["checks"] = _models_check_merged(list(doctor.get("checks") or []), doctor_models, catalog_state)
+    data["modelsReady"] = bool(catalog_state.get("ready"))
+    data["modelsRoot"] = catalog_state.get("root") or ""
+
+    doctor_ready = bool(doctor_models.get("checkpoints")) and bool(doctor_models.get("textEncoder"))
+    if doctor_models and doctor_ready != bool(catalog_state.get("ready")):
+        # Insert right after the authoritative row so the explanation sits with it.
+        data["checks"].insert(
+            1,
+            {
+                "id": DOCTOR_MODELS_CHECK_ID,
+                "label": "tela doctor · 模型",
+                "status": "ok" if doctor_ready else "warn",
+                "detail": (
+                    f"{len(doctor_models.get('checkpoints') or [])} 个 DiT · 文本编码器"
+                    f"{'有' if doctor_models.get('textEncoder') else '缺失'} · "
+                    f"目录 {doctor_models.get('dir') or '—'}"
+                ),
+            },
+        )
+    if data["modelsReady"]:
+        data["issues"] = [
+            issue for issue in (doctor.get("issues") or []) if issue.get("code") != "MODELS_MISSING"
+        ]
+    return data
 
 
 class DoctorCache:
@@ -304,6 +401,7 @@ class AppContext:
             env_provider=settings.env_for_engine,
             output_dir_provider=settings.output_dir,
             validation_context_provider=self._job_validation_context,
+            prevent_sleep_provider=settings.prevent_sleep,
         )
         self.shutting_down = False
 
@@ -318,7 +416,23 @@ class AppContext:
         exe = str(active.get("exePath") or "")
         if not exe:
             return None
-        return {"exePath": exe, "version": active.get("version") or "", "prefixArgs": []}
+        version = str(active.get("version") or "")
+        preview_args: list[str] = []
+        if version:
+            caps = self.engine.cached_capabilities(version)
+            if caps is None:
+                try:
+                    caps = self.engine.capabilities(version)
+                except EngineError:
+                    caps = None
+            if caps and "--preview" in (caps.get("flags") or []):
+                preview_args = ["--preview", "on"]
+        return {
+            "exePath": exe,
+            "version": version,
+            "prefixArgs": [],
+            "previewArgs": preview_args,
+        }
 
     def _job_validation_context(self) -> ValidationContext:
         return ValidationContext(
@@ -328,6 +442,34 @@ class AppContext:
             serve_running=False,
             output_dir=self.settings.output_dir(),
         )
+
+    # -- model root consistency ------------------------------------------
+    def _models_scan(self, refresh: bool = False) -> dict[str, Any]:
+        """Scan the model root the runner will actually read."""
+        return self.models.scan(refresh)
+
+    def effective_models_state(self) -> dict[str, Any]:
+        """Lead check for models, aligned between the overview and the assets page.
+
+        ``tela doctor`` resolves models relative to its own working directory
+        (the job folder under the data root), so its verdict can describe a
+        nonexistent tree while the app actually injects ``TELA_MODELS``. The
+        catalog scans exactly that injected root, so it is the source of truth.
+        """
+        catalog = self._models_scan()
+        roles = catalog.get("roles") or {}
+        diffusion = list(roles.get("diffusion") or [])
+        text = bool(roles.get("text_encoder"))
+        vae = bool(roles.get("vae") or [])
+        return {
+            "root": str(catalog.get("root") or ""),
+            "exists": bool(catalog.get("exists")),
+            "diffusionCopies": len(diffusion),
+            "textEncoder": text,
+            "vae": vae,
+            "ready": bool(diffusion) and text,
+            "source": "catalog",
+        }
 
 
 def create_app(ctx: AppContext) -> FastAPI:
@@ -482,6 +624,15 @@ def create_app(ctx: AppContext) -> FastAPI:
         settings_public = ctx.settings.public()
         engine_state = ctx.engine.public_state()
         doctor = ctx.doctor.cached()
+        # The overview reads the cached doctor at first paint; without this the
+        # model row stays empty until someone presses 运行体检.
+        if not doctor:
+            try:
+                doctor = await run_in_threadpool(ctx.doctor.get)
+            except Exception:  # pragma: no cover - doctor is best effort
+                log.exception("doctor probe failed during bootstrap")
+                doctor = None
+        models_state = await run_in_threadpool(ctx.effective_models_state)
         settings_data = settings_public.get("settings", {})
         ui = settings_data.get("ui", {}) if isinstance(settings_data, dict) else {}
         return {
@@ -504,7 +655,19 @@ def create_app(ctx: AppContext) -> FastAPI:
                 "ok": bool(doctor and doctor.get("ok")),
                 "ranAt": doctor.get("ranAt") if doctor else None,
                 "issues": doctor.get("issues") if doctor else [],
-                "checks": doctor.get("checks") if doctor else [],
+                "checks": _models_check_merged(
+                    (doctor.get("checks") if doctor else None) or [],
+                    (doctor.get("models") if doctor else None) or {},
+                    models_state,
+                ),
+                "models": {
+                    "dir": models_state.get("root"),
+                    "checkpoints": [{}] * int(models_state.get("diffusionCopies") or 0),
+                    "textEncoder": bool(models_state.get("textEncoder")),
+                    "videoVae": bool(models_state.get("vae")),
+                    "ready": bool(models_state.get("ready")),
+                    "source": "catalog",
+                },
             },
             "firstRun": not bool(ui.get("onboarded")),
             "features": {
@@ -525,7 +688,10 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.get("/api/system/doctor")
     async def system_doctor(refresh: bool = False) -> dict[str, Any]:
-        return await run_in_threadpool(ctx.doctor.get, refresh)
+        data = await run_in_threadpool(ctx.doctor.get, refresh)
+        # Overlay the catalog-backed model verdict so the overview, the asset
+        # page and the run gate all agree about the injected TELA_MODELS root.
+        return _with_models_check(data, await run_in_threadpool(ctx.effective_models_state))
 
     @app.get("/api/system/ports")
     async def system_ports(port: int = 8765) -> dict[str, Any]:
@@ -695,6 +861,86 @@ def create_app(ctx: AppContext) -> FastAPI:
             "summary": summarize(issues),
             "preview": preview,
         }
+
+    @app.post("/api/command/export")
+    async def command_export(payload: ExportPayload) -> dict[str, Any]:
+        """Write a runnable .ps1/.bat for the current spec or a saved job."""
+        fmt = (payload.format or "").strip().lower().lstrip(".")
+        if fmt not in {"ps1", "bat"}:
+            raise HTTPException(status_code=400, detail="只支持导出 .ps1 或 .bat")
+        raw_path = str(payload.path or "").strip()
+        if not raw_path:
+            raise HTTPException(status_code=400, detail="缺少导出路径")
+        target = Path(os.path.expandvars(os.path.expanduser(raw_path)))
+        if target.suffix.lower() != f".{fmt}":
+            raise HTTPException(status_code=400, detail=f"文件扩展名必须是 .{fmt}")
+        parent = target.parent
+        if not parent.is_dir():
+            raise HTTPException(status_code=400, detail=f"目标目录不存在：{parent}")
+
+        engine_exe = await run_in_threadpool(_active_engine_exe, ctx)
+
+        if payload.jobId:
+            job = await run_in_threadpool(ctx.jobs.get, payload.jobId)
+            argv = [str(item) for item in (job.get("argv") or [])]
+            if not argv:
+                raise JobError("任务没有保存可导出的命令", "JOB_COMMAND_MISSING")
+            # The stored argv starts with the display name; point it at the
+            # engine that actually runs renders on this machine.
+            argv[0] = engine_exe
+            description = f"job {payload.jobId}"
+        else:
+            raw = payload.spec if payload.spec else {"mode": payload.mode or "ref2va-swap"}
+            spec, _issues = prepare_spec(raw)
+            stem = target.stem or "tela"
+            prompt_path = parent / f"{stem}.prompt.txt"
+            negative_path = parent / f"{stem}.prompt-neg.txt"
+            prompt = spec.get("prompt") or {}
+            prompt_text = str(prompt.get("text") or "")
+            negative_text = str(prompt.get("negative") or "")
+            try:
+                await run_in_threadpool(lambda: atomic_write_text(prompt_path, prompt_text, encoding="utf-8"))
+                if negative_text:
+                    await run_in_threadpool(lambda: atomic_write_text(negative_path, negative_text, encoding="utf-8"))
+            except OSError as exc:
+                raise HTTPException(status_code=400, detail=f"无法写入 prompt 文件：{exc}") from exc
+            argv = [
+                engine_exe,
+                *build_args(
+                    spec,
+                    prompt_path=str(prompt_path),
+                    negative_path=str(negative_path),
+                    output_path=default_output_path(spec),
+                ),
+            ]
+            description = f"mode {spec.get('mode')}"
+
+        line = format_ps1(argv) if fmt == "ps1" else format_bat(argv)
+        stamp = now_iso()
+        if fmt == "ps1":
+            content = (
+                "# Generated by Tela Desktop\r\n"
+                f"# {description} · {stamp}\r\n"
+                "# Prompt files are written next to this script.\r\n"
+                f"{line}\r\n"
+            )
+            encoding = "utf-8-sig"
+        else:
+            content = (
+                "@echo off\r\n"
+                "chcp 65001 >nul\r\n"
+                "REM Generated by Tela Desktop\r\n"
+                f"REM {description} · {stamp}\r\n"
+                f"{line}\r\n"
+                "exit /b %errorlevel%\r\n"
+            )
+            encoding = "utf-8"
+        try:
+            await run_in_threadpool(lambda: atomic_write_text(target, content, encoding=encoding))
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"无法写入脚本：{exc}") from exc
+        size = await run_in_threadpool(lambda: target.stat().st_size)
+        return {"path": str(target), "format": fmt, "sizeBytes": size, "argvLength": len(argv)}
 
     @app.get("/api/models")
     async def models_get() -> dict[str, Any]:

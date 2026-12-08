@@ -31,6 +31,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "language": "zh-CN",
         # Check GitHub for a newer engine once when the app starts.
         "checkOnStart": True,
+        # Restore the last visited page on launch. Off keeps `overview`.
+        "startPage": "overview",
+        # Keep Windows awake only while a render is running. Off by default.
+        "preventSleep": False,
     },
     "library": {
         # Write a `<name>.json` sidecar next to every indexed artefact (E05).
@@ -150,6 +154,14 @@ class SettingsStore:
 
     def engine_env(self) -> dict[str, str]:
         return self.env_for_engine()
+
+    def keep_engine_zip(self) -> bool:
+        """Whether a successful engine install should keep its downloaded zip."""
+        return bool(self.section("engine").get("keepZip", False))
+
+    def prevent_sleep(self) -> bool:
+        """Whether a running render should keep Windows out of system sleep."""
+        return bool(self.section("ui").get("preventSleep", False))
 
 
 def ensure_user_dirs(settings: SettingsStore) -> None:

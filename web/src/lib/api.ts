@@ -144,6 +144,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ spec, engineExe }),
     }),
+  exportCommand: (payload: { spec?: Spec; jobId?: string; format: "ps1" | "bat"; path: string }) =>
+    request<{ path: string; format: string; sizeBytes: number; argvLength: number }>("/api/command/export", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   models: () => request<{ models: ModelCatalog }>("/api/models"),
   modelsScan: () => request<{ models: ModelCatalog }>("/api/models/scan", { method: "POST" }),
   drafts: () => request<{ drafts: DraftSummary[] }>("/api/specs"),

@@ -165,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
             external_dir=external_dir,
             env_provider=settings.env_for_engine,
             emit=bus.publish,
+            keep_zip_provider=settings.keep_engine_zip,
         )
     except EngineError as exc:
         log.error("engine init failed: %s (%s)", exc.message, exc.detail)

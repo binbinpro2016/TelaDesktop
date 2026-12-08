@@ -18,6 +18,8 @@ FAKE_ENGINE = textwrap.dedent(
     import time
     from pathlib import Path
 
+    sys.stdout.reconfigure(encoding="utf-8")
+
     args = sys.argv[1:]
     out_index = args.index("-o") if "-o" in args else -1
     out_path = args[out_index + 1] if out_index >= 0 else ""
@@ -29,6 +31,10 @@ FAKE_ENGINE = textwrap.dedent(
         mode = "slow"
     elif "--crash" in args:
         mode = "crash"
+    elif "--hud" in args:
+        mode = "hud"
+    elif "--stages" in args:
+        mode = "stages"
 
     if mode == "oom":
         print("loading checkpoint", flush=True)
@@ -41,6 +47,30 @@ FAKE_ENGINE = textwrap.dedent(
         for step in range(1, 201):
             print(f"step {step}/200", flush=True)
             time.sleep(0.05)
+        sys.exit(0)
+
+    if mode == "hud":
+        for step in range(1, 5):
+            print(f"\\x1b[38;2;21;18;16m▀▀▀▀  step {step}/4   ███    1.0 s\\x1b[0m", flush=True)
+            time.sleep(0.01)
+        print("render · render · 1.0 s at 0.1 MP", flush=True)
+        if out_path:
+            Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(out_path).write_bytes(b"fake-mp4")
+        sys.exit(0)
+
+    if mode == "stages":
+        # Mirrors real tela 0.4.27 lines: stage text first, step counter later.
+        print("w4a4 self-contained (11.8 GB · loaded in 0.2 s · fake.safetensors)", flush=True)
+        print("text_encoder prefix=miss", flush=True)
+        print("stages prompt_ms=120.0 sample_ms=10 decode_ms=5", flush=True)
+        for step in range(1, 3):
+            print(f"step {step}/2", flush=True)
+            time.sleep(0.3)
+        print("saved " + out_path, flush=True)
+        if out_path:
+            Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(out_path).write_bytes(b"fake-mp4")
         sys.exit(0)
 
     for step in range(1, 5):
@@ -82,6 +112,7 @@ def _runner(
     *,
     extra_args: list[str] | None = None,
     validation_context=None,
+    prevent_sleep: bool = False,
 ):
     store = JobStore(tmp_path / "jobs")
     bus = EventBus()
@@ -109,6 +140,7 @@ def _runner(
         env_provider=lambda: {},
         output_dir_provider=lambda: out_dir,
         validation_context_provider=(lambda: validation_context) if validation_context is not None else None,
+        prevent_sleep_provider=lambda: prevent_sleep,
     )
     _LIVE_RUNNERS.append(runner)
     return runner, store, events, out_dir
@@ -326,3 +358,74 @@ def test_shutdown_cancels_running(tmp_path: Path, fake_engine: Path) -> None:
     runner.shutdown(timeout=10)
     done = store.get(job["id"])
     assert done["status"] in {"cancelled", "failed", "interrupted"}
+
+
+def test_prevent_sleep_wraps_the_render(tmp_path: Path, fake_engine: Path, monkeypatch) -> None:
+    from app import power
+
+    calls: list[int] = []
+    monkeypatch.setattr(power, "_apply", lambda flags: calls.append(flags) or True)
+
+    runner, store, events, _out = _runner(tmp_path, fake_engine, prevent_sleep=True)
+    job = runner.submit(_spec(tmp_path), title="sleep")
+    _wait(store, job["id"])
+    _wait_event(events, "job.finished")
+
+    deadline = time.time() + 5
+    while time.time() < deadline and len(calls) < 2:
+        time.sleep(0.01)
+    assert calls == [power._AWAKE_FLAGS, power.ES_CONTINUOUS]
+
+
+def test_prevent_sleep_off_by_default(tmp_path: Path, fake_engine: Path, monkeypatch) -> None:
+    from app import power
+
+    calls: list[int] = []
+    monkeypatch.setattr(power, "_apply", lambda flags: calls.append(flags) or True)
+
+    runner, store, events, _out = _runner(tmp_path, fake_engine)
+    job = runner.submit(_spec(tmp_path), title="no sleep")
+    _wait(store, job["id"])
+    _wait_event(events, "job.finished")
+    time.sleep(0.1)
+    assert calls == []
+
+
+def test_stage_lines_publish_a_phase_before_any_percentage(tmp_path: Path, fake_engine: Path) -> None:
+    """A running job must never be stuck on a null phase while tela loads/encodes."""
+    runner, store, events, _out = _runner(tmp_path, fake_engine)
+    job = runner.submit(_spec(tmp_path), title="stages", extra_args=["--stages"])
+    _wait(store, job["id"])
+    _wait_event(events, "job.finished")
+
+    phases = [payload.get("phase") for name, payload in events if name == "job.progress"]
+    assert phases, phases
+    # Loading/encoding happen before the first step counter.
+    assert "starting" in phases
+    assert any(phase in {"loading", "encoding"} for phase in phases), phases
+    # The stage publishes carry no invented percentage.
+    stage_events = [
+        payload for name, payload in events if name == "job.progress" and payload.get("pct") is None
+    ]
+    assert all(payload.get("step") is None for payload in stage_events)
+    assert "sampling" in phases
+    assert phases[-1] == "saving"
+
+
+def test_hud_frames_drive_progress_without_flooding_the_log(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, events, _out = _runner(tmp_path, fake_engine, extra_args=["--hud"])
+    job = runner.submit(_spec(tmp_path), title="hud")
+    done = _wait(store, job["id"])
+    _wait_event(events, "job.finished")
+
+    assert done["status"] == "succeeded"
+    # The runner throttles to one update per 250ms and per whole percent; the
+    # last frame (4/4 = 100%) may lose that race by a few ms, so assert on the
+    # counter being parsed at all and on the log staying readable.
+    assert done["progress"]["total"] == 4
+    assert done["progress"]["step"] is not None
+    log = store.tail_log_text(job["id"], lines=50)
+    assert "render · render" in log
+    # ANSI sequences and animated block frames never reach run.log.
+    assert "\x1b" not in log
+    assert "▀" not in log

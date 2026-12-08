@@ -1,6 +1,7 @@
-import { AlertTriangle, ChevronDown, ChevronRight, Copy, Terminal } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, Copy, Download, Terminal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
+import { exportCommandScript } from "../../lib/exportCommand";
 import type { JobLogLine } from "../../lib/types";
 import { Badge, Button, CopyButton, Spinner } from "../ui";
 import { bytes } from "../../lib/format";
@@ -202,7 +203,19 @@ export function ArtifactList({
   );
 }
 
-export function CommandBlock({ argv, display }: { argv: string[]; display: string }) {
+export function CommandBlock({ argv, display, jobId }: { argv: string[]; display: string; jobId?: string }) {
+  const [exporting, setExporting] = useState<"ps1" | "bat" | null>(null);
+
+  const runExport = async (format: "ps1" | "bat") => {
+    if (!jobId) return;
+    setExporting(format);
+    try {
+      await exportCommandScript({ jobId, format });
+    } finally {
+      setExporting(null);
+    }
+  };
+
   return (
     <div className="cmd-block-wrap">
       <div className="row gap-2">
@@ -210,6 +223,30 @@ export function CommandBlock({ argv, display }: { argv: string[]; display: strin
         <span className="muted small">{argv.length} 项参数</span>
         <span className="spacer" />
         <CopyButton value={display} label="复制命令" />
+        {jobId && (
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Download size={13} />}
+              onClick={() => void runExport("ps1")}
+              loading={exporting === "ps1"}
+              disabled={exporting !== null}
+            >
+              导出 .ps1
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Download size={13} />}
+              onClick={() => void runExport("bat")}
+              loading={exporting === "bat"}
+              disabled={exporting !== null}
+            >
+              导出 .bat
+            </Button>
+          </>
+        )}
       </div>
       <pre className="cmd-block mono">{display}</pre>
     </div>

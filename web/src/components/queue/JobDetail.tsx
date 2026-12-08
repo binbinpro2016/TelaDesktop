@@ -1,11 +1,46 @@
 import clsx from "clsx";
 import { Clock, Cpu, FileText, Gauge } from "lucide-react";
+import { useEffect, useState } from "react";
 import type { Job } from "../../lib/types";
 import { Badge, Button, KeyValue, Progress } from "../ui";
 import { dateTime } from "../../lib/format";
 import { STATUS_LABEL, STATUS_TONE, formatDuration, statusIcon } from "./JobList";
 import { ArtifactList, CommandBlock, ErrorCard, LogPanel } from "./LogPanel";
 import type { JobLogLine } from "../../lib/types";
+
+/** Human labels for the phases the runner reports from tela's log lines. */
+const PHASE_LABEL: Record<string, string> = {
+  starting: "启动引擎",
+  loading: "加载权重",
+  encoding: "编码提示词",
+  sampling: "采样中",
+  rendering: "渲染中",
+  decoding: "解码 / 封装",
+  saving: "写入文件",
+  done: "已完成",
+};
+
+const PHASE_HINT: Record<string, string> = {
+  starting: "引擎进程已启动，正在初始化。",
+  loading: "正在把模型权重读入显存；这一步通常比采样更久。",
+  encoding: "正在编码提示词与参考素材；出现 step n/m 后会切换为百分比。",
+  decoding: "采样已完成，正在解码并封装输出。",
+  saving: "正在写入输出文件。",
+};
+
+/** Ticking "已运行 mm:ss" so a job without a percentage still looks alive. */
+function Elapsed({ startedAt }: { startedAt: string | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (!startedAt) return null;
+  const started = Date.parse(startedAt);
+  if (!Number.isFinite(started)) return null;
+  const seconds = Math.max(0, (now - started) / 1000);
+  return <span className="mono small">已运行 {formatDuration(seconds)}</span>;
+}
 
 export function JobDetail({
   job,
@@ -38,14 +73,19 @@ export function JobDetail({
         </div>
       </header>
 
-      {job.status === "running" && (
+      {(job.status === "running" || job.status === "succeeded") && (
         <div className="job-progress-card">
           <div className="row gap-2">
             <Gauge size={14} />
-            <span className="muted small">{progress?.phase || "运行中"}</span>
+            <span className="muted small">{PHASE_LABEL[progress?.phase ?? ""] ?? "运行中"}</span>
+            {job.status === "running" && <Elapsed startedAt={job.startedAt} />}
             <span className="spacer" />
             <span className="mono small">
-              {pct !== null && pct !== undefined ? `${pct.toFixed(1)}%` : "进度未知"}
+              {pct !== null && pct !== undefined
+                ? `${pct.toFixed(1)}%`
+                : job.status === "succeeded"
+                  ? "已完成"
+                  : "进行中（无百分比）"}
             </span>
           </div>
           {pct !== null && pct !== undefined ? (
@@ -55,9 +95,10 @@ export function JobDetail({
           )}
           <p className="muted small">
             {pct === null || pct === undefined
-              ? "引擎没有输出可解析的进度，只显示运行时长。"
-              : progress?.step !== null && progress?.total !== null
-                ? `第 ${progress?.step} / ${progress?.total} 步`
+              ? PHASE_HINT[progress?.phase ?? ""] ??
+                "引擎还没有输出可解析的进度，先显示已运行时长；出现 step n/m 后会切换为百分比。"
+              : typeof progress?.step === "number" && typeof progress?.total === "number"
+                ? `第 ${progress.step} / ${progress.total} 步`
                 : "已解析到百分比"}
           </p>
         </div>
@@ -110,7 +151,7 @@ export function JobDetail({
         </header>
         <div className="wb-card-body">
           {job.display ? (
-            <CommandBlock argv={job.argv ?? []} display={job.display} />
+            <CommandBlock argv={job.argv ?? []} display={job.display} jobId={job.id} />
           ) : (
             <p className="muted small">没有命令记录。</p>
           )}

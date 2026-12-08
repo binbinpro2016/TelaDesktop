@@ -11,6 +11,7 @@ from app.engine import EngineManager
 from app.events import EventBus
 from app.server import AppContext, create_app
 from app.services import EngineService
+from app.spec import prepare_spec
 from tests.test_server import TOKEN, fake_hardware
 
 PNG = bytes.fromhex(
@@ -177,3 +178,91 @@ def test_bootstrap_reports_workbench(client_env) -> None:
     assert features["workbench"] is True
     assert features["generation"] is True
     assert features["library"] is True
+
+
+# --- command export -----------------------------------------------------
+def test_export_ps1_writes_runnable_script_and_prompt(client_env) -> None:
+    client, _ctx, tmp_path = client_env
+    out = tmp_path / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / "run.ps1"
+
+    response = client.post(
+        "/api/command/export",
+        json={
+            "spec": {"mode": "i2v", "prompt": {"text": "summary: a cat"}, "output": {"dir": str(out), "frames": 73}},
+            "format": "ps1",
+            "path": str(target),
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["path"] == str(target)
+    assert response.json()["argvLength"] > 1
+
+    raw = target.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf"), "PowerShell 5.1 needs a UTF-8 BOM"
+    text = target.read_text(encoding="utf-8-sig")
+    assert "render" in text
+    assert "--prompt" in text
+    assert (out / "run.prompt.txt").read_text(encoding="utf-8") == "summary: a cat"
+    # The script points at the real prompt file, not the preview placeholder.
+    assert str(out / "run.prompt.txt") in text
+    assert "<jobDir>" not in text
+
+
+def test_export_bat_uses_utf8_without_bom(client_env) -> None:
+    client, _ctx, tmp_path = client_env
+    out = tmp_path / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / "run.bat"
+
+    response = client.post(
+        "/api/command/export",
+        json={"spec": {"mode": "t2v", "prompt": {"text": "summary: a cat"}}, "format": "bat", "path": str(target)},
+    )
+    assert response.status_code == 200, response.text
+    raw = target.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    assert b"chcp 65001" in raw
+    assert b"--prompt" in raw
+
+
+def test_export_rejects_mismatched_extension_and_missing_dir(client_env) -> None:
+    client, _ctx, tmp_path = client_env
+    out = tmp_path / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    assert (
+        client.post(
+            "/api/command/export",
+            json={"spec": {"mode": "i2v"}, "format": "ps1", "path": str(out / "run.bat")},
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/command/export",
+            json={"spec": {"mode": "i2v"}, "format": "ps1", "path": str(tmp_path / "missing" / "run.ps1")},
+        ).status_code
+        == 400
+    )
+
+
+def test_export_saved_job_uses_its_real_argv(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    spec, _issues = prepare_spec({"mode": "i2v", "prompt": {"text": "summary: a cat"}})
+    job = ctx.jobs.create(
+        spec,
+        title="export me",
+        argv=["tela.exe", "render", "--prompt", "@C:/jobs/x/assets/prompt.txt", "--frames", "73"],
+        display="tela.exe render",
+    )
+    out = tmp_path / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / f"{job['id']}.ps1"
+
+    response = client.post("/api/command/export", json={"jobId": job["id"], "format": "ps1", "path": str(target)})
+    assert response.status_code == 200, response.text
+    text = target.read_text(encoding="utf-8-sig")
+    assert "@C:/jobs/x/assets/prompt.txt" in text
+    assert "--frames 73" in text or "--frames', '73" in text
+

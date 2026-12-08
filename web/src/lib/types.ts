@@ -126,6 +126,18 @@ export interface DoctorIssue {
   message: string;
 }
 
+export interface DoctorModels {
+  dir: string;
+  checkpoints: string[];
+  textEncoder: boolean;
+  videoVaeEnc?: boolean;
+  videoVaeDec?: boolean;
+  /** Catalog-derived: the model root the runner actually injects has DiT + text encoder. */
+  ready?: boolean;
+  /** ``catalog`` when the verdict came from the asset scan rather than doctor. */
+  source?: "catalog" | "doctor";
+}
+
 export interface DoctorResult {
   available: boolean;
   ok: boolean;
@@ -143,15 +155,7 @@ export interface DoctorResult {
     runtimeVersion: string;
     maxResidentBlocks: Record<string, number>;
   };
-  models?: {
-    dir: string;
-    checkpoints: string[];
-    textEncoder: boolean;
-    videoVaeEnc: boolean;
-    videoVaeDec: boolean;
-    imageVae: string;
-    audioVae: boolean;
-  };
+  models?: DoctorModels;
   media?: { ffmpeg: boolean; ffprobe: boolean; version: string };
   host?: { ramTotalMb: number; ramAvailMb: number };
   cache?: { dir: string; writable: boolean };
@@ -165,7 +169,7 @@ export interface SettingsFile {
   paths: { models: string; comfyui: string; cache: string; output: string };
   engine: { channel: string; keepZip: boolean };
   download: { mirror: string; proxy: string };
-  ui: { theme: string; language: string; onboarded?: boolean; startPage?: string; reduceMotion?: boolean; logFontSize?: number; checkOnStart?: boolean };
+  ui: { theme: string; language: string; onboarded?: boolean; startPage?: string; reduceMotion?: boolean; logFontSize?: number; checkOnStart?: boolean; preventSleep?: boolean };
   advanced: { devtools: boolean };
 }
 
@@ -200,7 +204,14 @@ export interface Bootstrap {
   engine: EngineState;
   engineInstall: InstallState;
   settings: SettingsPublic;
-  doctor: { available: boolean; ok: boolean; ranAt: string | null; issues: DoctorIssue[]; checks: DoctorCheck[] };
+  doctor: {
+    available: boolean;
+    ok: boolean;
+    ranAt: string | null;
+    issues: DoctorIssue[];
+    checks: DoctorCheck[];
+    models?: DoctorModels;
+  };
   firstRun: boolean;
   features: Record<string, boolean>;
 }

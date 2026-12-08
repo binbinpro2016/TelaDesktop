@@ -502,7 +502,7 @@ export function GeneratePage({
 
       <IssueModal open={issueOpen} onOpenChange={setIssueOpen} issues={issues} onFix={fixIssue} onNavigate={onNavigate} />
       <CommandModal open={commandOpen} onOpenChange={setCommandOpen}>
-        <CommandPreviewPanel result={preview.data} loading={preview.isFetching} />
+        <CommandPreviewPanel result={preview.data} loading={preview.isFetching} spec={spec ?? undefined} />
       </CommandModal>
     </div>
   );

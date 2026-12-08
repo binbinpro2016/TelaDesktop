@@ -44,6 +44,7 @@ import {
   Preformatted,
   Progress,
   Spinner,
+  Switch,
   Tooltip,
 } from "../ui";
 
@@ -139,6 +140,16 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
     mutationFn: () => api.cancelInstall(),
     onSuccess: () => toast.warn("正在取消…", "已完成的阶段不会回滚"),
     onError: (error) => toast.error("取消失败", error instanceof ApiError ? error.message : String(error)),
+  });
+
+  const saveKeepZip = useMutation({
+    mutationFn: (keep: boolean) => api.saveSettings({ engine: { keepZip: keep } }),
+    onSuccess: () => {
+      toast.success("设置已保存");
+      void queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+    },
+    onError: (error) => toast.error("保存失败", error instanceof ApiError ? error.message : String(error)),
   });
 
   const activate = useMutation({
@@ -481,6 +492,22 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
           )}
 
           {install.state !== "idle" && <InstallProgress install={install} engine={engine} onCancel={() => cancel.mutate()} cancelling={cancel.isPending} />}
+
+          {!engine.external && (
+            <div className="setting-row is-static">
+              <div className="setting-row-text">
+                <span className="setting-label">安装成功后保留引擎包</span>
+                <span className="setting-desc">
+                  保留下载的 zip 以便离线复用或手动校验；默认在安装成功后删除。环境变量 <code>TELA_KEEP_ENGINE_ZIP=1</code> 仍会强制保留。
+                </span>
+              </div>
+              <Switch
+                checked={bootstrap.settings.settings.engine.keepZip === true}
+                onCheckedChange={(value) => saveKeepZip.mutate(value)}
+                disabled={saveKeepZip.isPending}
+              />
+            </div>
+          )}
 
           {install.state === "failed" && install.error && lastAction && (
             <div className="install-retry">

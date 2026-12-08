@@ -1,8 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api, ApiError } from "./lib/api";
 import { useBootstrap } from "./lib/queries";
-import { useRoute, settingsHash } from "./lib/router";
+import { lastPageHash, rememberLastPage, useRoute, settingsHash } from "./lib/router";
 import { useServerEvents } from "./lib/useEvents";
 import { useUiStore } from "./stores/ui";
 import { toast } from "./stores/toasts";
@@ -26,6 +26,27 @@ export default function App() {
   const dismissWizard = useUiStore((state) => state.dismissWizard);
   const { route, navigate } = useRoute();
   useServerEvents();
+
+  // "上次打开的页面" is only restored once per launch, and only when the window
+  // opened without an explicit hash. The hash is recorded on navigation, so the
+  // initial blank load cannot overwrite the remembered page.
+  const restoreHandled = useRef(false);
+  const startPage = bootstrapQuery.data?.settings.settings.ui.startPage ?? "overview";
+  useEffect(() => {
+    if (!bootstrapQuery.data || restoreHandled.current) return;
+    restoreHandled.current = true;
+    if (startPage !== "last") return;
+    const current = window.location.hash;
+    if (current && current !== "#" && current !== "#/") return;
+    const target = lastPageHash();
+    if (target) navigate(target);
+  }, [bootstrapQuery.data, startPage, navigate]);
+
+  useEffect(() => {
+    const onHashChange = () => rememberLastPage(window.location.hash);
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.reduceMotion = reduceMotion ? "true" : "false";

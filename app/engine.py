@@ -69,6 +69,7 @@ class EngineManager:
         external_dir: Path | None = None,
         env_provider: Callable[[], dict[str, str]] | None = None,
         emit: Emit | None = None,
+        keep_zip_provider: Callable[[], bool] | None = None,
     ) -> None:
         self.root = (root or paths.engine_root()).resolve()
         self.versions_dir = self.root / "versions"
@@ -82,6 +83,7 @@ class EngineManager:
         self.external_dir = external_dir.resolve() if external_dir else None
         self._env_provider = env_provider or (lambda: {})
         self._emit = emit or (lambda _t, _d: None)
+        self._keep_zip_provider = keep_zip_provider or (lambda: False)
         self._lock = threading.RLock()
         self._size_cache: dict[str, int] = {}
         self.last_error = ""
@@ -684,7 +686,13 @@ class EngineManager:
 
     def _state_settings_keep_zip(self) -> bool:
         value = os.environ.get("TELA_KEEP_ENGINE_ZIP", "")
-        return value in {"1", "true", "on"}
+        if value in {"1", "true", "on"}:
+            return True
+        try:
+            return bool(self._keep_zip_provider())
+        except Exception:  # pragma: no cover - settings are local JSON, but stay safe
+            log.warning("keepZip setting could not be read; defaulting to discard", exc_info=True)
+            return False
 
     def _cached_zip_ok(self, zip_path: Path, asset: dict[str, Any], expected: str) -> bool:
         """Whether an already downloaded package can be reused for this asset."""

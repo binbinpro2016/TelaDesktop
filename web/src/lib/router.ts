@@ -50,3 +50,51 @@ export function useRoute(): { route: Route; navigate: (hash: string) => void } {
 export function settingsHash(tab: string): string {
   return tab === "general" ? "#/settings" : `#/settings/${tab}`;
 }
+
+/* ------------------------------------------------------------------ */
+/* last visited page (ui.startPage === "last")                        */
+/* ------------------------------------------------------------------ */
+const LAST_PAGE_KEY = "tela.lastPage";
+
+/**
+ * Page-level hash to remember. Detail ids are deliberately dropped: a job or
+ * library item can be deleted between launches, while the page itself still
+ * makes sense. Transient pages (soon / notfound) are never remembered.
+ */
+export function rememberableHash(route: Route): string | null {
+  switch (route.name) {
+    case "generate":
+      return "#/generate";
+    case "queue":
+      return "#/queue";
+    case "library":
+      return "#/library";
+    case "assets":
+      return "#/assets";
+    case "settings":
+      return settingsHash(route.tab || "general");
+    default:
+      return null;
+  }
+}
+
+export function rememberLastPage(hash: string): void {
+  const stable = rememberableHash(parseHash(hash));
+  if (!stable) return;
+  try {
+    window.localStorage.setItem(LAST_PAGE_KEY, stable);
+  } catch {
+    // Private mode / disabled storage: remembering is best effort.
+  }
+}
+
+export function lastPageHash(): string | null {
+  let stored: string | null = null;
+  try {
+    stored = window.localStorage.getItem(LAST_PAGE_KEY);
+  } catch {
+    return null;
+  }
+  if (!stored) return null;
+  return rememberableHash(parseHash(stored));
+}

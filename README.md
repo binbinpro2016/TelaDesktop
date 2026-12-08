@@ -209,6 +209,7 @@ jobs\ library\
 | POST | `/api/spec/normalize` | 归一化 Spec，返回自动吸附提示 |
 | POST | `/api/validate` | 27 条硬约束校验（后端权威） |
 | POST | `/api/command/preview` | 生成 argv、展示串、`.ps1` / `.bat` |
+| POST | `/api/command/export` | 导出可执行脚本 `{ spec \| jobId, format: ps1\|bat, path }`，并把提示词写成同名 `.prompt.txt` |
 | GET | `/api/models` | 模型目录扫描（缓存 10 秒） |
 | POST | `/api/models/scan` | 强制刷新模型扫描 |
 | GET | `/api/specs` | 草稿列表 |
