@@ -1,30 +1,16 @@
 # Tela Desktop
 
 Tela Desktop 是 [tela](https://github.com/sfumato-ai/tela) 推理引擎的 Windows 桌面工作台。
-当前为 **M0（骨架）**：可安装的 WebView2 外壳、本地 API、硬件 / 引擎状态，以及完整的
-引擎更新、切换、回滚、导入与校验流程。
+它把 tela 的命令行能力（`render` / `refmod` / `serve` / `doctor` / `quantize`）翻译成一套
+本地 GUI：硬件检测、引擎安装与回滚、生成工作台、任务队列、作品库与诊断，全部跑在本机，
+不联网、不上传数据。
 
-> 生成、队列、作品库、素材、工具、服务等页面在 M1–M6 逐步落地；M0 中它们是占位页。
+- 当前版本：`0.3.1`
+- 平台：Windows 10/11 x64（仅 NVIDIA RTX 30/40/50 系，`sm_86` / `sm_89` / `sm_120` / `sm_121`）
+- 形态：单实例桌面进程，WebView2 窗口 + 本地 FastAPI，SPA 与 API 同源
 
-## M0 已实现
-
-- 单实例桌面外壳：WebView2 窗口，失败时自动降级到默认浏览器。
-- 本地 FastAPI 服务：只监听 `127.0.0.1` 随机端口，SPA 与 API 同源。
-- 会话安全：HttpOnly `tela_session` Cookie、Origin 白名单、CSP；非浏览器客户端可用
-  `X-Tela-Token`。
-- 硬件检测：NVIDIA GPU、显存、驱动、计算能力 / `sm_*`、CUDA 上限、内存、就绪度。
-- 引擎管理：
-  - 发现本地 `engines/tela/versions/<ver>`，也支持 `--engine-dir` / `TELA_ENGINE_DIR`
-    链接外部只读引擎；
-  - GitHub Release 检查、Range 断点续传下载、SHA256 校验；
-  - 安全解压（拒绝路径穿越 / 绝对路径 / 符号链接）、`--version` 冒烟、原子落盘；
-  - 激活、单备份回滚、删除非活动版本、磁盘占用统计；
-  - 安装进度通过 SSE（`/api/events`）实时推送。
-- `tela doctor` 结果映射、能力（flags / 子命令）探测。
-- 设置：路径、引擎通道、下载镜像 / 代理、外观、首次启动向导。
-- 诊断：支持信息、doctor、日志查看、可脱敏的诊断 zip。
-- 原生文件 / 目录选择框（ctypes，无 tkinter）。
-- PyInstaller onedir + NSIS 安装包，含版本资源、WebView2 检测、可选内置引擎、卸载保留数据。
+页面级使用说明（工作台、队列、引擎更新、启动排障、已知限制）见
+[`docs/usage.md`](docs/usage.md)；本地 API 的完整端点表见 [`docs/api.md`](docs/api.md)。
 
 ## 快速开始（开发）
 
@@ -68,18 +54,61 @@ python -m app.main --engine-dir "F:\Workspace\tela-windows-x86_64"
 
 ```powershell
 python -m app.main --browser        # 默认浏览器模式
-python -m app.main --no-window       # 只跑 API
-python -m app.main --smoke-test      # 启动、健康检查、退出
+python -m app.main --no-window      # 只跑 API
+python -m app.main --smoke-test     # 启动、健康检查、退出
 python -m app.main --smoke-test --smoke-out build\smoke.json
 ```
 
 源码模式的数据目录是仓库下的 `.devdata/`，可用 `TELA_DATA_DIR` 覆盖。
 
-## 构建安装包
+## 测试
+
+```powershell
+python -m pytest -q
+```
+
+测试使用假的 `tela.exe` 与 monkeypatch 的 `run_capture`，不需要下载约 600 MB 引擎，
+也不需要 GPU 或网络。`tests/conftest.py` 的 `make_engine_zip()` 会生成带假 `tela.exe`
+的 release 结构。
+
+当前覆盖范围：
+
+- **引擎**：安装 / 升级 / 单备份回滚 / 删除保护 / 外部只读；zip 路径穿越、绝对路径、
+  符号链接拒绝；缓存复用、失败保留缓存、移动锁重试。
+- **基础设施**：设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放。
+- **Spec 与校验**：归一化与恶意输入防护、模型扫描、命令构建与预览、27 条校验规则。
+- **工作台**：草稿存储（id 校验、体积上限、损坏容忍、往返）、媒体探测（PNG/JPEG/GIF/BMP
+  头解析）、预览白名单（允许根、原生选择记忆、跨根拒绝、草稿引用回灌）。
+- **任务**：进度解析（不伪造、不越界）、失败诊断（9 类映射 + 未知回退 + 取消退出码）、
+  任务存储（快照 / 日志分页 / 恢复 / 索引重建 / 并发读写不 404 / UTC 耗时）、JobRunner
+  （成功 / OOM / 参数错 / 取消 / 串行 / 缺引擎 / 重试 / 阻断 / 事件 / 关闭清理）。
+- **作品库**：增量扫描、幂等、隐藏文件跳过、缺失清理、收藏标签、旁车、spec 往返、
+  路径白名单；files API 的 Range 206、缩略图缓存命中、非图片 415、越权 403。
+- **M2 增量**：显存 / 耗时预估的单调性与上限分级、批量 seed 的序列与上限夹取、
+  引擎互斥 5 个端点全部 409、阻止休眠、keepZip、脚本导出。
+
+改前端后至少运行：
+
+```powershell
+cd web
+pnpm exec tsc --noEmit
+pnpm build
+```
+
+`pnpm build` 会先跑 `tsc --noEmit` 再跑 Vite。注意在 PowerShell 中直接管道到
+`Select-Object` 可能把 stderr 当成错误并让 `$LASTEXITCODE` 看起来是 1；需要可靠退出码时用
+`pnpm build; $LASTEXITCODE` 或 `cmd /c pnpm build`。
+
+> 沙箱环境下 `python -m pytest` 可能因临时目录 ACL 直接报 `PermissionError: [WinError 5]`
+> （pytest 按 `mode=0700` 建目录）。这不是代码问题；以完整权限运行，或用
+> `--basetemp` 指向可访问的位置。
+
+## 打包与构建
 
 ```powershell
 .\build.ps1                                  # 前端 + 应用 + NSIS 安装包
 .\build.ps1 -SkipWeb                         # 复用 web\dist
+.\build.ps1 -SkipApp                         # 复用 dist\TelaDesktop，只重打安装包
 .\build.ps1 -EngineDir "F:\Workspace\tela-windows-x86_64"  # 内置该 tela 引擎
 .\build.ps1 -NoInstaller                     # 只出 dist\TelaDesktop
 .\build.ps1 -Clean                           # 清理后重建
@@ -89,33 +118,67 @@ python -m app.main --smoke-test --smoke-out build\smoke.json
 
 - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版
 - `dist\TelaDesktop-Setup-<version>.exe` —— NSIS 安装包
-- `F:\TelaStudio-发布\...` —— 工作区外的发布副本（便于直接双击安装）
+- `F:\TelaStudio-发布\...` —— 工作区外的发布副本（便于直接双击安装，可用
+  `TELASTUDIO_RELEASE_DIR` 覆盖）
 
 说明：
 
 - `build.ps1` 会校验 `-Version`、`app/__init__.py`、`web/package.json` 三处版本一致，
-  并生成 PyInstaller 版本资源 `build\version_info.txt`。
+  并生成 PyInstaller 版本资源 `build\version_info.txt`。改版本时四处（含 NSIS 的
+  `APP_VERSION` / `APP_VERSION4`）一起改。
 - 不传 `-EngineDir` 时安装包不内置引擎（约 20 MB），首次启动在「设置 → 引擎」下载。
 - 传入 `-EngineDir` 时会把整个引擎复制到 `build\payload\engines\tela\versions\<ver>`，
   安装包提供「内置 tela 引擎」可选组件。
+- `installer\installer.nsi` 与 `build.ps1` 必须保持 **UTF-8 with BOM**。
 - 当前沙箱环境下 makensis 直接从工作区运行会报 mmap / 输出文件错误；构建脚本会把
   NSIS 复制到系统临时目录后运行，产物仍输出到 `dist\`。
-- `.nsi` 与 `build.ps1` 保持 UTF-8 with BOM；makensis 的 TEMP 指向工作区外的临时目录。
+- 构建前先关闭正在运行的 `TelaDesktop.exe`，否则删除 `dist\TelaDesktop` 时日志文件被占用。
+- `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在
+  `.gitignore` 中，不要手改。
 
 ## 目录与数据
 
 源码：
 
 ```text
-app/                 FastAPI 后端、引擎管理、窗口/对话框
+app/                 FastAPI 后端、引擎管理、任务运行器、窗口/对话框
+  main.py            入口：参数、单实例、启动 uvicorn、WebView2 窗口
+  server.py          FastAPI 工厂、鉴权中间件、REST、SSE、SPA、诊断 zip
+  spec.py            模式元数据、默认值、归一化与自动吸附
+  validate.py        27 条硬约束规则、Issue 分级与修复建议
+  command.py         Spec → tela argv、命令预览与 .ps1/.bat 格式化
+  models.py          模型根扫描、角色分组、精度推断、缺失检测
+  engine.py          引擎发现/下载/校验/解压/落位/激活/回滚/删除/doctor
+  runner.py          串行 JobRunner：子进程 + Job Object、日志流、进度、取消
+  jobs.py            任务索引（SQLite）+ job.json 快照 + run.log + 启动恢复
+  library.py         作品库索引、元数据旁车、收藏标签、一键复现 spec
+  thumbs.py          GDI+ 缩略图渲染 + 按 path/mtime/size 的磁盘缓存
+  estimate.py        显存 / 耗时预估
+  services.py        后台安装线程、进度状态机、SSE 事件
 tests/               pytest（不依赖真实引擎或 GPU）
 web/                 React 18 + TypeScript + Vite 前端
-  src/               页面、组件、状态、API 客户端
-installer/           NSIS 脚本、许可证、版本资源模板
+  src/pages/         Overview / Generate / Queue / Library / Assets / Settings / Soon
+  src/components/    AppShell、workbench/、queue/、library/、settings/
+  src/lib/           api.ts、queries.ts、spec.ts、router.ts、useEvents.ts
+  src/stores/        Zustand：ui / live / toasts / workbench
+installer/           NSIS 脚本、许可证、图标、版本资源模板
+docs/                api.md（端点表）、usage.md（使用与排障）
 build.ps1            构建流水线
-TelaDesktop.spec      PyInstaller 配置
-main.py              PyInstaller 入口
+TelaDesktop.spec     PyInstaller 配置（onedir、windowed）
+main.py              PyInstaller 入口（窗口版异常落盘）
 ```
+
+前端路由是手写 hash 路由（不引入 React Router）：
+
+| 路由 | 页面 |
+| --- | --- |
+| `#/` | 总览 |
+| `#/generate` | 生成工作台 |
+| `#/queue`、`#/queue/<jobId>` | 任务队列 |
+| `#/library`、`#/library/<itemId>` | 作品库 |
+| `#/assets` | 模型资产 |
+| `#/settings`、`#/settings/<tab>` | 设置（`general` / `paths` / `engine` / `appearance` / `diagnostics` / `about`） |
+| `#/soon/<key>` | 尚未实现功能的占位页（`tools`、`serve`） |
 
 安装后（按用户安装，`%LOCALAPPDATA%\TelaStudio`）：
 
@@ -127,146 +190,161 @@ engines\tela\        受管引擎
   state.json
   .downloads\ .staging\ .trash\
 config\              设置、实例锁、能力缓存
+  settings.json      用户设置
   specs\<id>.json    生成工作台草稿
 logs\                轮转日志
 webview\             WebView2 用户数据
-jobs\ library\
+jobs\                任务快照与索引
+  index.sqlite3      可重建的查询索引
+  <jobId>\job.json   事实快照：spec、argv、状态、产物
+          run.log    stdout + stderr 合并日志
+          assets\    prompt.txt、prompt-neg.txt
+library\             作品库索引与缩略图缓存
 ```
 
 模型、输出、缓存默认位于用户目录（`~/.tela/models`、`~/.cache/h3`、
-`~/tela-output`），不随卸载删除。交互式卸载会询问是否保留
-`config / jobs / library / logs`；静默卸载（`Uninstall.exe /S`）没有交互机会，
-默认保留这些用户数据。引擎与 WebView 数据始终随应用删除；模型 / 输出 / 缓存始终保留。
+`~/tela-output`），可通过 `TELA_MODELS`、`TELA_CACHE`、`TELA_OUTPUT_DIR` 覆盖，
+也支持复用 ComfyUI 的模型目录（`~/ComfyUI/models`、`~/Documents/ComfyUI/models`）。
+它们都在安装目录之外，不随卸载删除。
 
-## 生成工作台
+交互式卸载会询问是否保留 `config / jobs / library / logs`；静默卸载
+（`Uninstall.exe /S`）没有交互机会，**默认保留**这些用户数据。引擎与 WebView 数据始终
+随应用删除；模型 / 输出 / 缓存始终保留。
 
-左侧「生成」（`#/generate`）是 M1-B 交付的工作台，用于把一次渲染请求写清楚：
+所有配置写入都是「临时文件 + 原子替换」；设置变更时同步更新
+`web/src/lib/types.ts` 的 `SettingsFile`。
 
-- **模式**：13 种模式按「核心 / 扩展视频 / 专业工具」分组；P0 模式（角色替换 Ref2VA、
-  单图动画 I2V、16.82 MP 静图）已完整接通。切换模式会套用该模式的推荐采样与输出默认值，
-  已填写的素材与提示词保留。
-- **素材槽**：原生对话框添加图片 / 视频 / 音频，顺序决定 `<Picture 1..N>` / `<Video 1>` /
-  `<Audio 1>`；可上移下移、填尺寸修饰（`:0.92mp`、`:512x512`），并显示尺寸、时长与文件大小。
-- **提示词**：「六段式」分区编辑与「纯文本」双向同步；分区之前的自由文本会保留不动。
-  可以一键插入六段骨架、查看 `<Picture N>` 引用与台词标签计数。
-- **参数**：checkpoint / LoRA / 采样 / 输出（帧数会提示吸附、尺寸强制 32 倍数）/
-  分部件精度 / 加速与显存 / 专家模式附加 flag。
-- **校验**：底部条实时显示阻断、警告、提示数量；「校验详情」列出每条规则号、定位字段与
-  一键修复。21 条以上警告与全部阻断都能定位到具体控件。
-- **命令预览**：与 `tela` CLI 一致的 argv、展示串、PowerShell 与批处理片段，可复制。
-- **草稿**：改动后 1.2 秒自动保存到 `config\specs\<id>.json`；支持另存为与删除。
+## 功能列表
 
-## 任务队列
+图例：✅ 已完成 · 🚧 计划中
 
-工作台的「开始生成」会把当前 Spec 交给 JobRunner 入队，并跳到队列页（`#/queue`）。
+### 安装、环境与引擎
 
-- **串行执行**：同一时刻只跑一个渲染任务，避免多个进程抢显存。
-- **运行前校验**：入队前再跑一次后端权威校验；有阻断项直接拒绝，并返回具体规则号。
-  校验上下文构建失败时**拒绝入队**，不会静默放行。
-- **取消**：排队中的任务直接取消；运行中的通过 Windows Job Object 终止整棵进程树，
-  超时再退回 `taskkill /T /F`。
-- **进度**：只解析引擎明确输出的 `step n/m`、`frame n/m` 或 `NN %`。
-  解析不到时只显示运行时长与最近活动，**不伪造百分比**。
-- **日志**：stdout 与 stderr 合并写入 `jobs/<id>/run.log`，队列页可过滤、搜索、暂停滚动、复制。
-- **失败诊断**：退出码与日志特征映射成中文建议（显存不足、模型缺失、GPU 不支持、
-  驱动过旧、ffmpeg 缺失、权重损坏、参数被拒、权限、磁盘满），原始输出可展开。
-- **重试**：从失败的 Spec 复制出一个新任务；不覆盖原任务记录。
-- **崩溃恢复**：应用重启时，`running` 但进程已消失的任务标记为 `interrupted`，不自动重跑。
+| 状态 | 功能 |
+| --- | --- |
+| ✅ | NSIS 按用户安装 / 卸载，自定义目录、快捷方式，卸载可保留用户数据 |
+| ✅ | 首次启动向导（硬件 → 引擎 → 模型根 → 就绪） |
+| ✅ | GPU / 显存 / 驱动 / 计算能力 / CUDA 上限 / 内存检测，`tela doctor --json` 映射 |
+| ✅ | 单实例桌面外壳，WebView2 失败时降级到默认浏览器 |
+| ✅ | 本地 API：仅 `127.0.0.1`、会话 Cookie、Origin 白名单、CSP、SSE |
+| ✅ | 引擎发现、检查更新、断点续传下载、SHA256 校验、安全解压、`--version` 冒烟、原子落位 |
+| ✅ | 引擎激活、单备份回滚、删除非活动版本、外部只读链接、能力（flags / 子命令）探测 |
+| ✅ | 有任务运行时引擎操作返回 `409 ENGINE_BUSY`；启动时检查更新（12h 缓存，只提示） |
+| ✅ | 路径与模型根管理、ComfyUI 目录只读复用、代理 / 镜像设置（只注入子进程） |
+| ✅ | 诊断：支持信息、doctor、日志查看、可脱敏的诊断 zip |
+| ✅ | 可选内置 tela 引擎的安装包组件 |
+| 🚧 | 不支持硬件（RTX 20 系等）的启动阻断 —— 逻辑已有，缺真实机器验证 |
 
-产物文件会记录在任务的 `artifacts` 里；结果预览与作品库索引在 M1-D 提供。
+### 模型与资产
 
-## 引擎更新与回滚
+| 状态 | 功能 |
+| --- | --- |
+| ✅ | 模型扫描与角色分组（DiT / 文本编码器 / VAE / LoRA / RefMod），精度与量化徽标 |
+| ✅ | 空角色与关键缺失提示、定位文件、复制路径、重新扫描 |
+| ✅ | ComfyUI 模型目录只读说明与复用 |
+| 🚧 | 下载中心：模型下载、断点续传、SHA256、镜像切换、离线导入 |
+| 🚧 | 推荐方案包（极简 / 标准 / 全能 / Blackwell NVFP4）与手动导入 |
+| 🚧 | LoRA 管理、缓存管理、存储体检 |
 
-- 激活新版本时，旧的活动版本自动成为唯一备份。
-- 回滚交换 active / backup 指针；再次回滚可切回。
-- 安装失败（下载、校验、解压、`--version` 冒烟）不会改变当前活动版本。
-- 更新包缓存在 `engines\tela\.downloads`：重试时按文件大小与 SHA256 复用，不再重新下载；
-  安装并激活成功后自动删除。设置 `TELA_KEEP_ENGINE_ZIP=1` 可保留安装包。
-- 解压后的文件移动遇到杀毒软件 / 索引服务短暂占用时会自动重试；
-  若持续失败，当前版本不受影响，安装包仍在缓存中，可直接重试。
-- 外部链接引擎（`--engine-dir`）标记为 `source=linked`，只读，禁用安装 / 删除。
+### 生成工作台
 
-## API 概览
+| 状态 | 功能 |
+| --- | --- |
+| ✅ | 14 种模式按「核心 / 扩展视频 / 专业工具」分组，切换套用推荐默认值 |
+| ✅ | 素材槽：图片 / 视频 / 音频，顺序即 `<Picture N>`，尺寸修饰，上下排序 |
+| ✅ | 六段式提示词分区编辑与纯文本双向同步、台词标签计数、引用一致性检查 |
+| ✅ | 参数面板：checkpoint / LoRA / 采样 / 输出 / 分部件精度 / 加速与显存 / 专家模式 |
+| ✅ | 帧数网格吸附、尺寸 32 倍数强制，输入时给预览提示，权威值来自后端 |
+| ✅ | 27 条硬约束分级校验、定位到控件、一键修复 |
+| ✅ | 命令预览（argv / 展示串 / PowerShell / 批处理）与 `.ps1` / `.bat` 导出 |
+| ✅ | 草稿自动保存（1.2 秒防抖）、另存为、删除 |
+| ✅ | 显存与耗时预估，随帧数 / 步数 / 分辨率 / 精度单调变化并分级 |
+| ✅ | 批量 seed 入队（≤50，整批共用一次校验） |
+| 🚧 | 故事板镜头编辑器的可视化界面（Spec 与 argv 已支持） |
+| 🚧 | 局部重绘 / FaceFix 的遮罩可视化（Spec 与 argv 已支持） |
+| 🚧 | RefMod 创建向导、量化向导 |
+| 🚧 | 提示词库、配方管理、内置示例工程 |
+| 🚧 | 本地 LLM 提示词助手：集成 llama.cpp 调用本地大模型，完成提示词优化 / 扩写（离线运行，不上传） |
 
-同源 REST，除 `/api/health` 外都需要会话 Cookie 或 `X-Tela-Token`。
+### 队列与作品库
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/api/bootstrap` | 首屏聚合数据（硬件、引擎、设置、doctor） |
-| GET | `/api/system/hardware` | 硬件检测（`?refresh=1` 强制刷新） |
-| GET | `/api/system/doctor` | 引擎 doctor（`?refresh=1`） |
-| GET | `/api/engine` | 引擎状态 + 安装进度 |
-| POST | `/api/engine/check` | 检查 GitHub Release |
-| POST | `/api/engine/install` | 安装 `{version}` 或 `{zipPath}` |
-| POST | `/api/engine/install/cancel` | 取消当前安装 |
-| POST | `/api/engine/activate` | 激活 `{version}` |
-| POST | `/api/engine/rollback` | 回滚到备份 |
-| POST | `/api/engine/verify` | 校验 `{version?}` |
-| DELETE | `/api/engine/versions/{version}` | 删除非活动版本 |
-| GET | `/api/engine/capabilities` | flags / 子命令 |
-| GET | `/api/spec/modes` | 生成模式元数据与默认输出类型 |
-| GET | `/api/spec/defaults?mode=` | 指定模式的默认 Spec |
-| POST | `/api/spec/normalize` | 归一化 Spec，返回自动吸附提示 |
-| POST | `/api/validate` | 27 条硬约束校验（后端权威） |
-| POST | `/api/command/preview` | 生成 argv、展示串、`.ps1` / `.bat` |
-| POST | `/api/command/export` | 导出可执行脚本 `{ spec \| jobId, format: ps1\|bat, path }`，并把提示词写成同名 `.prompt.txt` |
-| GET | `/api/models` | 模型目录扫描（缓存 10 秒） |
-| POST | `/api/models/scan` | 强制刷新模型扫描 |
-| GET | `/api/specs` | 草稿列表 |
-| GET/PUT/DELETE | `/api/specs/{id}` | 草稿读取 / 归一化保存 / 删除 |
-| POST | `/api/media/probe` | 素材探测（类型、尺寸、时长） |
-| GET | `/api/media/preview?path=` | 白名单内媒体流（图片 / 视频 / 音频） |
-| POST | `/api/jobs` | 校验通过后入队，返回 `{ job }` |
-| POST | `/api/jobs/batch` | 同一 Spec 按递增 seed 批量入队（≤50），返回 `{ jobs }` |
-| GET | `/api/jobs?status=&limit=` | 队列列表（可按状态过滤） |
-| GET | `/api/jobs/{id}` | 任务详情（含 spec、argv、诊断） |
-| GET | `/api/jobs/{id}/logs?after=&limit=` | 增量日志分页 |
-| POST | `/api/jobs/{id}/cancel` | 取消排队中或运行中的任务（终止进程树） |
-| POST | `/api/jobs/{id}/retry` | 复制为新任务重跑 |
-| POST | `/api/jobs/{id}/reveal` | 在资源管理器中定位产物 |
-| DELETE | `/api/jobs/{id}` | 删除已结束的任务记录（不动产物文件） |
-| GET | `/api/library?query=&kind=&mode=&favorite=&sort=&limit=&offset=&refresh=` | 作品库列表（自动索引输出目录与任务产物） |
-| GET | `/api/library/{id}` | 作品详情（尺寸、时长、模型、seed、argv、路径） |
-| PATCH | `/api/library/{id}` | 更新收藏 / 标签 |
-| DELETE | `/api/library/{id}?delete_file=` | 移除索引；`delete_file=1` 连磁盘文件一起删 |
-| POST | `/api/library/scan` | 重新扫描输出目录 |
-| GET | `/api/library/{id}/spec` | 取该作品的归一化 Spec（一键复现） |
-| GET | `/api/files/stream?path=` | 支持 Range 的文件流（只放行索引内路径） |
-| GET | `/api/files/thumb?path=&size=` | 磁盘缓存的缩略图（非图片返回 415） |
-| GET | `/api/files/meta?path=` | 单文件探测（类型、尺寸、时长） |
-| GET/PUT | `/api/settings` | 读取 / 深合并设置 |
-| POST | `/api/fs/pick`、`probe`、`reveal`、`open` | 原生文件操作 |
-| POST | `/api/system/diagnostics` | 生成诊断 zip |
-| GET | `/api/logs/tail` | 日志尾部 |
-| GET | `/api/events` | SSE 事件流 |
+| 状态 | 功能 |
+| --- | --- |
+| ✅ | 串行队列（GPU 独占）、入队即校验、取消整棵进程树、重试为新任务 |
+| ✅ | 进度解析 `step n/m` / `frame n/m` / `NN %`，解析不到只显示阶段与已运行时长，不伪造百分比 |
+| ✅ | 日志流（ANSI / OSC 与控制帧去噪）、过滤、搜索、暂停滚动、复制 |
+| ✅ | 失败诊断：9 类常见错误映射为中文可行动建议 |
+| ✅ | 崩溃恢复：`running` 但进程已消失的任务标记为 `interrupted` |
+| ✅ | 任务完成 / 失败 / 取消的应用内通知；渲染期间可阻止系统睡眠 |
+| ✅ | 作品库自动索引（SQLite + 元数据旁车）、网格、过滤、详情、收藏与标签 |
+| ✅ | 缩略图磁盘缓存、Range 流式播放、一键复现、删除（可选连文件一起删） |
+| ✅ | 记住上次页面（页面级 hash，默认关闭） |
+| 🚧 | 对比视图、评分、批量导出与分享 |
+| 🚧 | 批量矩阵（多维笛卡尔积）、任务依赖、定时开始 |
 
-## 测试
+### 平台化
 
-```powershell
-python -m pytest -q
-```
+| 状态 | 功能 |
+| --- | --- |
+| ✅ | 引擎检查更新与版本回滚；安装成功后保留引擎包的开关 |
+| ✅ | 深色电影感主题与设计令牌、可访问性（Radix / 键盘焦点 / Tooltip） |
+| 🚧 | `tela serve` 控制台与端点试调（服务页仍是占位） |
+| 🚧 | `tela quantize` 向导 |
+| 🚧 | 快捷键、多语言、主题切换、便携模式 |
+| 🚧 | Authenticode 代码签名（安装包与 exe 目前未签名） |
 
-测试使用假的 `tela.exe` 与 monkeypatch 的 `run_capture`，不需要下载 600 MB 引擎，
-也不需要 GPU：
+明确不做：节点图 / 连线工作流、模型训练、视频剪辑时间线、云端推理、CPU 推理，
+以及 Linux / macOS GUI。
 
-- 引擎安装 / 升级 / 单备份回滚 / 删除保护 / 外部只读；
-- zip 路径穿越、绝对路径、符号链接拒绝；
-- 设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管。
+## 协议与上游依赖
 
-## 启动失败排查
+### 本项目协议
 
-窗口版没有控制台，启动失败时按以下顺序排查：
+本项目使用 **Apache License 2.0** 协议，全文见 [`LICENSE`](LICENSE)。
+安装器在许可页展示同一份协议（`installer\LICENSE.txt`），并在其后列出第三方组件说明。
 
-- 应用日志：`<数据目录>\logs\app-YYYY-MM-DD.log`（安装版数据目录即安装目录）。
-- 未捕获异常：`%TEMP%\TelaStudio-crash.log`。
-- 以 `TelaDesktop.exe --no-window --dev` 运行可看到控制台输出；`--browser` 可绕过 WebView2。
-- 若提示 WebView2 不可用，安装 WebView2 Runtime 或使用 `--browser` 模式。
+### tela 引擎
 
-## 已知限制 / 下一步
+本项目的推理能力全部来自上游 tela 引擎，GUI 不加载 tela 动态库、不做 ABI 绑定，
+只通过子进程调用 `tela.exe`。tela 是独立项目，**自动遵循 tela 官方的开源协议**，
+与本项目的 Apache-2.0 无关，也不因本项目而改变：
 
-- M0 页面中生成、队列、作品库、素材、工具、服务为占位。
-- 安装包与 exe 尚未签名，Windows SmartScreen 可能提示；正式发布需 Authenticode。
-- WebView2 缺失时安装器可带离线包自动安装（把
-  `MicrosoftEdgeWebView2Setup.exe` 放入 `installer\assets\`），否则提示下载并以
-  `--browser` 兜底。
-- 引擎 release 资产名按 `*windows-x86_64.zip` 识别；`SHA256SUMS.txt` 可选。
+- 官方仓库：[sfumato-ai/tela](https://github.com/sfumato-ai/tela)
+- 协议：**Sfumato AI — Tela (Business Source License 1.1)**，许可方为
+  ScrapeGraphAI Inc.（d/b/a Sfumato AI）。个人、学术 / 非营利研究，以及总营收、
+  外部融资、运营预算三项的最高值低于 100 万美元的主体可免费用于生产；达到或超过
+  该门槛需要商业授权（另有 60 天过渡期）。该版本在首次公开分发 4 年后
+  （Change Date：2030-12-07）转为 Apache License 2.0。
+- 注意：该协议只覆盖软件本体，**不授予第三方模型权重的任何权利**。
+- 以官方仓库的 `LICENSE` 为准：<https://github.com/sfumato-ai/tela/blob/main/LICENSE>
+
+使用 tela 前请自行阅读并遵守上述协议；本项目的 Apache-2.0 声明**不覆盖** tela 二进制。
+
+### tela 引擎依赖说明
+
+Tela Desktop 本身不打包 tela 引擎（除非构建时显式传入 `-EngineDir`）。运行时按以下方式
+之一取得引擎，并统一记录在 `engines\tela\state.json`：
+
+| 来源 | 说明 |
+| --- | --- |
+| GitHub Release 下载 | 默认路径。资产名以 `windows-x86_64.zip` 结尾，可选 `SHA256SUMS.txt` 校验；Range 断点续传，安全解压后 `--version` 冒烟再原子落位 |
+| 安装包内置 | 构建时 `-EngineDir <tela目录>`，安装器提供「内置 tela 引擎」可选组件 |
+| 本地 zip 导入 | `POST /api/engine/install { zipPath }` |
+| 外部只读链接 | `--engine-dir` 或 `TELA_ENGINE_DIR`，标记 `source=linked`，禁用安装 / 删除 |
+
+运行引擎还需要的环境条件：
+
+- NVIDIA 驱动（tela 自带 CUDA 内核，不依赖系统 CUDA 工具包）
+- ffmpeg / ffprobe（用于视频封装与探测）
+- 模型权重：**不随安装包分发**，默认从 Hugging Face 取得并放在 `~/.tela/models`；
+  权重继承 MiniMax-H3 Community License，与引擎协议相互独立。
+
+### 其他第三方组件
+
+| 组件 | 协议 |
+| --- | --- |
+| FastAPI / uvicorn / httpx / pywebview | 各自的 MIT / BSD 类协议 |
+| React、TypeScript、Vite、Tailwind CSS v4、Radix Primitives、TanStack Query、Zustand、lucide-react | 各自的 MIT 协议 |
+| Microsoft Edge WebView2 Runtime | Microsoft Edge WebView2 Runtime 许可条款 |
+
+安装器会把上述组件的归属说明附在许可页末尾（`installer\LICENSE.txt`）。

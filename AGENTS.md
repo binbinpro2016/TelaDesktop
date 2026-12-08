@@ -2,9 +2,11 @@
 
 本文件面向在此仓库工作的 AI 编码代理。开始修改前先读：
 
-1. `README.md` —— 用户向说明、启动/构建命令、API 概览。
-2. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
-3. `features.md` —— 产品功能清单与 MVP 边界。
+1. `README.md` —— 用户向说明、开发/测试/打包命令、目录与数据布局、功能列表、协议与上游依赖。
+2. `docs/api.md` —— 本地 API 端点表、鉴权、错误信封与 SSE 事件（改端点时同步这里）。
+3. `docs/usage.md` —— 工作台、队列、引擎更新、启动排障与已知限制。
+4. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
+5. `features.md` —— 产品功能清单与 MVP 边界。
 
 当前仓库处于 **M2 完结 + P1 收尾**：M1 全链路 + M2 的模型资产页、引擎互斥、显存/耗时预估、批量 seed、任务通知与启动检查更新均已交付；M2-F 补上了阻止休眠、记住页面、`keepZip` 接线与命令导出，M2-G 用真实引擎（`tela 0.4.27` + `F:\Workspace\tela-models`）完成了真实出片与进度校准。版本 **`0.3.1`**。下载中心（M2-C）按决定**推后**，界面上相关入口统一标注为「后续里程碑」。**仍未验证**：不支持硬件的启动阻断（本机只有 RTX 5090）。
 
@@ -33,6 +35,7 @@
   - M2-G（真实校准）：启动 `tela render` 时若引擎能力含 `--preview`，runner 追加 `--preview on`。真机 `0.4.27` 在管道（非 TTY）下 `auto` **不打任何进度**，`on` 才输出 `step n/m` HUD。runner 现在剥掉 ANSI/OSC 控制码、把 `\r` 当换行切分，并丢弃含制表符方块字符的 HUD 帧（进度已单独解析），`run.log` 不再被 2.7 MB 动画帧淹没。
   - M2-H（进度可用性修复）：runner 在作业开始时立刻落一个 `starting` 阶段并发布 `job.progress`；没有 step/百分比的日志行交给 `jobprobe.stage_of` 映射成 `loading / encoding / decoding / saving`（只给阶段，不给百分比），同阶段每 5 s 心跳一次，采样开始后不再回退到 `loading`。前端队列详情按阶段显示中文标签 + 每秒跳动的「已运行 mm:ss」，`succeeded` 后进度卡保留显示 100%；SSE 的 `job.progress` 用 `setQueryData` 局部 patch 缓存，修掉进度条与文字不同步的竞态。
   - M2-I（总览模型判定修复）：**`tela doctor` 解析的模型目录不受 `TELA_MODELS` 影响**（真机实测扫的是 `E:\Workspace\ComfyUI\models` 而不是注入的 `F:\Workspace\tela-models`，报 0 个 DiT / 无 video_vae_dec）。现在 bootstrap 与 `/api/system/doctor` 都以 `ModelCatalog`（扫描注入根）为准覆盖 `models` 检查行；与 doctor 结论不一致时额外插一行 `doctor_models` 说明差异并移除 `MODELS_MISSING`。bootstrap 首次请求会在缓存为空时现跑 doctor，不再依赖先点「运行体检」。
+  - M2-J（队列终态残留修复 + 应用图标）：任务结束后进度卡不再停在运行中的「写入文件」。根因有三处：`patchJobProgressQueries` 用 `patchProgress(null, …)` 生成补丁，缓存为空时 `job.finished` 生成不出 `done`；`mergeNewerProgress` 用 `WeakMap<JobProgress, number>` 按对象记时间戳，SSE 首次写入的块会永久压过后续轮询结果；`JobDetail` 直接渲染 `PHASE_LABEL[progress.phase]`，引擎退出时最后停在的 `saving` 就一直是「写入文件」。现在 `mergeNewerProgress(jobId, current, next, seq)` 改成按 **jobId** 记逻辑时间（`Map<string, number>`），`patchProgress` 以缓存自身为基准生成终态块，`JobDetail` 的标签与提示按 `job.status` 判定（`succeeded` → 「已完成 / 100.0%」），不再依赖后端残留的 `phase`。**`JobStore.finish()` 未改动**：runner 真实停在 `saving` 是既成事实（`tests/test_runner.py:412` 断言 `phases[-1] == "saving"`），进度不伪造。同时把应用图标换成新源图（1024×1024 深色圆角方块），`installer\icon.ico` 仍是 7 档 16–256，`installer\icon.png` 与 `web\public\icon.png` 为同一张 256×256，字节一致。
 - 验证状态（最近一次）：
   - `python -m pytest -q`：**353 passed**。
   - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
@@ -113,7 +116,9 @@ TelaDesktop.spec          PyInstaller 配置（onedir、windowed）
 main.py                  PyInstaller 入口（窗口版异常落盘）
 design.md                架构与里程碑（权威设计文档）
 features.md              功能清单与产品边界
-README.md                用户向说明、命令、API 表、排障
+docs/api.md              本地 API 端点表、鉴权、错误信封、SSE 事件
+docs/usage.md            工作台/队列/引擎更新说明、启动排障、已知限制
+README.md                用户向说明、开发/测试/打包、目录与数据、功能列表、协议
 ```
 
 ### 前端路由
@@ -318,9 +323,9 @@ engines/tela/
 
 ### 6.2 API
 
-完整表见 `README.md` 的“API 概览”。修改/新增端点时：
+完整表见 `docs/api.md`。修改/新增端点时：
 
-- 同步 `README.md` 的 API 表；
+- 同步 `docs/api.md` 的端点表；
 - 同步 `web/src/lib/api.ts` 与 `web/src/lib/types.ts`；
 - 保持返回信封形状稳定（如 `{ engine }`、`{ install }`、`{ check }`、`{ settings }`）；
 - 长操作走后台线程 + SSE，不要阻塞 HTTP 请求。
@@ -429,7 +434,7 @@ pnpm build
 - [ ] 版本号四处一致（app / web / build 参数 / NSIS）。
 - [ ] `python -m pytest -q` 全绿。
 - [ ] `cd web; pnpm exec tsc --noEmit` 通过，`pnpm build` 通过。
-- [ ] 涉及后端 API：`README.md` 表、`api.ts`、`types.ts` 已同步。
+- [ ] 涉及后端 API：`docs/api.md` 端点表、`api.ts`、`types.ts` 已同步。
 - [ ] 涉及引擎：失败不改变 active；缓存只在成功后删除；外部引擎仍只读；补了对应测试。
 - [ ] 涉及打包：`build.ps1` / `installer.nsi` 仍是 UTF-8 BOM；makensis 仍从工作区外临时目录运行；`--windowed` 未改回控制台。
 - [ ] 涉及前端：hash 路由、错误展示、加载/空/失败状态、键盘可访问性都检查过。

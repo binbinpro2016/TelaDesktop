@@ -1,0 +1,298 @@
+# Tela Desktop 本地 API
+
+Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这份文档是端点的权威清单，
+实现见 [`app/server.py`](../app/server.py)。
+
+## 1. 约定
+
+### 1.1 绑定与同源
+
+- 服务只监听 `127.0.0.1` 的随机端口（开发模式可固定 `--port 8765`），**不对外暴露**。
+- SPA 与 API 同源：FastAPI 直接托管 `web/dist`，没有独立的前端服务器。
+  开发时 Vite 把 `/api` 代理到后端。
+- 所有响应都是 JSON；文件流与 SSE 例外，见 §4、§5。
+
+### 1.2 鉴权
+
+除 `/api/health` 外，`/api` 下的请求必须携带会话凭证，二选一：
+
+| 方式 | 说明 |
+| --- | --- |
+| `tela_session` Cookie | HttpOnly、`SameSite=Strict`，首次加载 SPA 时由服务端下发 |
+| `X-Tela-Token` 头 | 给非浏览器客户端（脚本、curl）使用，值同 Cookie |
+
+缺少凭证返回 `403 AUTH_REQUIRED`。开发模式（`--dev`）跳过校验。
+
+`Origin` 头必须等于当前端口（`http://127.0.0.1:<port>` 或 `http://localhost:<port>`），
+开发模式额外放行任意 `http://localhost:*`；其他来源返回 `403 CSRF_ORIGIN`。
+
+响应默认带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
+`Permissions-Policy`；HTML 页面额外带 CSP。
+
+### 1.3 错误信封
+
+所有业务错误统一返回：
+
+```json
+{
+  "error": {
+    "code": "ENGINE_BUSY",
+    "message": "给用户看的中文",
+    "detail": "给排查用的细节"
+  }
+}
+```
+
+`code` 与 HTTP 状态的对应关系（`app/server.py` 的 `_status_for()`）：
+
+| 状态 | code |
+| --- | --- |
+| 409 | `ENGINE_BUSY`、`JOB_NOT_CANCELLABLE`、`JOB_ALREADY_RUNNING`、`JOB_ACTIVE`、`LIBRARY_NO_SPEC`、任何 `*_CANCELLED` |
+| 404 | `ENGINE_NOT_FOUND`、`ENGINE_NO_BACKUP`、`ENGINE_ZIP_MISSING`、`DRAFT_NOT_FOUND`、`JOB_NOT_FOUND`、`LIBRARY_NOT_FOUND` |
+| 502 | `ENGINE_OFFLINE`、`ENGINE_RATE_LIMIT`、`ENGINE_DOWNLOAD_FAILED`、`ENGINE_UPDATE_FAILED`、`ENGINE_ASSET_MISSING`、`ENGINE_SMOKE_FAILED`、`DOCTOR_PARSE_FAILED` |
+| 422 | `VALIDATION`（请求体不合法） |
+| 400 | 其他业务错误，含 `ENGINE_LINKED`、`ENGINE_IN_USE`、`ENGINE_HASH_MISMATCH` |
+
+业务错误之外还有 `HTTP_ERROR`（框架级 4xx/5xx 包装）、`CSRF_ORIGIN`、`AUTH_REQUIRED`、
+`INTERNAL`（未捕获异常，HTTP 500）。
+
+### 1.4 返回信封
+
+列表与状态类端点用固定的单键信封，不裸返回数组：
+
+| 形状 | 端点 |
+| --- | --- |
+| `{ "engine": …, "install": … }` | `GET /api/engine` |
+| `{ "check": … }` / `{ "install": … }` / `{ "verify": … }` | 引擎检查 / 安装 / 校验 |
+| `{ "capabilities": … }` | `GET /api/engine/capabilities` |
+| `{ "spec": …, "issues": …, "summary": … }` | 归一化 / 校验 / 命令预览 |
+| `{ "models": … }` / `{ "drafts": … }` / `{ "draft": … }` | 模型与草稿 |
+| `{ "job": … }` / `{ "jobs": … }` | 任务 |
+| `{ "item": … }` | 作品 |
+| `{ "settings": …, "resolved": …, "env": … }` | 设置 |
+| `{ "assets": … }` / `{ "asset": … }` | 素材探测 |
+
+新增端点请沿用同样的形状，前端 `web/src/lib/api.ts` 与 `web/src/lib/types.ts` 要同步。
+
+---
+
+## 2. 基础与系统
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/health` | 存活检查（唯一免鉴权端点）：`ok`、`version`、`pid`、`port`、`uptimeS`、`dev` |
+| GET | `/api/bootstrap` | 首屏聚合：`app`、`hardware`、`engine`、`engineInstall`、`settings`、`doctor`、`firstRun`、`features` |
+| GET | `/api/system/hardware` | 硬件检测；`?refresh=1` 强制刷新 |
+| GET | `/api/system/doctor` | `tela doctor --json` 映射；`?refresh=1`。模型检查行以 `ModelCatalog` 为准覆盖 |
+| GET | `/api/system/ports?port=` | 端口占用探测：`{ port, free, inUse }` |
+| POST | `/api/system/open-external` | 用默认浏览器打开 `{ url }`，仅允许 http(s) |
+| POST | `/api/system/diagnostics` | 生成诊断 zip：`{ includeSettings, includeLogs }`，返回 `path` / `sizeBytes` / `createdAt` |
+| GET | `/api/logs/tail?file=&lines=` | 应用日志尾部；`file` 必须位于 `logs/` 下 |
+| GET | `/api/instance` | 当前实例的 `pid` / `port` / `token` / `dataRoot`（仅本机可见） |
+| POST | `/api/window/focus` | 把已有窗口拉到前台（单实例二次启动时用） |
+| POST | `/api/shutdown` | 标记后端在窗口关闭后退出 |
+
+`/api/bootstrap` 的 `features` 决定前端哪些入口可用：
+
+```json
+{
+  "generation": true, "workbench": true, "queue": true,
+  "library": true, "models": true, "serve": false,
+  "engineManagement": true
+}
+```
+
+`serve` 恒为 `false`（本地服务页尚未交付）；`engineManagement` 在外部链接引擎
+（`--engine-dir`）时为 `false`。
+
+---
+
+## 3. 引擎
+
+受管引擎的目录布局、安装流水线与硬性约束见 [`AGENTS.md`](../AGENTS.md) 的「引擎生命周期」一节。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/engine` | 引擎状态 + 当前安装进度 |
+| POST | `/api/engine/check` | 检查 GitHub Release；`{ force }` 跳过 12h 缓存 |
+| POST | `/api/engine/install` | 安装：`{ version }` 走 Release，`{ zipPath, expectedVersion }` 走本地 zip |
+| POST | `/api/engine/install/cancel` | 取消当前安装 |
+| POST | `/api/engine/activate` | 激活 `{ version }` |
+| POST | `/api/engine/rollback` | 回滚到唯一备份 |
+| POST | `/api/engine/verify` | 校验 `{ version? }`（默认活动版本） |
+| DELETE | `/api/engine/versions/{version}` | 删除非活动版本；active / backup 返回 `ENGINE_IN_USE` |
+| GET | `/api/engine/capabilities?version=&refresh=` | flags 与子命令能力表 |
+
+约定：
+
+- `activate` / `rollback` / `verify` / `install` / 删除版本在**有任务运行时**一律返回
+  `409 ENGINE_BUSY`，避免切换引擎打断渲染。
+- 外部链接引擎（`--engine-dir` / `TELA_ENGINE_DIR`）标记 `source=linked`，只读；
+  安装与删除返回 `ENGINE_LINKED`。
+- 安装是后台线程 + SSE 推送，HTTP 请求立即返回 `{ install }`。
+
+---
+
+## 4. Spec、校验与命令
+
+Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命令一律走后端。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/spec/modes` | 生成模式元数据（`id` / `label` / `output` / `p0` / `requires`）与 `SPEC_VERSION` |
+| GET | `/api/spec/defaults?mode=` | 指定模式的默认 Spec（默认 `ref2va-swap`） |
+| POST | `/api/spec/normalize` | 归一化 Spec，返回自动吸附产生的 `issues` 与 `summary` |
+| POST | `/api/validate` | 27 条硬约束校验（后端权威），额外返回显存 / 耗时 `estimate` |
+| POST | `/api/command/preview` | 生成 argv、展示串、`.ps1` / `.bat` 片段；`{ engineExe }` 可覆盖可执行文件 |
+| POST | `/api/command/export` | 导出脚本：`{ spec \| jobId, format: "ps1" \| "bat", path }` |
+
+`/api/command/export` 的行为：
+
+- `format` 只接受 `ps1` / `bat`，`path` 的扩展名必须与之一致，父目录必须已存在。
+- 按 `spec` 导出时会先落盘 `<stem>.prompt.txt`（有负面提示词时再加
+  `<stem>.prompt-neg.txt`），脚本用 `@file` 引用，避免命令行转义问题。
+- `.ps1` 写 UTF-8 with BOM，`.bat` 写 UTF-8 并加 `chcp 65001`。
+- 按 `jobId` 导出时复用 `job.json` 里保存的 argv，只把首项替换成当前活动引擎的可执行文件。
+
+生成模式（`app/spec.py` 的 `MODE_META`，共 14 个）：
+
+| id | 名称 | 输出 | P0 |
+| --- | --- | --- | --- |
+| `ref2va-swap` | 角色替换 Ref2VA | mp4 | ✅ |
+| `ref2va-multi` | 多参考合成 | mp4 | |
+| `i2v` | 单图动画 I2V | mp4 | ✅ |
+| `t2v` | 文生视频 + 语音 | mp4 | |
+| `fl2va-keyframes` | 首尾帧 FL2VA | mp4 | |
+| `image-16mp` | 16.82 MP 静图 | png | ✅ |
+| `image-4-8mp` | 4–8 MP 静图 | png | |
+| `pih3-fast` | pi-H3 1.5 快速 | mp4 | |
+| `viggle-remake` | Viggle Remake | mp4 | |
+| `long-video` | 长视频 | mp4 | |
+| `storyboard` | 故事板 | mp4 | |
+| `inpaint` | 局部重绘 / FaceFix | mp4 | |
+| `refmod` | RefMod 构建 | safetensors | |
+| `quantize` | 量化 | safetensors | |
+
+`issues` 每条包含 `level`（`block` / `warn` / `info`）、`rule`、`message`、定位字段与
+可选的 `fix`（一键修复）。
+
+---
+
+## 5. 模型、草稿与素材
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/models` | 模型目录扫描（缓存 10 秒），按角色分组 |
+| POST | `/api/models/scan` | 强制刷新扫描 |
+| GET | `/api/specs` | 草稿列表 |
+| GET | `/api/specs/{id}` | 读取草稿 |
+| PUT | `/api/specs/{id}` | 归一化后保存草稿：`{ spec, title }` |
+| DELETE | `/api/specs/{id}` | 删除草稿 |
+| POST | `/api/media/probe` | 素材探测 `{ paths }`（最多 64 个）：类型、尺寸、时长、大小 |
+| GET | `/api/media/preview?path=` | 白名单内的媒体流（图片 / 视频 / 音频） |
+| GET | `/api/media/thumb?path=&size=` | 队列页用的缩略图；无法解码时回退原文件 |
+
+素材预览的白名单只放行三类路径：设置里的输出根 / 模型根 / 数据根、用户刚通过原生选择框
+选过的路径、已保存草稿引用的路径。其余返回 `403`。
+
+---
+
+## 6. 任务队列
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/jobs?status=&limit=` | 队列列表；`status` 取 `queued` / `running` / `succeeded` / `failed` / `cancelled` / `interrupted` |
+| POST | `/api/jobs` | 校验通过后入队 `{ spec, title }`，返回 `{ job }` |
+| POST | `/api/jobs/batch` | 同一 Spec 按递增 seed 批量入队：`{ spec, title, count ≤ 50, seed, seedStep }` |
+| GET | `/api/jobs/{id}` | 任务详情（含 spec、argv、进度、诊断、产物） |
+| GET | `/api/jobs/{id}/logs?after=&limit=` | 增量日志分页；未知任务返回 404 而不是空日志 |
+| POST | `/api/jobs/{id}/cancel` | 取消排队中或运行中的任务（终止整棵进程树） |
+| POST | `/api/jobs/{id}/retry` | 复制为新任务重跑，不覆盖原记录 |
+| POST | `/api/jobs/{id}/reveal` | 在资源管理器中定位第一个产物 |
+| DELETE | `/api/jobs/{id}` | 删除已结束任务的记录；产物文件不动，进行中返回 `JOB_ACTIVE` |
+
+入队语义：
+
+- `POST /api/jobs` 先跑 `prepare_spec` 再跑权威校验，有阻断项直接拒绝并带规则号。
+  **校验上下文构建失败时拒绝入队**（`JOB_VALIDATION_UNAVAILABLE`），不会静默放行。
+- `POST /api/jobs/batch` 整批共用一次 `prepare_spec`，任一条阻断则整批拒绝；
+  `count` 夹取到 `1..50`，`seed` 为 `-1` 时退化为从 0 开始的序号。
+
+---
+
+## 7. 作品库与文件
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/library?query=&kind=&mode=&favorite=&sort=&limit=&offset=&refresh=` | 作品列表；`refresh=1` 先增量扫描 |
+| GET | `/api/library/{id}` | 作品详情：尺寸、时长、模型、seed、argv、路径 |
+| PATCH | `/api/library/{id}` | 更新 `{ favorite, tags }` |
+| DELETE | `/api/library/{id}?delete_file=` | 移除索引；`delete_file=1` 连磁盘文件一起删 |
+| POST | `/api/library/scan` | 重新扫描输出目录，返回统计 |
+| GET | `/api/library/{id}/spec` | 取该作品的归一化 Spec（一键复现） |
+| GET | `/api/files/stream?path=` | 支持 `Range` 的文件流（206） |
+| GET | `/api/files/thumb?path=&size=` | 磁盘缓存的缩略图；视频 / 音频返回 415 |
+| GET | `/api/files/meta?path=` | 单文件探测 |
+
+**文件访问白名单只认索引行**（外加任务产物）：手工放进输出目录的文件必须先
+`POST /api/library/scan` 才能流式访问，否则 403。缩略图缓存按
+`path + mtime + size` 命中，未命中时用 GDI+ 现渲染；视频没有 ffmpeg 抽帧，直接返回 415，
+前端显示占位而不是报错。
+
+---
+
+## 8. 设置与文件系统
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/settings` | 公开设置 + `resolved` 路径 + 注入引擎的环境变量 |
+| PUT | `/api/settings` | 深合并写入：`{ patch }` 或 `{ settings }` |
+| POST | `/api/fs/pick` | 原生文件 / 目录选择框：`{ kind, title, initialDir, filters, defaultName }` |
+| POST | `/api/fs/probe` | 路径探测 `{ path }`：是否存在、是否可写、容量 |
+| POST | `/api/fs/reveal` | 在资源管理器中定位 |
+| POST | `/api/fs/open` | 用默认程序打开 |
+
+设置写入是「临时文件 + 原子替换」；通过 `/api/fs/pick` 选中的路径会被记入素材白名单。
+
+---
+
+## 9. 事件流（SSE）
+
+`GET /api/events` 是唯一的实时通道，`Content-Type: text/event-stream`。
+
+- 心跳：每 15 秒发一行 `: ping`。
+- 事件格式：`id: <seq>` / `event: <type>` / `data: <json>`。
+- **新连接**（没有 `Last-Event-ID` / `?since=`）只回放最近一条 `engine.state`，
+  不回放历史通知——否则每次打开窗口都会重复弹出旧的「更新完成」提示。
+- **断线重连**带 `Last-Event-ID`（或 `?since=`）时补发该 id 之后的事件。
+- 进程内保留最近 300 条事件。
+
+事件类型：
+
+| 事件 | 触发时机 |
+| --- | --- |
+| `engine.state` | 安装 / 导入进度与状态变化（节流） |
+| `engine.install.started` | 后台安装开始 |
+| `engine.install.finished` | 安装成功并已激活 |
+| `engine.install.failed` | 安装失败（含错误信封） |
+| `engine.install.cancelled` | 用户取消安装 |
+| `job.created` | 任务入队 |
+| `job.started` | 子进程启动（带 `pid`、`engineVersion`） |
+| `job.log` | 日志批次（100ms 合并推送） |
+| `job.progress` | 进度（250ms 或百分点变化 ≥1 才推） |
+| `job.finished` | 成功，带 `artifacts` 与耗时 |
+| `job.failed` | 失败，带中文诊断 `error` |
+| `job.cancelled` | 取消完成 |
+| `job.deleted` | 任务记录被删除 |
+
+前端只在 `web/src/lib/useEvents.ts` 建一个 `EventSource`，由它把事件映射到 Zustand live
+store 与 TanStack Query 缓存；不要在多个组件里重复创建连接。
+
+---
+
+## 10. 静态资源
+
+- `web/dist` 存在时，`/` 与其余路径都由 `StaticFiles(html=True)` 托管；
+- 不存在时（纯后端开发）返回一个占位页，提示先 `cd web; pnpm build`；
+- `/assets/*` 带 `Cache-Control: public, max-age=31536000, immutable`，
+  HTML 带 `Cache-Control: no-store`。

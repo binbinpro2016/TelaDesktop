@@ -1,33 +1,57 @@
 Tela Desktop
 Copyright (c) 2026 Tela Desktop Project
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
+    http://www.apache.org/licenses/LICENSE-2.0
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+The full Apache License 2.0 text ships with the source tree as LICENSE
+and is available at the URL above.
 
 --------------------------------------------------------------------------------
 
-Tela Desktop bundles or downloads the following third-party components:
+THIRD-PARTY COMPONENTS
 
-  * tela inference engine — see the license distributed with the engine
-    (https://github.com/sfumato-ai/tela).
-  * Microsoft Edge WebView2 Runtime — subject to the Microsoft Edge
-    WebView2 Runtime license terms.
-  * Python runtime and Python packages (FastAPI, uvicorn, pywebview/WebView2,
-    and their dependencies) — each under its own license.
+Tela Desktop bundles or downloads the following third-party components.
+Each remains under its own license; the Apache-2.0 grant above does not
+apply to them.
+
+  * tela inference engine (https://github.com/sfumato-ai/tela)
+      "Sfumato AI - Tela (Business Source License 1.1)", licensor
+      ScrapeGraphAI Inc. (d/b/a Sfumato AI). Free production use is granted to
+      individuals, academic and non-profit research, and entities whose total
+      finances (the highest of trailing gross revenue, cumulative external
+      funding, or annual operating budget) are below USD 1,000,000; entities
+      at or above that threshold need a separate commercial license. This
+      version converts to Apache License 2.0 on the Change Date (2030-12-07).
+      The license grants no rights to third-party model weights. See the
+      LICENSE file in the engine distribution or the upstream repository for
+      the authoritative terms.
+      Tela Desktop only invokes tela.exe as a subprocess; it does not link
+      against, embed or relicense the engine.
+
+  * MiniMax-H3 model weights
+      Not distributed with this package. Weights are downloaded separately
+      by the user and remain under the MiniMax-H3 Community License.
+
+  * Microsoft Edge WebView2 Runtime
+      Subject to the Microsoft Edge WebView2 Runtime license terms.
+
+  * Python runtime and Python packages
+      FastAPI, uvicorn, httpx, pywebview and their dependencies, each under
+      its own license.
+
+  * Frontend libraries
+      React, TypeScript, Vite, Tailwind CSS, Radix Primitives,
+      TanStack Query, Zustand, lucide-react and their dependencies, each
+      under its own license (predominantly MIT).
 
 Models, outputs and caches created by the user are not part of this package.

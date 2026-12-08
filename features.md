@@ -21,7 +21,9 @@ tela 是零 Python、单二进制的 C++20/CUDA 推理引擎，能力都挂在�
 4. **管长任务**：队列、日志、进度、取消、显存监控、崩溃恢复。
 5. **本地资产**：模型、RefMod、作品、配方、故事板统一管理。
 
-**不做**：节点图/连线工作流、模型训练、视频剪辑时间线、云端推理、内置 LLM 写提示词。tela 的哲学是 "Agents do not connect nodes with wires. They run code."，GUI 也应保持"任务式"而不是"节点式"。
+**不做**：节点图/连线工作流、模型训练、视频剪辑时间线、云端推理。tela 的哲学是 "Agents do not connect nodes with wires. They run code."，GUI 也应保持"任务式"而不是"节点式"。
+
+**计划中**：集成 llama.cpp 调用本地大模型，完成提示词优化 / 扩写（离线运行，不上传）。
 
 ---
 
@@ -521,7 +523,6 @@ UI 行为：首次检测后自动选中一档，所有参数面板显示"推荐�
 - ❌ 模型训练、LoRA 训练、数据集管理
 - ❌ 云端账号、计费、远程 GPU 调度
 - ❌ 视频剪辑时间线 / NLE
-- ❌ 内置 LLM 自动写提示词（可复制到外部工具）
 - ❌ CPU 推理；Turing / A100 / H100 支持
 - ❌ Linux / macOS GUI
 - ❌ 自带 ComfyUI 运行时
