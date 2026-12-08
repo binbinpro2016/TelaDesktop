@@ -29,6 +29,27 @@ _ERROR_HINTS = (
 _WARN_HINTS = ("warn", "warning", "deprecated")
 _DEBUG_HINTS = ("debug", "trace:", "verbose")
 
+# Stage lines observed from real tela 0.4.27 output. They carry no percentage;
+# they only let the queue label what the job is doing during the long stretch
+# before the first ``step n/m`` line.
+_STAGE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("loading", re.compile(r"\bloading\b|self-contained|weights\b|resident \(", re.I)),
+    ("encoding", re.compile(r"^text_encoder\b|\bstages\b.*prompt_ms|\bencode\b.*\bms\b|text_weights\b", re.I)),
+    ("decoding", re.compile(r"\bdecode video_vae\b|\bdecode_ms\b", re.I)),
+    ("saving", re.compile(r"^saved\b|\b→ .*\.(mp4|png|webm)\b", re.I)),
+)
+
+
+def stage_of(line: str) -> str | None:
+    """Best-effort phase for a line without a step/percentage token."""
+    text = str(line or "")
+    if not text.strip():
+        return None
+    for phase, pattern in _STAGE_PATTERNS:
+        if pattern.search(text):
+            return phase
+    return None
+
 
 def _pct(step: int, total: int) -> float:
     if total <= 0:

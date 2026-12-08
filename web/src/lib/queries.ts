@@ -1,5 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
+import { fetchJobPreservingProgress } from "./useEvents";
 import { specKey } from "./spec";
 import type { Spec } from "./types";
 
@@ -99,15 +100,19 @@ export function useJobs(status = "") {
 }
 
 export function useJob(id: string | null) {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: ["job", id],
-    queryFn: () => api.job(id as string),
+    // Polling must not overwrite progress that a newer SSE event already wrote.
+    queryFn: () => fetchJobPreservingProgress(queryClient, id as string),
     enabled: Boolean(id),
     staleTime: 1_000,
     retry: 0,
     refetchInterval: (query) => {
-      const status = query.state.data?.job?.status;
-      return status === "running" || status === "queued" ? 1_500 : false;
+      const status = query.state.data?.status;
+      // SSE patches are the primary update path; the poll is a safety net for
+      // dropped events, so it can be slower than the 2 s queue list.
+      return status === "running" || status === "queued" ? 3_000 : false;
     },
   });
 }

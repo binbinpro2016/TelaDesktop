@@ -1,5 +1,7 @@
 import { useEffect } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { QueryClient, useQueryClient } from "@tanstack/react-query";
+import { api } from "./api";
+import type { Job, JobProgress } from "./types";
 import { toast } from "../stores/toasts";
 import { useLiveStore } from "../stores/live";
 
@@ -21,15 +23,117 @@ interface JobEventPayload {
   step?: number | null;
   total?: number | null;
   phase?: string | null;
+  activityAt?: string | null;
   error?: { code?: string; message?: string; detail?: string; hint?: string } | null;
   durationS?: number | null;
 }
 
+/**
+ * Merge one SSE payload into a cached ``JobProgress``.
+ *
+ * Terminal events and ``job.started`` clear the progress block; anything else
+ * replaces it with what the event carried (the backend already throttles).
+ */
+function patchProgress(
+  current: JobProgress | null | undefined,
+  name: string,
+  payload: JobEventPayload,
+): JobProgress | null {
+  if (name === "job.finished" || name === "job.failed" || name === "job.cancelled" || name === "job.created") {
+    if (name === "job.finished" && current) {
+      return { ...current, pct: 100, phase: "done" };
+    }
+    return current ?? null;
+  }
+  if (name === "job.started") {
+    return { phase: "starting", step: null, total: null, pct: null, activityAt: payload.activityAt ?? null };
+  }
+  if (name !== "job.progress") return current ?? null;
+  return {
+    phase: typeof payload.phase === "string" ? payload.phase : (current?.phase ?? "running"),
+    step: typeof payload.step === "number" ? payload.step : null,
+    total: typeof payload.total === "number" ? payload.total : null,
+    pct: typeof payload.pct === "number" ? payload.pct : null,
+    activityAt: typeof payload.activityAt === "string" ? payload.activityAt : (current?.activityAt ?? null),
+  };
+}
+
+/** Monotonic stamp shared by SSE patches and polling responses. */
+let eventSeq = 0;
+const progressSeq = new WeakMap<JobProgress, number>();
+
+function nextEventSeq(): number {
+  eventSeq += 1;
+  return eventSeq;
+}
+
+/**
+ * Pick the progress block with the newer stamp.
+ *
+ * The queue list refetches every 2 s and the open detail every 3 s; a fetch that
+ * started before an SSE event resolves after it and would otherwise write the
+ * older progress back, making the detail freeze or jump backwards while the
+ * list kept advancing.
+ */
+export function mergeNewerProgress(
+  candidate: JobProgress | null | undefined,
+  incoming: JobProgress | null | undefined,
+  seq: number,
+): JobProgress | null {
+  if (!candidate) return incoming ? (progressSeq.set(incoming, seq), incoming) : null;
+  if (!incoming) return candidate;
+  const candidateSeq = progressSeq.get(candidate) ?? 0;
+  const incomingSeq = progressSeq.get(incoming) ?? 0;
+  const winnerSeq = Math.max(seq, incomingSeq);
+  const newer = winnerSeq > candidateSeq ? incoming : candidate;
+  if (winnerSeq > candidateSeq) progressSeq.set(incoming, winnerSeq);
+  return newer;
+}
+
+/** Cookie name the local server uses for the session token. */
+/**
+ * Fetch one job for polling, keeping SSE progress that arrived mid-flight.
+ *
+ * The monotonic stamp is taken *before* the request, so an SSE event received
+ * while it is in flight gets a higher stamp and wins the merge.
+ */
+export async function fetchJobPreservingProgress(queryClient: QueryClient, id: string): Promise<Job> {
+  const seq = nextEventSeq();
+  const { job } = await api.job(id);
+  const current = queryClient.getQueryData<Job>(["job", id]);
+  return { ...job, progress: mergeNewerProgress(job.progress, current?.progress ?? null, seq) };
+}
+
+function patchJobProgressQueries(queryClient: QueryClient, payload: JobEventPayload, name: string): void {
+  const jobId = payload.jobId;
+  if (!jobId) return;
+  const incoming = patchProgress(null, name, payload);
+  const seq = nextEventSeq();
+  queryClient.setQueryData<Job>(["job", jobId], (current) => {
+    if (!current) return current;
+    return { ...current, progress: mergeNewerProgress(current.progress, incoming, seq) };
+  });
+  queryClient.setQueriesData<{ jobs: Job[] }>({ queryKey: ["jobs"] }, (current) => {
+    if (!current?.jobs) return current;
+    let changed = false;
+    const jobs = current.jobs.map((job) => {
+      if (job.id !== jobId) return job;
+      changed = true;
+      return { ...job, progress: mergeNewerProgress(job.progress, incoming, seq) };
+    });
+    return changed ? { ...current, jobs } : current;
+  });
+}
+
 export function useServerEvents(): void {
   const queryClient = useQueryClient();
-  const setConnected = useLiveStore((state) => state.setConnected);
-  const applyInstallEvent = useLiveStore((state) => state.applyInstallEvent);
-  const applyJobEvent = useLiveStore((state) => state.applyJobEvent);
+  // Actions are read from the store instead of being subscribed to. Subscribing
+  // put them in the effect deps, so any library upgrade (e.g. zustand 5 handing
+  // out a new function reference on each set) tore down and reopened the SSE
+  // connection, and in-flight job.progress patches were lost.
+  const setConnected = useLiveStore.getState().setConnected;
+  const applyInstallEvent = useLiveStore.getState().applyInstallEvent;
+  const applyJobEvent = useLiveStore.getState().applyJobEvent;
 
   useEffect(() => {
     const source = new EventSource("/api/events");
@@ -110,10 +214,14 @@ export function useServerEvents(): void {
         toast.warn("任务已取消", jobTitle || undefined);
       }
       if (payload.jobId) {
-        void queryClient.invalidateQueries({ queryKey: ["job", payload.jobId] });
+        // Patch the cached job in place instead of only invalidating: a refetch
+        // is async and the list/detail would keep showing the previous value
+        // (that lag made the bar and its label disagree).
+        patchJobProgressQueries(queryClient, payload, name);
         void queryClient.invalidateQueries({ queryKey: ["job-logs", payload.jobId] });
       }
       if (name !== "job.log" && name !== "job.progress") {
+        if (payload.jobId) void queryClient.invalidateQueries({ queryKey: ["job", payload.jobId] });
         void queryClient.invalidateQueries({ queryKey: ["jobs"] });
       }
     };
@@ -142,5 +250,5 @@ export function useServerEvents(): void {
       source.close();
       setConnected(false);
     };
-  }, [applyInstallEvent, applyJobEvent, queryClient, setConnected]);
+  }, [queryClient]);
 }

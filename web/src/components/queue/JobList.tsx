@@ -62,6 +62,17 @@ export function formatDuration(seconds?: number | null): string {
   return `${hours}h ${minutes % 60}m`;
 }
 
+const PHASE_LABEL: Record<string, string> = {
+  starting: "启动中",
+  loading: "加载权重",
+  encoding: "编码提示词",
+  sampling: "采样中",
+  rendering: "渲染中",
+  decoding: "解码中",
+  saving: "写入中",
+  done: "已完成",
+};
+
 export function JobList({
   jobs,
   selectedId,
@@ -134,7 +145,7 @@ export function JobList({
                         <span className="muted small">
                           {progress?.pct !== null && progress?.pct !== undefined
                             ? `${progress.pct.toFixed(0)}%`
-                            : progress?.phase || "运行中"}
+                            : PHASE_LABEL[progress?.phase ?? ""] || "运行中"}
                         </span>
                       </span>
                     )}

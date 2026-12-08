@@ -79,7 +79,7 @@ export function QueuePage({ initialJobId = "" }: { initialJobId?: string }) {
     onError: (error) => toast.error("删除失败", error instanceof ApiError ? error.message : String(error)),
   });
 
-  const selected = jobQuery.data?.job ?? jobs.find((item) => item.id === selectedId) ?? null;
+  const selected = jobQuery.data ?? jobs.find((item) => item.id === selectedId) ?? null;
   const busy = cancel.isPending || retry.isPending;
 
   return (
