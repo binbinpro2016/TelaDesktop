@@ -28,6 +28,19 @@ const PHASE_HINT: Record<string, string> = {
   saving: "正在写入输出文件。",
 };
 
+/**
+ * Label for the progress card.
+ *
+ * A finished job must never keep describing the phase it was in when the engine
+ * exited: the runner stops reporting the moment the process ends, so the last
+ * live phase (usually `saving`) would stay on screen and read as "still writing
+ * the output file" after the job already succeeded.
+ */
+function phaseLabel(status: Job["status"], phase: string | undefined): string {
+  if (status === "succeeded") return PHASE_LABEL.done;
+  return PHASE_LABEL[phase ?? ""] ?? "运行中";
+}
+
 /** Ticking "已运行 mm:ss" so a job without a percentage still looks alive. */
 function Elapsed({ startedAt }: { startedAt: string | null }) {
   const [now, setNow] = useState(() => Date.now());
@@ -56,7 +69,10 @@ export function JobDetail({
   onOpenLibrary?: () => void;
 }) {
   const progress = job.progress;
-  const pct = progress?.pct;
+  // A succeeded job is done by definition; trust the status over a progress block
+  // that may still carry the phase the engine was in when it exited.
+  const succeeded = job.status === "succeeded";
+  const pct = succeeded ? 100 : progress?.pct;
   return (
     <div className="job-detail">
       <header className="job-detail-head">
@@ -77,15 +93,11 @@ export function JobDetail({
         <div className="job-progress-card">
           <div className="row gap-2">
             <Gauge size={14} />
-            <span className="muted small">{PHASE_LABEL[progress?.phase ?? ""] ?? "运行中"}</span>
+            <span className="muted small">{phaseLabel(job.status, progress?.phase)}</span>
             {job.status === "running" && <Elapsed startedAt={job.startedAt} />}
             <span className="spacer" />
             <span className="mono small">
-              {pct !== null && pct !== undefined
-                ? `${pct.toFixed(1)}%`
-                : job.status === "succeeded"
-                  ? "已完成"
-                  : "进行中（无百分比）"}
+              {pct !== null && pct !== undefined ? `${pct.toFixed(1)}%` : "进行中（无百分比）"}
             </span>
           </div>
           {pct !== null && pct !== undefined ? (
@@ -94,12 +106,16 @@ export function JobDetail({
             <Progress indeterminate height={6} />
           )}
           <p className="muted small">
-            {pct === null || pct === undefined
-              ? PHASE_HINT[progress?.phase ?? ""] ??
-                "引擎还没有输出可解析的进度，先显示已运行时长；出现 step n/m 后会切换为百分比。"
-              : typeof progress?.step === "number" && typeof progress?.total === "number"
-                ? `第 ${progress.step} / ${progress.total} 步`
-                : "已解析到百分比"}
+            {succeeded
+              ? typeof progress?.step === "number" && typeof progress?.total === "number"
+                ? `已完成，共 ${progress.total} 步`
+                : "已完成，产物已写入输出目录。"
+              : pct === null || pct === undefined
+                ? PHASE_HINT[progress?.phase ?? ""] ??
+                  "引擎还没有输出可解析的进度，先显示已运行时长；出现 step n/m 后会切换为百分比。"
+                : typeof progress?.step === "number" && typeof progress?.total === "number"
+                  ? `第 ${progress.step} / ${progress.total} 步`
+                  : "已解析到百分比"}
           </p>
         </div>
       )}

@@ -31,18 +31,27 @@ interface JobEventPayload {
 /**
  * Merge one SSE payload into a cached ``JobProgress``.
  *
- * Terminal events and ``job.started`` clear the progress block; anything else
- * replaces it with what the event carried (the backend already throttles).
+ * ``job.finished`` moves the block to its terminal 100 % state: the runner stops
+ * emitting the moment the engine exits, so the cached block would otherwise keep
+ * describing the last live phase (usually ``saving``) forever.
  */
 function patchProgress(
   current: JobProgress | null | undefined,
   name: string,
   payload: JobEventPayload,
 ): JobProgress | null {
-  if (name === "job.finished" || name === "job.failed" || name === "job.cancelled" || name === "job.created") {
-    if (name === "job.finished" && current) {
-      return { ...current, pct: 100, phase: "done" };
-    }
+  if (name === "job.finished") {
+    return {
+      phase: "done",
+      step: current?.step ?? null,
+      total: current?.total ?? null,
+      pct: 100,
+      activityAt: payload.activityAt ?? current?.activityAt ?? null,
+    };
+  }
+  if (name === "job.failed" || name === "job.cancelled" || name === "job.created") {
+    // Failed and cancelled jobs keep the phase they died in; the detail card is
+    // only rendered for running/succeeded, so nothing stale stays on screen.
     return current ?? null;
   }
   if (name === "job.started") {
@@ -58,9 +67,11 @@ function patchProgress(
   };
 }
 
-/** Monotonic stamp shared by SSE patches and polling responses. */
+/** Monotonic logical clock shared by SSE patches and polling responses. */
 let eventSeq = 0;
-const progressSeq = new WeakMap<JobProgress, number>();
+
+/** Logical time of the progress block currently cached for each job. */
+const progressSeq = new Map<string, number>();
 
 function nextEventSeq(): number {
   eventSeq += 1;
@@ -68,58 +79,65 @@ function nextEventSeq(): number {
 }
 
 /**
- * Pick the progress block with the newer stamp.
+ * Store ``next`` as a job's progress unless a later write already landed.
  *
  * The queue list refetches every 2 s and the open detail every 3 s; a fetch that
  * started before an SSE event resolves after it and would otherwise write the
- * older progress back, making the detail freeze or jump backwards while the
- * list kept advancing.
+ * older progress back, making the detail freeze or jump backwards while the list
+ * kept advancing. Every write therefore carries the logical time it was
+ * *produced* at (request start for a poll, event time for SSE) and the newest
+ * one wins.
+ *
+ * The stamp lives per job rather than per progress object so that a response
+ * which dropped the block (``null``) can win too — otherwise the first SSE block
+ * ever stamped would shadow every later poll for the rest of the session, which
+ * is what pinned the card to a finished job's last phase.
  */
 export function mergeNewerProgress(
-  candidate: JobProgress | null | undefined,
-  incoming: JobProgress | null | undefined,
+  jobId: string,
+  current: JobProgress | null | undefined,
+  next: JobProgress | null | undefined,
   seq: number,
 ): JobProgress | null {
-  if (!candidate) return incoming ? (progressSeq.set(incoming, seq), incoming) : null;
-  if (!incoming) return candidate;
-  const candidateSeq = progressSeq.get(candidate) ?? 0;
-  const incomingSeq = progressSeq.get(incoming) ?? 0;
-  const winnerSeq = Math.max(seq, incomingSeq);
-  const newer = winnerSeq > candidateSeq ? incoming : candidate;
-  if (winnerSeq > candidateSeq) progressSeq.set(incoming, winnerSeq);
-  return newer;
+  if (seq < (progressSeq.get(jobId) ?? 0)) return current ?? null;
+  progressSeq.set(jobId, seq);
+  return next ?? null;
 }
 
-/** Cookie name the local server uses for the session token. */
 /**
  * Fetch one job for polling, keeping SSE progress that arrived mid-flight.
  *
- * The monotonic stamp is taken *before* the request, so an SSE event received
- * while it is in flight gets a higher stamp and wins the merge.
+ * The logical time is taken *before* the request, so an SSE event received while
+ * it is in flight gets a higher one and wins the merge; anything else lets the
+ * freshly fetched block (including its terminal ``done``) through.
  */
 export async function fetchJobPreservingProgress(queryClient: QueryClient, id: string): Promise<Job> {
   const seq = nextEventSeq();
   const { job } = await api.job(id);
   const current = queryClient.getQueryData<Job>(["job", id]);
-  return { ...job, progress: mergeNewerProgress(job.progress, current?.progress ?? null, seq) };
+  return { ...job, progress: mergeNewerProgress(id, current?.progress ?? null, job.progress, seq) };
 }
 
 function patchJobProgressQueries(queryClient: QueryClient, payload: JobEventPayload, name: string): void {
   const jobId = payload.jobId;
   if (!jobId) return;
-  const incoming = patchProgress(null, name, payload);
   const seq = nextEventSeq();
-  queryClient.setQueryData<Job>(["job", jobId], (current) => {
+  // ``patchProgress`` reads the cached block so a terminal event can keep the
+  // step counter the job reached; each cache entry therefore patches from its
+  // own current value rather than from a payload-only placeholder.
+  const apply = (current: Job | undefined): Job | undefined => {
     if (!current) return current;
-    return { ...current, progress: mergeNewerProgress(current.progress, incoming, seq) };
-  });
+    const next = patchProgress(current.progress, name, payload);
+    return { ...current, progress: mergeNewerProgress(jobId, current.progress, next, seq) };
+  };
+  queryClient.setQueryData<Job>(["job", jobId], apply);
   queryClient.setQueriesData<{ jobs: Job[] }>({ queryKey: ["jobs"] }, (current) => {
     if (!current?.jobs) return current;
     let changed = false;
     const jobs = current.jobs.map((job) => {
       if (job.id !== jobId) return job;
       changed = true;
-      return { ...job, progress: mergeNewerProgress(job.progress, incoming, seq) };
+      return apply(job) as Job;
     });
     return changed ? { ...current, jobs } : current;
   });
