@@ -6,13 +6,13 @@
 2. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
 3. `features.md` —— 产品功能清单与 MVP 边界。
 
-当前仓库处于 **M2 完结**：M1 全链路 + M2 的模型资产页、引擎互斥、显存/耗时预估、批量 seed、任务通知与启动检查更新均已交付，版本 **`0.3.0`**。下载中心（M2-C）按决定**推后**，界面上相关入口统一标注为「后续里程碑」。**未验证**：真实出片（本机无模型，doctor 报 `MODELS_MISSING`）、不支持硬件的启动阻断（本机只有 RTX 5090）。
+当前仓库处于 **M2 完结 + P1 收尾**：M1 全链路 + M2 的模型资产页、引擎互斥、显存/耗时预估、批量 seed、任务通知与启动检查更新均已交付；M2-F 补上了阻止休眠、记住页面、`keepZip` 接线与命令导出，M2-G 用真实引擎（`tela 0.4.27` + `F:\Workspace\tela-models`）完成了真实出片与进度校准。版本 **`0.3.1`**。下载中心（M2-C）按决定**推后**，界面上相关入口统一标注为「后续里程碑」。**仍未验证**：不支持硬件的启动阻断（本机只有 RTX 5090）。
 
 ---
 
-## 1. 当前状态（2026-12-07）
+## 1. 当前状态（2026-12-08）
 
-- 应用版本：`0.3.0`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
+- 应用版本：`0.3.1`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
 - 已完成：
   - WebView2 桌面外壳（pywebview + edgechromium），失败时降级到默认浏览器。
   - FastAPI 本地 API、会话 Cookie、Origin 白名单、CSP、单实例、日志、SSE。
@@ -29,18 +29,23 @@
   - M2-B：引擎安装/切换/回滚/校验/删除在**有任务运行**时返回 409 `ENGINE_BUSY`（`_assert_no_running_job`），避免切换引擎打断渲染。
   - M2-D：`app/estimate.py` 显存/耗时预估（按量化档位与像素/帧数估算，`/api/validate` 返回 `estimate`，工作台底部显示胶囊）；`POST /api/jobs/batch` 批量 seed 入队（上限 50，整批共用一次 `prepare_spec`，任一条阻断则整批拒绝）。
   - M2-E：`job.finished/failed/cancelled` 的应用内通知；启动时检查引擎更新（`ui.checkOnStart`，默认开，走 12h 缓存，只提示不自动安装）。
+  - M2-F（P1 收尾）：`app/power.py` 在渲染期间调用 `SetThreadExecutionState` 阻止系统睡眠（`ui.preventSleep`，默认关，按任务读取，只在 JobRunner worker 线程 acquire/release）；`ui.startPage = "last"` 记住上次页面（页面级 hash 存 localStorage，去掉任务/作品 id）；`settings.engine.keepZip` 接入 `EngineManager`（环境变量 `TELA_KEEP_ENGINE_ZIP=1` 仍优先）；`POST /api/command/export` 导出 `.ps1` / `.bat` 并落盘 `<stem>.prompt.txt`。
+  - M2-G（真实校准）：启动 `tela render` 时若引擎能力含 `--preview`，runner 追加 `--preview on`。真机 `0.4.27` 在管道（非 TTY）下 `auto` **不打任何进度**，`on` 才输出 `step n/m` HUD。runner 现在剥掉 ANSI/OSC 控制码、把 `\r` 当换行切分，并丢弃含制表符方块字符的 HUD 帧（进度已单独解析），`run.log` 不再被 2.7 MB 动画帧淹没。
+  - M2-H（进度可用性修复）：runner 在作业开始时立刻落一个 `starting` 阶段并发布 `job.progress`；没有 step/百分比的日志行交给 `jobprobe.stage_of` 映射成 `loading / encoding / decoding / saving`（只给阶段，不给百分比），同阶段每 5 s 心跳一次，采样开始后不再回退到 `loading`。前端队列详情按阶段显示中文标签 + 每秒跳动的「已运行 mm:ss」，`succeeded` 后进度卡保留显示 100%；SSE 的 `job.progress` 用 `setQueryData` 局部 patch 缓存，修掉进度条与文字不同步的竞态。
+  - M2-I（总览模型判定修复）：**`tela doctor` 解析的模型目录不受 `TELA_MODELS` 影响**（真机实测扫的是 `E:\Workspace\ComfyUI\models` 而不是注入的 `F:\Workspace\tela-models`，报 0 个 DiT / 无 video_vae_dec）。现在 bootstrap 与 `/api/system/doctor` 都以 `ModelCatalog`（扫描注入根）为准覆盖 `models` 检查行；与 doctor 结论不一致时额外插一行 `doctor_models` 说明差异并移除 `MODELS_MISSING`。bootstrap 首次请求会在缓存为空时现跑 doctor，不再依赖先点「运行体检」。
 - 验证状态（最近一次）：
-  - `python -m pytest -q`：**326 passed**（连续 3 次全绿）。
+  - `python -m pytest -q`：**353 passed**。
   - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
   - 端到端（假引擎）：成功 / OOM 诊断 / 取消 / 重试 / 中断恢复 / 复现 六条路径。
-  - 真实引擎：doctor 返回（驱动/CUDA/ffmpeg ok，`models` 为 warn `MODELS_MISSING`）；`--version` = `sfumato tela 0.4.27 (abi v2)`。
+  - 真实引擎：doctor 返回（RTX 5090 sm_120、驱动 13.0.15、ffmpeg ok、INT4 DiT + Qwen3-VL 32B int8 文本编码器 + int8 Video VAE）；`--version` = `sfumato tela 0.4.27 (abi v2)`。
   - 安装包：静默安装 / 静默卸载保留用户数据 已验证。
   - M2 新增：预估随帧数/步数/分辨率/精度单调变化并有上限分级；批量 seed 序列与上限夹取；引擎互斥 5 个端点全部 409。
+  - M2-F/G 新增：阻止休眠开关在渲染前后各调一次 API（关闭时零调用）；keepZip 两种取值与设置读取异常；导出 ps1 带 BOM + 落盘 prompt、bat 无 BOM、扩展名/目录校验、按 job.json 导出；HUD 日志去噪与进度解析；真实出片闭环。
 - 产物（最近一次打包：产品改名 Tela Desktop + 新图标）：
   - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版。
-  - `dist\TelaDesktop-Setup-0.3.0.exe` —— NSIS 安装包。
-  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.0.exe` —— 工作区外的发布副本。
-- **当前目录是 git 仓库。** M1-A/B/C/D/E 与 M2-A/B/D/E 均以里程碑前缀提交在 `main` 之上。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
+  - `dist\TelaDesktop-Setup-0.3.1.exe` —— NSIS 安装包。
+  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.1.exe` —— 工作区外的发布副本。
+- **当前目录是 git 仓库。** M1-A/B/C/D/E 与 M2-A/B/D/E 均以里程碑前缀提交在 `main` 之上；M2-F..I 改动尚未提交。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
 
 ---
@@ -393,17 +398,20 @@ pnpm build
 
 ## 9. 已知缺口 / 易踩坑
 
-- `settings.engine.keepZip` 目前只是设置结构里的字段，**没有接到** `EngineManager`；实际生效的是环境变量 `TELA_KEEP_ENGINE_ZIP=1`。若要接线，把设置传入引擎层并补测试。
+- `settings.engine.keepZip` 已接通（设置页「安装成功后保留引擎包」开关）；环境变量 `TELA_KEEP_ENGINE_ZIP=1` 优先级更高，读取设置失败时按「删除」处理。
 - `design.md` 中的 Downloader、ModelManager、ServeManager、Vitest、Playwright、ruff 等是 M1+ / M3+ 目标；代码里仍没有这些模块或配置。SQLite 与 JobRunner 已在 M1-C 引入，作品库索引在 M1-D 引入（只用标准库 `sqlite3`，未新增依赖）。
 - M1-D 的作品库是**分页 + 加载更多**，不是虚拟滚动；`/api/files/thumb` 对视频/音频返回 415（没有 ffmpeg 抽帧），前端显示占位而不报错。
 - 作品库索引的**文件访问白名单只认索引行**（外加任务产物）：手工放进输出目录的文件必须先 `scan` 才可流式访问，否则 403。
-- `.ps1` / `.bat` 命令导出仍未接写文件端点（只能复制）。
+- `.ps1` / `.bat` 导出走 `POST /api/command/export`：工作台用当前 Spec 写脚本 + 同名 `.prompt.txt`，任务详情用 `job.json` 里保存的 argv（只把首项换成当前引擎可执行文件）。
 - 素材拖放导入未实现：WebView2 的 HTML5 drop 拿不到真实本地路径，统一走原生选择对话框。
 - **M2-C 下载中心未做**（按决定推后）：模型下载、断点续传、SHA256 校验、镜像与离线导入都没有实现，界面上的「下载」入口统一标为「后续里程碑」，不要把它描述成可用。
-- **两个设置项仍是占位**：任务运行时阻止系统休眠（需 `SetThreadExecutionState`）、记住上次打开页面。它们在设置页标注为「后续」。
-- **真实出片未验证**：本机 `~/.tela/models` 与常见 ComfyUI 目录都没有模型文件，`tela doctor` 报 `MODELS_MISSING`，因此 features.md §12-1（首次闭环出 mp4）无法验证；§12-2（不支持的硬件启动阻断）也因为只有 RTX 5090 无法验证。拿到模型后需要补跑一次真实 16.82 MP 静图。
-- 真实 tela 的进度输出格式未在真机验证：`jobprobe` 只认 `step n/m`、`frame n/m`、`NN %`；如果上游格式不同，进度会显示为「未知」而不是错误百分比。真实引擎接上后需要校准一次。
+- 阻止休眠与记住上次页面已实现（均默认关闭）：前者用 `SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED)`，只挡住系统睡眠、不挡显示器熄灭；后者把页面级 hash 存 `localStorage["tela.lastPage"]`，不带任务/作品 id。
+- **真实出片已验证（tela 0.4.27 + `F:\Workspace\tela-models`）**：t2v / 320×320 / 73 帧 / euler 4 步 / `--quant dit=w4a8` 通过真实 AppContext + JobRunner 顺利出片（H.264 / yuv420p / 24fps / 3.04s），产物入库、一键复现、导出 `.ps1` 在应用外独立执行也全部通过。脚本见 `.tmp/real-e2e/real_render.py`、`verify_followup.py`（生成物，不入库）。§12-2（不支持硬件的启动阻断）仍因只有 RTX 5090 无法验证。
+- 真实 tela 进度已校准：管道（非 TTY）下 `--preview auto` 不输出任何进度，`--preview on` 输出 ANSI HUD 的 `step n/m`。runner 现在强制 `--preview on`（仅当引擎能力含该 flag），并负责剥控制码、按 `\r` 切行、丢弃 HUD 帧。`done n/m` 完成行**刻意不解析**：它按「分窗口」计数，不是最终进度。
+- 真实渲染里 step 计数来得晚：一次 73 帧 / 4 步的作业约 18 s，前 ~14 s 全在编码提示词与加载权重，**只有阶段可显示**。不要为了「有百分比」去伪造编码进度。
+- `tela doctor --json` 的 `models.dir` 可能与应用注入的 `TELA_MODELS` 不同（真机扫到了 ComfyUI 目录）。判断模型是否就绪一律以 `ModelCatalog` 扫描注入根的结果为准；doctor 的模型行只作补充展示。
 - 当前是 git 仓库，`main` 已包含 M1-A..E 与 M2-A/B/D/E；不要假设可以随意 `git checkout` 回滚未提交改动。
+- 在当前沙箱里 `python -m pytest` 可能因临时目录 ACL 直接报 `PermissionError: [WinError 5]`（pytest 会按 `mode=0700` 建目录，沙箱拒绝列目录）。这不是代码问题；需要以完整权限运行，或 `--basetemp` 指向可访问的位置。
 - `dist\` 中的 exe/安装包是上次构建的产物；源码或 `web/dist` 改动后不会自动更新。
 - 构建时如果 `dist\TelaDesktop\logs\*.log` 被运行中的实例占用，`Remove-Item` 会失败；先关闭应用。
 - 真实引擎更新可能被杀毒软件/索引服务短暂锁定文件；当前实现会重试并保留缓存，但不要因此跳过错误处理。
