@@ -50,6 +50,7 @@
   - M2 新增：预估随帧数/步数/分辨率/精度单调变化并有上限分级；批量 seed 序列与上限夹取；引擎互斥 5 个端点全部 409。
   - M2-F/G 新增：阻止休眠开关在渲染前后各调一次 API（关闭时零调用）；keepZip 两种取值与设置读取异常；导出 ps1 带 BOM + 落盘 prompt、bat 无 BOM、扩展名/目录校验、按 job.json 导出；HUD 日志去噪与进度解析；真实出片闭环。
 - 产物（最近一次打包：产品改名 Tela Desktop + 新图标）：
+  - **注意：这批产物打在退出路径修复之前**，`dist` 里的 0.3.3 仍带 `shutdown(10.0)` 的 `TypeError`；要让安装包包含修复，需要重新跑 `.\build.ps1`（版本号不变，产物文件名不变）。
   - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版。
   - `dist\TelaDesktop-Setup-0.3.3.exe` —— NSIS 安装包。
   - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.3.exe` —— 工作区外的发布副本。
