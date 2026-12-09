@@ -330,6 +330,12 @@ export interface SpecModeMeta {
   output: string;
   p0: boolean;
   requires: string[];
+  /**
+   * Material slots this mode consumes: `"refs"` (the ordered 添加素材 list) and
+   * `"frames"` (first/last keyframe). Empty = prompt-only mode, so the workbench
+   * hides the 素材槽 card entirely.
+   */
+  inputs: string[];
 }
 
 export interface SpecEstimate {

@@ -228,6 +228,18 @@ if ($smoke.hardware) {
     Write-Ok "硬件：$($smoke.hardware.gpu.name)（$($smoke.hardware.readiness.level) · 驱动 $($smoke.hardware.gpu.driver)）"
 }
 
+# The bootloader is a launcher: -Wait returns when it exits, which can be before
+# the real GUI process does. A straggler keeps dist\TelaDesktop\logs\*.log open
+# and the next build then fails to remove $AppDir, so reap anything still running
+# from the freshly built exe (never a user's own copy elsewhere).
+$stragglers = Get-Process -Name "TelaDesktop" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $exe }
+foreach ($proc in $stragglers) {
+    Write-Warn2 "冒烟测试残留进程 pid $($proc.Id)，正在结束"
+    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+}
+if ($stragglers) { Start-Sleep -Milliseconds 500 }
+
 if ($NoInstaller) {
     Write-Host "`n构建完成（未生成安装包）。" -ForegroundColor Green
     Write-Host "  应用: $exe"

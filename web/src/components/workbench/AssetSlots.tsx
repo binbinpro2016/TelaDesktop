@@ -34,18 +34,34 @@ function kindOf(path: string): "image" | "video" | "audio" {
 export function AssetSlots({
   spec,
   onChange,
+  inputs = null,
+  modeLabel = "",
   disabled = false,
 }: {
   spec: Spec;
   onChange: (spec: Spec) => void;
+  /**
+   * Slots the current mode consumes (`refs` / `frames`), from the mode metadata.
+   * `null` means the metadata has not loaded yet - show everything rather than
+   * flashing an empty card and then re-filling it.
+   */
+  inputs?: string[] | null;
+  modeLabel?: string;
   disabled?: boolean;
 }) {
   const [probes, setProbes] = useState<Record<string, AssetProbe>>({});
   const [busy, setBusy] = useState(false);
 
   const refs = spec.refs;
+  const showRefs = inputs === null || inputs.includes("refs");
+  const showFrames = inputs === null || inputs.includes("frames");
   const pictureCount = refs.filter((ref) => ref.kind === "image" || ref.kind === "video").length;
   const referenced = countPictureRefs(spec.prompt.text);
+  // Values survive a mode switch (the picker promises that), so a mode can hold
+  // material it no longer displays. build_args still emits those flags, so warn
+  // instead of letting them travel invisibly.
+  const hiddenRefs = !showRefs ? refs.length : 0;
+  const hiddenFrames = !showFrames ? [spec.firstFrame, spec.lastFrame].filter(Boolean).length : 0;
 
   // Probe every path we do not have a result for yet (survives draft reloads).
   // Depend on a stable string key instead of `probes` itself: including the
@@ -192,33 +208,73 @@ export function AssetSlots({
     );
   };
 
+  // Prompt-only modes (t2v / pi-H3 / long video / storyboard / quantize) have
+  // nothing to pick, so the whole card goes away instead of showing an empty
+  // shell. If material is left over from another mode, keep the card so the
+  // notice below can offer to clear it.
+  if (!showRefs && !showFrames && hiddenRefs === 0 && hiddenFrames === 0) return null;
+
+  const subtitle = !showRefs
+    ? "首帧 / 尾帧作为关键帧约束"
+    : !showFrames
+      ? "顺序即 <Picture 1..N> / <Video 1> / <Audio 1>"
+      : "参考素材，或首帧 / 尾帧关键帧";
+
   return (
     <section className="wb-card" aria-label="参考素材">
       <header className="wb-card-head">
         <ImageIcon size={15} />
         <h3>素材槽</h3>
-        <span className="muted small">
-          顺序即 <code>&lt;Picture 1..N&gt;</code> / <code>&lt;Video 1&gt;</code> / <code>&lt;Audio 1&gt;</code>
-        </span>
+        <span className="muted small">{modeLabel ? `${modeLabel} · ${subtitle}` : subtitle}</span>
       </header>
       <div className="wb-card-body">
         <div className="row gap-2 wrap">
-          <Button variant="secondary" size="sm" icon={<Plus size={14} />} loading={busy} onClick={() => void pick("media")} disabled={disabled}>
-            添加素材
-          </Button>
-          <Button variant="ghost" size="sm" icon={<ImageIcon size={14} />} onClick={() => void pickFrame("firstFrame")} disabled={disabled || busy}>
-            首帧
-          </Button>
-          <Button variant="ghost" size="sm" icon={<ImageIcon size={14} />} onClick={() => void pickFrame("lastFrame")} disabled={disabled || busy}>
-            尾帧
-          </Button>
+          {showRefs && (
+            <Button variant="secondary" size="sm" icon={<Plus size={14} />} loading={busy} onClick={() => void pick("media")} disabled={disabled}>
+              添加素材
+            </Button>
+          )}
+          {showFrames && (
+            <>
+              <Button variant="ghost" size="sm" icon={<ImageIcon size={14} />} onClick={() => void pickFrame("firstFrame")} disabled={disabled || busy}>
+                首帧
+              </Button>
+              <Button variant="ghost" size="sm" icon={<ImageIcon size={14} />} onClick={() => void pickFrame("lastFrame")} disabled={disabled || busy}>
+                尾帧
+              </Button>
+            </>
+          )}
           <span className="spacer" />
-          <span className="muted small">
-            图片/视频槽 {pictureCount} · 提示词引用 {referenced.length > 0 ? referenced.join(", ") : "—"}
-          </span>
+          {showRefs && (
+            <span className="muted small">
+              图片/视频槽 {pictureCount} · 提示词引用 {referenced.length > 0 ? referenced.join(", ") : "—"}
+            </span>
+          )}
         </div>
 
-        {(spec.firstFrame || spec.lastFrame) && (
+        {(hiddenRefs > 0 || hiddenFrames > 0) && (
+          <div className="asset-empty">
+            <TriangleAlert size={16} />
+            <span>
+              {modeLabel || "当前模式"}不使用素材槽，已保留的
+              {hiddenRefs > 0 ? ` ${hiddenRefs} 项参考素材` : ""}
+              {hiddenRefs > 0 && hiddenFrames > 0 ? "、" : ""}
+              {hiddenFrames > 0 ? ` ${hiddenFrames} 个首尾帧` : ""}
+              仍会随命令提交。切回原模式可继续使用，或在此清空。
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Trash2 size={13} />}
+              disabled={disabled}
+              onClick={() => onChange({ ...spec, refs: [], firstFrame: "", lastFrame: "" })}
+            >
+              清空
+            </Button>
+          </div>
+        )}
+
+        {showFrames && (spec.firstFrame || spec.lastFrame) && (
           <div className="frame-row">
             {(["firstFrame", "lastFrame"] as const).map((which) =>
               spec[which] ? (
@@ -237,68 +293,74 @@ export function AssetSlots({
           </div>
         )}
 
-        {refs.length === 0 ? (
-          <div className="asset-empty">
-            <ImageIcon size={16} />
-            <span>还没有素材。Ref2VA 与 I2V 至少需要 1 个参考图 / 视频。</span>
-          </div>
-        ) : (
-          <ol className="asset-list">
-            {refs.map((ref, index) => {
-              const probe = probes[ref.path];
-              const pictureIndex = ref.kind === "audio" ? null : refs.slice(0, index + 1).filter((item) => item.kind !== "audio").length;
-              return (
-                <li key={`${ref.path}-${index}`} className="asset-row" data-field={`refs.${index}`}>
-                  <span className="asset-slot-no">{ref.kind === "audio" ? "A" : `P${pictureIndex}`}</span>
-                  {renderThumb(ref.path, ref.kind)}
-                  <span className="asset-main">
-                    <span className="asset-name truncate">{ref.path.split(/[\\/]/).pop()}</span>
-                    <span className="asset-meta">
-                      <span className="badge badge-neutral">{ref.kind}</span>
-                      {probe ? (
-                        <>
-                          {probe.width && probe.height ? <span>{probe.width}×{probe.height}</span> : null}
-                          {probe.sizeBytes > 0 ? <span>{bytes(probe.sizeBytes)}</span> : null}
-                          {probe.durationS ? <span>{probe.durationS.toFixed(1)}s</span> : null}
-                          {probe.error ? (
-                            <Tooltip content={probe.error}>
-                              <span className="warn-text row gap-1">
-                                <TriangleAlert size={11} /> {probe.error}
-                              </span>
-                            </Tooltip>
-                          ) : null}
-                        </>
-                      ) : (
-                        <span className="muted">读取中…</span>
-                      )}
+        {showRefs && (
+          refs.length === 0 ? (
+            <div className="asset-empty">
+              <ImageIcon size={16} />
+              <span>
+                {inputs?.includes("frames")
+                  ? "还没有参考素材。也可以只填首帧 / 尾帧。"
+                  : "还没有素材。这个模式需要至少 1 个参考图 / 视频。"}
+              </span>
+            </div>
+          ) : (
+            <ol className="asset-list">
+              {refs.map((ref, index) => {
+                const probe = probes[ref.path];
+                const pictureIndex = ref.kind === "audio" ? null : refs.slice(0, index + 1).filter((item) => item.kind !== "audio").length;
+                return (
+                  <li key={`${ref.path}-${index}`} className="asset-row" data-field={`refs.${index}`}>
+                    <span className="asset-slot-no">{ref.kind === "audio" ? "A" : `P${pictureIndex}`}</span>
+                    {renderThumb(ref.path, ref.kind)}
+                    <span className="asset-main">
+                      <span className="asset-name truncate">{ref.path.split(/[\\/]/).pop()}</span>
+                      <span className="asset-meta">
+                        <span className="badge badge-neutral">{ref.kind}</span>
+                        {probe ? (
+                          <>
+                            {probe.width && probe.height ? <span>{probe.width}×{probe.height}</span> : null}
+                            {probe.sizeBytes > 0 ? <span>{bytes(probe.sizeBytes)}</span> : null}
+                            {probe.durationS ? <span>{probe.durationS.toFixed(1)}s</span> : null}
+                            {probe.error ? (
+                              <Tooltip content={probe.error}>
+                                <span className="warn-text row gap-1">
+                                  <TriangleAlert size={11} /> {probe.error}
+                                </span>
+                              </Tooltip>
+                            ) : null}
+                          </>
+                        ) : (
+                          <span className="muted">读取中…</span>
+                        )}
+                      </span>
                     </span>
-                  </span>
-                  <Input
-                    className="input compact asset-size-input"
-                    placeholder="尺寸修饰"
-                    defaultValue={ref.sizeExpr ?? ""}
-                    onBlur={(event) => setSizeExpr(index, event.target.value)}
-                    disabled={disabled || ref.kind === "audio"}
-                    aria-label="尺寸修饰"
-                  />
-                  <span className="asset-actions">
-                    <IconButton label="上移" onClick={() => move(index, -1)} disabled={index === 0}>
-                      <ArrowUp size={13} />
-                    </IconButton>
-                    <IconButton label="下移" onClick={() => move(index, 1)} disabled={index === refs.length - 1}>
-                      <ArrowDown size={13} />
-                    </IconButton>
-                    <IconButton label="移除" tone="danger" onClick={() => removeRef(index)} disabled={disabled}>
-                      <Trash2 size={13} />
-                    </IconButton>
-                  </span>
-                </li>
-              );
-            })}
-          </ol>
+                    <Input
+                      className="input compact asset-size-input"
+                      placeholder="尺寸修饰"
+                      defaultValue={ref.sizeExpr ?? ""}
+                      onBlur={(event) => setSizeExpr(index, event.target.value)}
+                      disabled={disabled || ref.kind === "audio"}
+                      aria-label="尺寸修饰"
+                    />
+                    <span className="asset-actions">
+                      <IconButton label="上移" onClick={() => move(index, -1)} disabled={index === 0}>
+                        <ArrowUp size={13} />
+                      </IconButton>
+                      <IconButton label="下移" onClick={() => move(index, 1)} disabled={index === refs.length - 1}>
+                        <ArrowDown size={13} />
+                      </IconButton>
+                      <IconButton label="移除" tone="danger" onClick={() => removeRef(index)} disabled={disabled}>
+                        <Trash2 size={13} />
+                      </IconButton>
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          )
         )}
 
-        {pictureCount > 0 && referenced.some((index) => index > pictureCount) && (
+        {showRefs && pictureCount > 0 && referenced.some((index) => index > pictureCount) && (
           <p className="warn-text small row gap-1">
             <TriangleAlert size={12} />
             提示词引用了超出 {pictureCount} 个槽位的编号，校验会阻断。

@@ -74,7 +74,9 @@ export function ModePicker({
       ))}
       <div className="mode-hint">
         <Sparkles size={13} />
-        <span>已填写的素材与提示词在切换模式时保留；采样与输出参数回到该模式推荐值。</span>
+        <span>
+          已填写的素材与提示词在切换模式时保留；该模式不用的素材槽会隐藏并提示清空。采样与输出参数回到该模式推荐值。
+        </span>
       </div>
     </section>
   );

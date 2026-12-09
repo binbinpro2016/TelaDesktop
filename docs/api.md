@@ -166,22 +166,27 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 
 生成模式（`app/spec.py` 的 `MODE_META`，共 14 个）：
 
-| id | 名称 | 输出 | P0 |
-| --- | --- | --- | --- |
-| `ref2va-swap` | 角色替换 Ref2VA | mp4 | ✅ |
-| `ref2va-multi` | 多参考生视频 | mp4 | |
-| `i2v` | 单图动画 I2V | mp4 | ✅ |
-| `t2v` | 文生视频 + 语音 | mp4 | |
-| `fl2va-keyframes` | 首尾帧 FL2VA | mp4 | |
-| `image-16mp` | 16.82 MP 静图 | png | ✅ |
-| `image-4-8mp` | 4–8 MP 静图 | png | |
-| `pih3-fast` | pi-H3 1.5 快速 | mp4 | |
-| `viggle-remake` | Viggle Remake | mp4 | |
-| `long-video` | 长视频 | mp4 | |
-| `storyboard` | 故事板 | mp4 | |
-| `inpaint` | 局部重绘 / FaceFix | mp4 | |
-| `refmod` | RefMod 构建 | safetensors | |
-| `quantize` | 量化 | safetensors | |
+| id | 名称 | 输出 | P0 | 素材槽（`inputs`） |
+| --- | --- | --- | --- | --- |
+| `ref2va-swap` | 角色替换 Ref2VA | mp4 | ✅ | `refs` |
+| `ref2va-multi` | 多参考生视频 | mp4 | | `refs` |
+| `i2v` | 单图动画 I2V | mp4 | ✅ | `frames` |
+| `t2v` | 文生视频 + 语音 | mp4 | | — |
+| `fl2va-keyframes` | 首尾帧 FL2VA | mp4 | | `frames` |
+| `image-16mp` | 16.82 MP 静图 | png | ✅ | `refs` |
+| `image-4-8mp` | 4–8 MP 静图 | png | | `refs` |
+| `pih3-fast` | pi-H3 1.5 快速 | mp4 | | — |
+| `viggle-remake` | Viggle Remake | mp4 | | `refs` |
+| `long-video` | 长视频 | mp4 | | — |
+| `storyboard` | 故事板 | mp4 | | — |
+| `inpaint` | 局部重绘 / FaceFix | mp4 | | `refs` |
+| `refmod` | RefMod 构建 | safetensors | | `refs` |
+| `quantize` | 量化 | safetensors | | — |
+
+`inputs` 表明该模式真正消费哪些素材槽（`refs` = 有序「添加素材」列表，`frames` = 首帧/尾帧），
+工作台据此隐藏其余控件；为空表示纯提示词模式，整个素材槽卡片不渲染。
+它只影响界面——`build_args` 仍然会为 spec 里已有的 refs / 首尾帧生成参数，所以切换模式后残留的素材
+会在界面上给出「仍会随命令提交」的提示。
 
 `issues` 每条包含 `level`（`block` / `warn` / `info`）、`rule`、`message`、定位字段与
 可选的 `fix`（一键修复）。

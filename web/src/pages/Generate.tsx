@@ -380,7 +380,12 @@ export function GeneratePage({
             pending={switchingMode}
             onSelect={(mode) => void switchMode(mode)}
           />
-          <AssetSlots spec={spec} onChange={setSpec} />
+          <AssetSlots
+            spec={spec}
+            onChange={setSpec}
+            inputs={modeMeta?.inputs ?? null}
+            modeLabel={modeMeta?.label ?? ""}
+          />
           <PromptEditor spec={spec} onChange={setSpec} />
         </div>
         <div className="workbench-col is-side">

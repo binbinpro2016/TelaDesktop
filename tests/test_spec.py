@@ -12,6 +12,7 @@ from app.spec import (
     default_spec,
     dimensions_for,
     frames_for_duration,
+    mode_inputs,
     normalize_spec,
     prepare_spec,
     snap_dimension,
@@ -70,6 +71,33 @@ def test_default_mode_is_multi_reference_and_normalizes_from_empty() -> None:
     assert normalize_spec({})["mode"] == DEFAULT_MODE
     prepared, _issues = prepare_spec({"mode": ""})
     assert prepared["mode"] == DEFAULT_MODE
+
+
+def test_every_mode_declares_which_material_slots_it_uses() -> None:
+    """The workbench hides slots a mode does not consume, so ``inputs`` must be
+    present for all modes and only name slots the UI knows how to render.
+    """
+    allowed = {"refs", "frames"}
+    for mode in MODE_IDS:
+        inputs = MODE_META[mode].get("inputs")
+        assert isinstance(inputs, list), f"{mode} is missing inputs"
+        assert set(inputs) <= allowed, f"{mode} names unknown input {set(inputs) - allowed}"
+
+    # The mapping the product asked for.
+    assert mode_inputs("t2v") == []
+    assert mode_inputs("i2v") == ["frames"]
+    assert mode_inputs("fl2va-keyframes") == ["frames"]
+    assert mode_inputs("ref2va-multi") == ["refs"]
+    assert mode_inputs("ref2va-swap") == ["refs"]
+    # Prompt-only modes must not advertise a picker.
+    for mode in ("pih3-fast", "long-video", "storyboard", "quantize"):
+        assert mode_inputs(mode) == [], f"{mode} should be prompt-only"
+    # A mode must not need an input it never shows.
+    for mode in MODE_IDS:
+        for need in ("refs", "firstFrame"):
+            if need in MODE_META[mode]["requires"]:
+                expected = "refs" if need == "refs" else "frames"
+                assert expected in mode_inputs(mode), f"{mode} requires {need} but hides {expected}"
 
 
 def test_unknown_mode_is_rejected() -> None:

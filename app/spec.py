@@ -63,6 +63,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "mp4",
         "p0": True,
         "requires": ["checkpoint", "refs"],
+        "inputs": ["refs"],
     },
     "ref2va-multi": {
         "label": "多参考生视频",
@@ -70,6 +71,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "mp4",
         "p0": False,
         "requires": ["checkpoint", "refs"],
+        "inputs": ["refs"],
     },
     "i2v": {
         "label": "单图动画 I2V",
@@ -77,6 +79,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "mp4",
         "p0": True,
         "requires": ["checkpoint", "firstFrame"],
+        "inputs": ["frames"],
     },
     "t2v": {
         "label": "文生视频 + 语音",
@@ -84,6 +87,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "mp4",
         "p0": False,
         "requires": ["checkpoint", "prompt"],
+        "inputs": [],
     },
     "fl2va-keyframes": {
         "label": "首尾帧 FL2VA",
@@ -91,6 +95,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "mp4",
         "p0": False,
         "requires": ["checkpoint", "firstFrame"],
+        "inputs": ["frames"],
     },
     "image-16mp": {
         "label": "16.82 MP 静图",
@@ -98,6 +103,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "png",
         "p0": True,
         "requires": ["checkpoint", "prompt"],
+        "inputs": ["refs"],
     },
     "image-4-8mp": {
         "label": "4–8 MP 静图",
@@ -105,6 +111,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "png",
         "p0": False,
         "requires": ["checkpoint", "prompt"],
+        "inputs": ["refs"],
     },
     "pih3-fast": {
         "label": "pi-H3 1.5 快速",
@@ -112,6 +119,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "mp4",
         "p0": False,
         "requires": ["checkpoint", "prompt"],
+        "inputs": [],
     },
     "viggle-remake": {
         "label": "Viggle Remake",
@@ -119,6 +127,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "mp4",
         "p0": False,
         "requires": ["checkpoint", "refs"],
+        "inputs": ["refs"],
     },
     "long-video": {
         "label": "长视频",
@@ -126,6 +135,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "mp4",
         "p0": False,
         "requires": ["checkpoint", "prompt"],
+        "inputs": [],
     },
     "storyboard": {
         "label": "故事板",
@@ -133,6 +143,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "mp4",
         "p0": False,
         "requires": ["checkpoint", "shots"],
+        "inputs": [],
     },
     "inpaint": {
         "label": "局部重绘 / FaceFix",
@@ -140,6 +151,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "mp4",
         "p0": False,
         "requires": ["checkpoint", "canvas", "mask"],
+        "inputs": ["refs"],
     },
     "refmod": {
         "label": "RefMod 构建",
@@ -147,6 +159,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "safetensors",
         "p0": False,
         "requires": ["refs"],
+        "inputs": ["refs"],
     },
     "quantize": {
         "label": "量化",
@@ -154,8 +167,24 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "safetensors",
         "p0": False,
         "requires": ["input"],
+        "inputs": [],
     },
 }
+
+# ``inputs`` declares which material slots a mode actually consumes, so the
+# workbench can hide the rest instead of showing buttons that build flags the
+# engine will ignore: ``refs`` = the ordered 添加素材 list, ``frames`` = the
+# first/last keyframe slots. Empty means the mode is prompt-only (t2v, pi-H3,
+# long video, storyboard, quantize). Note this is about the UI, not argv -
+# ``build_args`` still emits whatever the spec holds.
+INPUT_REFS = "refs"
+INPUT_FRAMES = "frames"
+
+
+def mode_inputs(mode: str) -> list[str]:
+    """Material slots ``mode`` uses, or an empty list for prompt-only modes."""
+    return [str(item) for item in (MODE_META.get(mode, {}).get("inputs") or [])]
+
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 _VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
