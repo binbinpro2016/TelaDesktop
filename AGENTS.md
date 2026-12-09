@@ -8,13 +8,13 @@
 4. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
 5. `features.md` —— 产品功能清单与 MVP 边界。
 
-当前仓库处于 **M2 完结 + M3 下载中心**：M1 全链路 + M2 的模型资产页、引擎互斥、显存/耗时预估、批量 seed、任务通知与启动检查更新均已交付；M2-F 补上了阻止休眠、记住页面、`keepZip` 接线与命令导出，M2-G 用真实引擎（`tela 0.4.27` + `F:\Workspace\tela-models`）完成了真实出片与进度校准；M3 交付了清单驱动的模型下载中心（`app/manifest.py`、`app/downloader.py`、`app/downloads.py`、`app/modelplan.py`，`#/assets` 页内嵌，`#/assets/downloads` 直接展开；`/api/validate` 会附带清单计划并给出「去下载」入口）。其余里程碑（`tela serve` 控制台、专业工具页、离线 zip 导入）仍未做。版本 **`0.3.3`**（M3 已升版本）。**仍未验证**：不支持硬件的启动阻断（本机只有 RTX 5090）。
+当前仓库处于 **M2 完结 + M3 下载中心**：M1 全链路 + M2 的模型资产页、引擎互斥、显存/耗时预估、批量 seed、任务通知与启动检查更新均已交付；M2-F 补上了阻止休眠、记住页面、`keepZip` 接线与命令导出，M2-G 用真实引擎（`tela 0.4.27` + `F:\Workspace\tela-models`）完成了真实出片与进度校准；M3 交付了清单驱动的模型下载中心（`app/manifest.py`、`app/downloader.py`、`app/downloads.py`、`app/modelplan.py`，`#/assets` 页内嵌，`#/assets/downloads` 直接展开；`/api/validate` 会附带清单计划并给出「去下载」入口）。其余里程碑（`tela serve` 控制台、专业工具页、离线 zip 导入）仍未做。版本 **`0.3.4`**（0.3.3 交付 M3；0.3.4 补分窗提示词编辑器与 V28）。**仍未验证**：不支持硬件的启动阻断（本机只有 RTX 5090）。
 
 ---
 
 ## 1. 当前状态（2026-12-09）
 
-- 应用版本：`0.3.3`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
+- 应用版本：`0.3.4`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
 - 已完成：
   - WebView2 桌面外壳（pywebview + edgechromium），失败时降级到默认浏览器。
   - FastAPI 本地 API、会话 Cookie、Origin 白名单、CSP、单实例、日志、SSE。
@@ -59,6 +59,7 @@
   - **长视频恢复素材槽后的重建（2026-12-09 20:31）**：只改 `MODE_META["long-video"].inputs = ["refs"]`（前端零改动，`AssetSlots` 本来就按 `inputs` 渲染），`python -m pytest -q` **441 passed**，`build.ps1 -SkipWeb` 跑通并**第一次真实触发残留进程清理**（`[!!] 上一次构建的进程仍在运行（pid 6280），正在结束`）。**打包产物直接验证过**：用 `TELA_DATA_DIR` 指到 `.tmp/pkg-data` 后台起 `dist\TelaDesktop\TelaDesktop.exe --no-window --port 8775`，`GET /api/spec/modes` 返回 `long-video inputs=['refs']`、`i2v ['frames']`、`t2v []`、`storyboard []`，`defaults?mode=long-video` 仍是 30 秒/736 帧。测完已停进程。
   - **长视频重复画面修复后的重建（2026-12-09 21:0x）**：`pnpm exec tsc --noEmit` 通过，`pnpm build` 通过（`index-C-O1Fwx-.js` 525.47 kB / gzip 158.55 kB），`python -m pytest -q` **444 passed**（新增 V28 三条用例 + 窗口数公式用例），`build.ps1 -SkipWeb` 跑通：`dist\TelaDesktop` 44.7 MB、`TelaDesktop-Setup-0.3.3.exe` 21.3 MB、发布副本已同步。**真实 API 验证**：把用户那次的 spec（600 帧 / 141-39 / 单段提示词）POST 到 `/api/validate`，返回 `V28_WINDOW_PROMPT_BEATS` warn + 中文指引；换成 6 段 `||` 后该警告消失。**打包产物也验过**（headless 起 `dist\TelaDesktop\TelaDesktop.exe --no-window --port 8777`，同样返回 V28）。
   - **分窗提示词编辑器后的重建（2026-12-09 21:4x）**：`pnpm exec tsc --noEmit` 通过，`pnpm build` 通过（`index-B8t5Hbqa.js` 528.39 kB / gzip 159.42 kB、`index-RLKI4tii.css` 70.34 kB），`python -m pytest -q` **446 passed**（新增 `test_validate_endpoint_exposes_window_plan`、`test_window_plan_describes_what_the_editor_needs`），`build.ps1 -SkipWeb` 跑通：`dist\TelaDesktop` 44.7 MB、`TelaDesktop-Setup-0.3.3.exe` 21.3 MB、发布副本已同步。**打包产物直接验证**：headless 起 `dist\TelaDesktop\TelaDesktop.exe --no-window --port 8778`，`/api/validate` 返回 `windowPlan={windows:6, windowFrames:141, overlap:39, stepFrames:102, frames:600, beats:3}`，`t2v` 返回 `windowPlan:null`；bundle 里 `分窗 ·`/`追加一段`/`每个窗口一段` 都在，CSS 里 `beat-row` 也在。**未做视觉验证**：WebView 里的实际排版（现有多窄、textarea 高度）没有截图为证。
+  - **0.3.4 升版本与重建（2026-12-09 22:15）**：四处版本号（`app/__init__.py`、`web/package.json`、`build.ps1 -Version`、`installer.nsi` 的 `APP_VERSION`/`APP_VERSION4`）统一到 **0.3.4**，`build.ps1` 的版本校验通过（`[OK] 版本 0.3.4（app / web / 安装包一致）`）。`pnpm build` 通过（`index-B8t5Hbqa.js` 528.39 kB、`index-RLKI4tii.css` 70.34 kB），`python -m pytest -q` **446 passed**，`build.ps1 -SkipWeb` 跑通：`dist\TelaDesktop` 44.7 MB、`TelaDesktop-Setup-0.3.4.exe` 21.3 MB、发布副本 `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.4.exe` 已同步。**产物验证**：`TelaDesktop.exe` 与安装包的 FileVersion/ProductVersion 都是 `0.3.4`；headless 起 0.3.4 包，`/api/bootstrap` 与 `/api/health` 都返回 `0.3.4`，`long-video inputs=['refs']` 仍在，bundle 里 `分窗 ·` / `windowPlan` 都在。`build.ps1` 与 `installer.nsi` 的 BOM 仍为 `EF BB BF`。**旧产物未删**：`dist\` 里还留着 0.3.2 / 0.3.3 两个安装包（生成物，不在库里）。
   - **本机跑 `build.ps1` 的坑**：直接 `.\build.ps1` 会报 `AuthorizationManager check failed`（策略级脚本执行拦截，连一个只有 `Write-Output` 的 `.ps1` 也一样；`Get-ExecutionPolicy -List` 显示 `CurrentUser=Unrestricted`，策略不是执行策略导致的）。绕过方式是把脚本当 scriptblock 跑：`$sb = [scriptblock]::Create((Get-Content .\build.ps1 -Raw)); & $sb -SkipWeb`。**注意** `$PSScriptRoot` 在 scriptblock 里为空，所以要先替换 `$Root = $PSScriptRoot` 那一行（`.tmp/build-body.ps1` 就是这种生成物，不入库）。另外 `pwsh` 不在 PATH 上，只有 `powershell.exe`。
   - M3 真机单文件下载已验证：`vae-image-ostris-fp16`（1.1 GB，走 hf-mirror，`verified=size`）落盘到 `F:\Workspace\tela-models\vae\`，日志见 `dist\TelaDesktop\logs\app-2026-12-09.log`。
   - **退出路径修复**：`app/main.py` 曾以位置参数调用 `ctx.runner.shutdown(10.0)`，而签名是仅关键字 `shutdown(*, timeout=…)`，于是每次退出都抛 `TypeError` 被 `except` 吞掉——runner 线程没 join、运行中的任务没取消。现改为 `shutdown(timeout=10.0)`，并在 `tests/test_main.py` 加了 AST 守卫，扫 `app/*.py` 里所有 `.shutdown(...)` 调用，出现位置参数或 `*args` 就失败。
@@ -67,10 +68,10 @@
   - 安装包：静默安装 / 静默卸载保留用户数据 已验证。
   - M2 新增：预估随帧数/步数/分辨率/精度单调变化并有上限分级；批量 seed 序列与上限夹取；引擎互斥 5 个端点全部 409。
   - M2-F/G 新增：阻止休眠开关在渲染前后各调一次 API（关闭时零调用）；keepZip 两种取值与设置读取异常；导出 ps1 带 BOM + 落盘 prompt、bat 无 BOM、扩展名/目录校验、按 job.json 导出；HUD 日志去噪与进度解析；真实出片闭环。
-- 产物（最近一次打包：2026-12-09 21:4x，分窗提示词编辑器后重建；`-SkipWeb`，未内置引擎）：
+- 产物（最近一次打包：2026-12-09 22:15，**0.3.4**；`-SkipWeb`，未内置引擎）：
   - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版（44.7 MB）。
-  - `dist\TelaDesktop-Setup-0.3.3.exe` —— NSIS 安装包（21.3 MB）。
-  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.3.exe` —— 工作区外的发布副本。
+  - `dist\TelaDesktop-Setup-0.3.4.exe` —— NSIS 安装包（21.3 MB）。
+  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.4.exe` —— 工作区外的发布副本。
   - 打包前一轮（15:30）那批产物**已包含** `shutdown(timeout=10.0)` 修复：打包后从 `TelaDesktop.exe` 的 PYZ 里反编译 `app.main` 确认调用是 `CALL_KW` + `('timeout',)`，并在装好的安装版上真跑一次关窗退出（日志有 `Tela Desktop stopped`、无 `shutdown failed`、退出码 0）。静默安装 / 静默卸载保留用户数据也已复验。
 - **当前目录是 git 仓库。** M1-A/B/C/D/E、M2-A..K 与 M3 均以里程碑前缀提交在 `main` 之上，HEAD 为 M3 提交，工作树干净。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
