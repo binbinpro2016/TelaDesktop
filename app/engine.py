@@ -484,15 +484,32 @@ class EngineManager:
             "models": {
                 "dir": models.get("dir"),
                 "checkpoints": checkpoints,
-                "textEncoder": bool(models.get("text_encoder")),
+                # tela >= 0.5.18 renamed the doctor JSON models block: the
+                # singular boolean keys (text_encoder / video_vae_dec /
+                # audio_vae) became plural arrays (text_encoders / vaes /
+                # missing_components). Accept both shapes so validation does
+                # not falsely block newer runtimes.
+                "textEncoder": bool(models.get("text_encoder")) or bool(models.get("text_encoders")),
                 "videoVaeEnc": bool(models.get("video_vae_enc")),
-                "videoVaeDec": bool(models.get("video_vae_dec")),
+                "videoVaeDec": bool(models.get("video_vae_dec")) or any(
+                    "video" in str(v) for v in (models.get("vaes") or [])
+                ),
                 # The exact filename the engine opened (empty when it found
                 # none). Lets the UI tell the user what to name the file rather
                 # than guessing from a list of candidates.
-                "videoVaeDecFile": models.get("video_vae_dec_file") or "",
-                "imageVae": models.get("image_vae") or "",
-                "audioVae": bool(models.get("audio_vae")),
+                "videoVaeDecFile": models.get("video_vae_dec_file")
+                or next(
+                    (str(v) for v in (models.get("vaes") or []) if "video" in str(v)),
+                    "",
+                ),
+                "imageVae": models.get("image_vae")
+                or next(
+                    (str(v) for v in (models.get("vaes") or []) if "image" in str(v) or "ostris" in str(v)),
+                    "",
+                ),
+                "audioVae": bool(models.get("audio_vae")) or any(
+                    "audio" in str(v) for v in (models.get("vaes") or [])
+                ),
             },
             "media": {
                 "ffmpeg": bool(media.get("ffmpeg")),
