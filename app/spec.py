@@ -139,7 +139,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "output": "mp4",
         "p0": False,
         "requires": ["checkpoint", "prompt"],
-        "inputs": [],
+        "inputs": ["refs"],
     },
     "storyboard": {
         "label": "故事板",
@@ -178,8 +178,8 @@ MODE_META: dict[str, dict[str, Any]] = {
 # ``inputs`` declares which material slots a mode actually consumes, so the
 # workbench can hide the rest instead of showing buttons that build flags the
 # engine will ignore: ``refs`` = the ordered 添加素材 list, ``frames`` = the
-# first/last keyframe slots. Empty means the mode is prompt-only (t2v, pi-H3,
-# long video, storyboard, quantize). Note this is about the UI, not argv -
+# first/last keyframe slots. Empty means the card is not rendered at all
+# (t2v, pi-H3, storyboard, quantize). Note this is about the UI, not argv -
 # ``build_args`` still emits whatever the spec holds.
 INPUT_REFS = "refs"
 INPUT_FRAMES = "frames"

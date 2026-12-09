@@ -177,7 +177,7 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 | `image-4-8mp` | 4–8 MP 静图 | png | | `refs` |
 | `pih3-fast` | pi-H3 1.5 快速 | mp4 | | — |
 | `viggle-remake` | Viggle Remake | mp4 | | `refs` |
-| `long-video` | 长视频 | mp4 | | — |
+| `long-video` | 长视频 | mp4 | | `refs` |
 | `storyboard` | 故事板 | mp4 | | — |
 | `inpaint` | 局部重绘 / FaceFix | mp4 | | `refs` |
 | `refmod` | RefMod 构建 | safetensors | | `refs` |

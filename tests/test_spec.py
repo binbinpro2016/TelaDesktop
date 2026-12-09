@@ -90,8 +90,10 @@ def test_every_mode_declares_which_material_slots_it_uses() -> None:
     assert mode_inputs("fl2va-keyframes") == ["frames"]
     assert mode_inputs("ref2va-multi") == ["refs"]
     assert mode_inputs("ref2va-swap") == ["refs"]
-    # Prompt-only modes must not advertise a picker.
-    for mode in ("pih3-fast", "long-video", "storyboard", "quantize"):
+    # 长视频 shows the reference list but no keyframe slots.
+    assert mode_inputs("long-video") == ["refs"]
+    # Prompt-only modes must not advertise a picker at all.
+    for mode in ("t2v", "pih3-fast", "storyboard", "quantize"):
         assert mode_inputs(mode) == [], f"{mode} should be prompt-only"
     # A mode must not need an input it never shows.
     for mode in MODE_IDS:
