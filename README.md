@@ -5,7 +5,7 @@ Tela Desktop 是 [tela](https://github.com/sfumato-ai/tela) 推理引擎的 Wind
 本地 GUI：硬件检测、引擎安装与回滚、生成工作台、任务队列、作品库与诊断，全部跑在本机，
 不联网、不上传数据。
 
-- 当前版本：`0.3.2`
+- 当前版本：`0.3.3`
 - 平台：Windows 10/11 x64（仅 NVIDIA RTX 30/40/50 系，`sm_86` / `sm_89` / `sm_120` / `sm_121`）
 - 形态：单实例桌面进程，WebView2 窗口 + 本地 FastAPI，SPA 与 API 同源
 

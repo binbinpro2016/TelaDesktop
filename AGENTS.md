@@ -8,13 +8,13 @@
 4. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
 5. `features.md` —— 产品功能清单与 MVP 边界。
 
-当前仓库处于 **M2 完结 + M3 下载中心**：M1 全链路 + M2 的模型资产页、引擎互斥、显存/耗时预估、批量 seed、任务通知与启动检查更新均已交付；M2-F 补上了阻止休眠、记住页面、`keepZip` 接线与命令导出，M2-G 用真实引擎（`tela 0.4.27` + `F:\Workspace\tela-models`）完成了真实出片与进度校准；M3 交付了清单驱动的模型下载中心（`app/manifest.py`、`app/downloader.py`、`app/downloads.py`、`app/modelplan.py`，`#/assets` 页内嵌，`#/assets/downloads` 直接展开；`/api/validate` 会附带清单计划并给出「去下载」入口）。其余里程碑（`tela serve` 控制台、专业工具页、离线 zip 导入）仍未做。版本 **`0.3.2`**（M3 尚未升版本）。**仍未验证**：不支持硬件的启动阻断（本机只有 RTX 5090）。
+当前仓库处于 **M2 完结 + M3 下载中心**：M1 全链路 + M2 的模型资产页、引擎互斥、显存/耗时预估、批量 seed、任务通知与启动检查更新均已交付；M2-F 补上了阻止休眠、记住页面、`keepZip` 接线与命令导出，M2-G 用真实引擎（`tela 0.4.27` + `F:\Workspace\tela-models`）完成了真实出片与进度校准；M3 交付了清单驱动的模型下载中心（`app/manifest.py`、`app/downloader.py`、`app/downloads.py`、`app/modelplan.py`，`#/assets` 页内嵌，`#/assets/downloads` 直接展开；`/api/validate` 会附带清单计划并给出「去下载」入口）。其余里程碑（`tela serve` 控制台、专业工具页、离线 zip 导入）仍未做。版本 **`0.3.3`**（M3 已升版本）。**仍未验证**：不支持硬件的启动阻断（本机只有 RTX 5090）。
 
 ---
 
 ## 1. 当前状态（2026-12-09）
 
-- 应用版本：`0.3.2`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
+- 应用版本：`0.3.3`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
 - 已完成：
   - WebView2 桌面外壳（pywebview + edgechromium），失败时降级到默认浏览器。
   - FastAPI 本地 API、会话 Cookie、Origin 白名单、CSP、单实例、日志、SSE。
@@ -42,6 +42,8 @@
   - `pnpm exec tsc --noEmit`：通过。`pnpm build`：M2-K 打包时通过；**DSH 文件沙箱里跑不了**——Vite 加载配置时 esbuild 要 `spawn` 子进程并捕获管道，直接报 `spawn EPERM`（`--configLoader runner` 也走 `exec`，同样被拒）。这是沙箱边界，不是代码问题；需要完整权限环境或修 `build.ps1` 前手动补跑。
   - M3 新增：**432 passed**（M3 后实测；含 `tests/test_manifest.py`、`tests/test_modelplan.py`、`tests/test_downloader.py`、`tests/test_api_downloads.py`）。下载用例走 `tests/hub_server.py` 的本地假 Hub（Range / 206 / ETag / 404 / 断流），不访问外网。
   - **M3 前端只过了 `tsc --noEmit`**：`pnpm build` 在沙箱里跑不了（见上），`DownloadCenter` 的界面需要在完整权限下构建后人工看一眼。
+  - M3 真机单文件下载已验证：`vae-image-ostris-fp16`（1.1 GB，走 hf-mirror，`verified=size`）落盘到 `F:\Workspace\tela-models\vae\`，日志见 `dist\TelaDesktop\logs\app-2026-12-09.log`。
+  - **退出路径修复**：`app/main.py` 曾以位置参数调用 `ctx.runner.shutdown(10.0)`，而签名是仅关键字 `shutdown(*, timeout=…)`，于是每次退出都抛 `TypeError` 被 `except` 吞掉——runner 线程没 join、运行中的任务没取消。现改为 `shutdown(timeout=10.0)`，并在 `tests/test_main.py` 加了 AST 守卫，扫 `app/*.py` 里所有 `.shutdown(...)` 调用，出现位置参数或 `*args` 就失败。
   - 端到端（假引擎）：成功 / OOM 诊断 / 取消 / 重试 / 中断恢复 / 复现 六条路径。
   - 真实引擎：doctor 返回（RTX 5090 sm_120、驱动 13.0.15、ffmpeg ok、INT4 DiT + Qwen3-VL 32B int8 文本编码器 + int8 Video VAE）；`--version` = `sfumato tela 0.4.27 (abi v2)`。
   - 安装包：静默安装 / 静默卸载保留用户数据 已验证。
@@ -49,9 +51,9 @@
   - M2-F/G 新增：阻止休眠开关在渲染前后各调一次 API（关闭时零调用）；keepZip 两种取值与设置读取异常；导出 ps1 带 BOM + 落盘 prompt、bat 无 BOM、扩展名/目录校验、按 job.json 导出；HUD 日志去噪与进度解析；真实出片闭环。
 - 产物（最近一次打包：产品改名 Tela Desktop + 新图标）：
   - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版。
-  - `dist\TelaDesktop-Setup-0.3.2.exe` —— NSIS 安装包。
-  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.2.exe` —— 工作区外的发布副本。
-- **当前目录是 git 仓库。** M1-A/B/C/D/E 与 M2-A..K 均以里程碑前缀提交在 `main` 之上，HEAD 为 `87c60f6`（M2-K），工作树干净。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
+  - `dist\TelaDesktop-Setup-0.3.3.exe` —— NSIS 安装包。
+  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.3.exe` —— 工作区外的发布副本。
+- **当前目录是 git 仓库。** M1-A/B/C/D/E、M2-A..K 与 M3 均以里程碑前缀提交在 `main` 之上，HEAD 为 M3 提交，工作树干净。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
 
 ---
@@ -430,7 +432,7 @@ pnpm build
 - **`doctor()` 返回的 `models` 是映射后的 camelCase**（`textEncoder` / `videoVaeDec` / `videoVaeEnc` / `imageVae`），不是引擎原生的 snake_case。要拿它做判断时别再写 `video_vae_dec`——那会永远读成 `None`，`V22_MODEL_NAME_MISMATCH` 就会在健康的模型根上误报（这条已经踩过一次）。
 - **模型根外的 DiT / LoRA 只能以绝对路径传给引擎**：`--checkpoint` / `--lora` / `--image-vae` 认绝对路径，但文本编码器与视频 VAE 是按固定文件名从模型根读的。ComfyUI 目录里常常缺 `vae/minimax_h3_video_vae_int8_convrot.safetensors`（那里一般只有 fp16 版），把它当模型根就会在加载权重阶段失败。
 - **`COMFYUI_MODELS` 对引擎无效**：引擎只认 `TELA_MODELS`（以及默认值 / `--models`），`COMFYUI_MODELS` 只是应用自己注入的摆设。ComfyUI 复用完全由应用的 `ModelCatalog` 合并扫描实现，不要指望引擎去读那个变量。
-- 当前是 git 仓库，`main` 已包含 M1-A..E 与 M2-A..K；不要假设可以随意 `git checkout` 回滚改动。
+- 当前是 git 仓库，`main` 已包含 M1-A..E、M2-A..K 与 M3；不要假设可以随意 `git checkout` 回滚改动。
 - 在当前沙箱里 `python -m pytest` 会因临时目录 ACL 直接报 `PermissionError: [WinError 5]`：pytest 按 `mode=0700` 建临时目录，DSH 沙箱拒绝列目录，`--basetemp` 指向工作区也一样（同一次调用里 Python `os.mkdir(0o700)` 建的目录自己都列不了，而 PowerShell 建的目录可以）。这不是代码问题；见 §1 的 `aclfix` 绕过方式，或在完整权限下拉跑。
 - `dist\` 中的 exe/安装包是上次构建的产物；源码或 `web/dist` 改动后不会自动更新。
 - 构建时如果 `dist\TelaDesktop\logs\*.log` 被运行中的实例占用，`Remove-Item` 会失败；先关闭应用。
