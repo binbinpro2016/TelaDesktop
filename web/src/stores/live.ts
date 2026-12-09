@@ -11,14 +11,31 @@ export interface LiveJobEvent {
   at: number;
 }
 
+/** One ``model.download.state`` SSE payload, already narrowed for the UI. */
+export interface LiveDownloadEvent {
+  modelId: string;
+  state: string;
+  pct: number | null;
+  message: string;
+  bytesDone: number;
+  totalBytes: number;
+  speedBps: number;
+  verified: string;
+  error: { code: string; message: string; detail?: string } | null;
+  at: number;
+}
+
 interface LiveState {
   connected: boolean;
   install: InstallState | null;
   lastEventAt: number | null;
   jobEvents: LiveJobEvent[];
+  /** Latest download event per model; the REST snapshot stays authoritative. */
+  downloadEvents: Record<string, LiveDownloadEvent>;
   setConnected: (value: boolean) => void;
   applyInstallEvent: (payload: Record<string, unknown>) => void;
   applyJobEvent: (name: string, payload: Record<string, unknown>) => void;
+  applyDownloadEvent: (payload: Record<string, unknown>) => void;
   setInstall: (state: InstallState | null) => void;
   reset: () => void;
 }
@@ -43,8 +60,30 @@ export const useLiveStore = create<LiveState>((set) => ({
   install: null,
   lastEventAt: null,
   jobEvents: [],
+  downloadEvents: {},
   setConnected: (value) => set({ connected: value }),
   setInstall: (state) => set({ install: state }),
+  applyDownloadEvent: (payload) =>
+    set((state) => {
+      const modelId = typeof payload.modelId === "string" ? payload.modelId : "";
+      if (!modelId) return { lastEventAt: Date.now() };
+      const event: LiveDownloadEvent = {
+        modelId,
+        state: typeof payload.state === "string" ? payload.state : "missing",
+        pct: typeof payload.pct === "number" ? payload.pct : null,
+        message: typeof payload.message === "string" ? payload.message : "",
+        bytesDone: typeof payload.bytesDone === "number" ? payload.bytesDone : 0,
+        totalBytes: typeof payload.totalBytes === "number" ? payload.totalBytes : 0,
+        speedBps: typeof payload.speedBps === "number" ? payload.speedBps : 0,
+        verified: typeof payload.verified === "string" ? payload.verified : "",
+        error: (payload.error as LiveDownloadEvent["error"]) ?? null,
+        at: Date.now(),
+      };
+      return {
+        lastEventAt: Date.now(),
+        downloadEvents: { ...state.downloadEvents, [modelId]: event },
+      };
+    }),
   applyJobEvent: (name, payload) =>
     set((state) => {
       const jobId = typeof payload.jobId === "string" ? payload.jobId : "";
@@ -94,7 +133,7 @@ export const useLiveStore = create<LiveState>((set) => ({
         },
       };
     }),
-  reset: () => set({ connected: false, install: null, lastEventAt: null, jobEvents: [] }),
+  reset: () => set({ connected: false, install: null, lastEventAt: null, jobEvents: [], downloadEvents: {} }),
 }));
 
 export function resolveInstall(

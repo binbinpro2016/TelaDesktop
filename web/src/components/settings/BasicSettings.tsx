@@ -361,7 +361,7 @@ export function AboutSettings({ bootstrap }: { bootstrap: Bootstrap }) {
               每个任务记录引擎版本、参数与命令行；作品库的「一键复现」可把参数还原回工作台。
             </AboutItem>
             <AboutItem icon={<Info size={16} />} title="引擎与模型分离">
-              应用只驱动引擎，不内置模型权重；模型文件由你自己的模型根提供；下载中心在后续里程碑提供。
+              应用只驱动引擎，不内置模型权重；模型文件由你自己的模型根提供，「资产」页的下载中心可从 Hugging Face 下载到该目录。
             </AboutItem>
             <AboutItem icon={<BadgeInfo size={16} />} title="第三方组件">
               tela（上游）、FFmpeg（LGPL 构建，仅用于缩略图与媒体探测）、React、FastAPI、pywebview。

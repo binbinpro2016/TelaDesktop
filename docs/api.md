@@ -186,6 +186,11 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 `issues` 每条包含 `level`（`block` / `warn` / `info`）、`rule`、`message`、定位字段与
 可选的 `fix`（一键修复）。
 
+`POST /api/validate` 额外返回 `downloads`（清单计划，M3）：`modelIds` 是当前 spec 需要的模型
+（每角色取一个候选，已选 checkpoint 视为满足），`missing` / `missingRequired` 列出磁盘上还没有的文件
+与体积。清单能提供的必填模型缺失时，对应的 `V22_MODEL_MISSING` 的 `fix` 变成
+`{ kind: "download", route: "#/assets/downloads" }`，工作台可以直接跳到下载中心。
+
 ---
 
 ## 5. 模型、草稿与素材
@@ -194,6 +199,11 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 | --- | --- | --- |
 | GET | `/api/models` | 模型目录扫描（缓存 10 秒），按角色分组；`root` 为主根，`roots` 是全部扫描根（主根 + 显式配置的只读 ComfyUI 目录），每个条目带 `root`、`isPrimary` 与 `engineResolvable`（后者为 `true` 才表示引擎真能打开：只有主根角色目录顶层的文件才算，扫描本身会递归）；DiT 条目另有 `engineLoadable`，`false` 表示不是 tela 可加载的格式（缺 `adaln_t_table` 或量化描述不兼容），`null` 表示头部读不出来 |
 | POST | `/api/models/scan` | 强制刷新扫描 |
+| GET | `/api/models/downloads` | 下载中心快照：清单、每个模型的状态、推荐包与当前进行中的 `active` |
+| POST | `/api/models/downloads` | 开始下载 `{ modelIds: string[] }` 或整包 `{ pack: "minimal" \| "standard" \| "nvfp4" }` |
+| POST | `/api/models/downloads/{id}/pause` | 暂停（保留 `.part` 以便续传） |
+| POST | `/api/models/downloads/{id}/cancel` | 取消（删除 `.part`） |
+| POST | `/api/models/downloads/cancel-all` | 取消全部进行中 / 排队的下载 |
 | GET | `/api/specs` | 草稿列表 |
 | GET | `/api/specs/{id}` | 读取草稿 |
 | PUT | `/api/specs/{id}` | 归一化后保存草稿：`{ spec, title }` |
@@ -204,6 +214,36 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 
 素材预览的白名单只放行三类路径：设置里的输出根 / 模型根 / 数据根、用户刚通过原生选择框
 选过的路径、已保存草稿引用的路径。其余返回 `403`。
+
+### 5.1 模型下载中心（M3）
+
+清单随应用分发在 `resources/models/manifest.json`（schema 1），条目字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 稳定 id（小写、数字、`.` `_` `-`），前端与 `active` 都用它 |
+| `role` / `target` | 角色：`diffusion` / `text_encoder` / `vae` / `lora` / `refmod`；`target` 是模型根下的落盘子目录 |
+| `repo` / `revision` / `file` | Hugging Face 仓库、revision（默认 `main`）与仓库内路径 |
+| `sizeBytes` | **近似**体积；真实大小以下载时的 `Content-Length` 为准 |
+| `sha256` | 可选；为空表示只校验大小与 ETag，结果里记为 `verified: "size"` |
+| `optional` / `packs` / `arch` / `license` / `homepage` | 可选标记、所属推荐包、适用架构、许可与仓库地址 |
+
+推荐包按显卡挑选（`recommended`）：Blackwell 且显存 ≥ 46 GB → `nvfp4`；≥ 16 GB → `standard`；
+其余 → `minimal`。`packs[]` 里每项带 `totalBytes` / `missingBytes` / `missingCount` / `complete`。
+
+`downloads.models[]` 的状态机：`missing` → `queued` → `running`（附带 `pct` / `bytesDone` /
+`totalBytes` / `speedBps`）→ `complete`（`verified` 为 `sha256` / `md5` / `size`），
+或 `paused` / `failed` / `cancelled`。本会话之外的已完成文件以 `complete`、未完成的以 `partial` 出现。
+
+行为约定：
+
+- 目标路径是 `<模型根>/<target>/<fileName>`；`.part` 与 `.part.json`（URL、ETag、总大小）放在
+  数据目录的 `downloads/` 下，**不进模型根**，避免半截文件被扫描成可用模型。
+- 续传发 `Range: bytes=<已下载>-`；服务器回 `200` 而不是 `206` 时清空重下。换镜像（只换 origin）
+  仍按同一 `/resolve/...` 尾巴续传；repo / revision 变了则丢弃 `.part`。
+- 网络中断 / 5xx 指数退避重试 3 次（2 s、4 s）；403 提示许可或令牌，404 提示镜像 / revision。
+- 并发 2 个文件；暂停保留已下载字节，恢复就是把同一个 `modelIds` 再 `POST` 一次。
+- 进度通过 SSE `model.download.state` 推送（同一模型 250 ms 节流）。
 
 ---
 
@@ -294,6 +334,7 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 | `job.failed` | 失败，带中文诊断 `error` |
 | `job.cancelled` | 取消完成 |
 | `job.deleted` | 任务记录被删除 |
+| `model.download.state` | 模型下载进度与状态（`modelId` / `state` / `pct` / `bytesDone` / `totalBytes` / `speedBps` / `verified` / `error`，同模型 250 ms 节流） |
 
 前端只在 `web/src/lib/useEvents.ts` 建一个 `EventSource`，由它把事件映射到 Zustand live
 store 与 TanStack Query 缓存；不要在多个组件里重复创建连接。

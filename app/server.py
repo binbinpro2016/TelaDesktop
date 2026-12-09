@@ -26,6 +26,7 @@ from . import __version__, instance, paths
 from .command import build_args, default_output_path, format_bat, format_ps1, preview_command
 from .config import SettingsStore
 from .dialogs import pick as pick_dialog
+from .downloads import DownloadServiceError, ModelDownloadService
 from .drafts import DraftError, DraftStore
 from .engine import EngineError, EngineManager
 from .events import EventBus
@@ -34,6 +35,7 @@ from .hardware import collect as collect_hardware
 from .jobs import JobError, JobStore
 from .library import LibraryStore
 from .media import MediaGuard, content_type, probe_asset
+from .modelplan import missing_for_spec
 from .models import ModelCatalog
 from .runner import JobRunner
 from .services import EngineService
@@ -152,6 +154,15 @@ class LibraryPatch(BaseModel):
     tags: list[str] | None = None
 
 
+class DownloadStartPayload(BaseModel):
+    modelIds: list[str] = Field(default_factory=list)
+    pack: str | None = None
+
+
+class DownloadActionPayload(BaseModel):
+    modelId: str
+
+
 # ----------------------------------------------------------------------
 # helpers
 # ----------------------------------------------------------------------
@@ -164,6 +175,14 @@ def _error_payload(code: str, message: str, detail: str = "", actions: list[dict
 
 def _status_for(code: str) -> int:
     if code in {"ENGINE_BUSY", "JOB_NOT_CANCELLABLE", "JOB_ALREADY_RUNNING", "JOB_ACTIVE", "LIBRARY_NO_SPEC"}:
+        return 409
+    if code in {"MODEL_IDS_EMPTY"}:
+        return 400
+    if code in {"MODEL_NOT_FOUND"}:
+        return 404
+    if code in {"MODEL_DOWNLOAD_PAUSED"}:
+        return 409
+    if code in {"MODEL_DOWNLOAD_CANCELLED"}:
         return 409
     if code in {
         "ENGINE_NOT_FOUND",
@@ -452,6 +471,17 @@ class AppContext:
             validation_context_provider=self._job_validation_context,
             prevent_sleep_provider=settings.prevent_sleep,
         )
+        # M3 download centre: resumable model downloads against the configured
+        # hub endpoint. Partial files live under the data root, never in the
+        # model tree, so a half-downloaded file can never be picked as a model.
+        self.downloads = ModelDownloadService(
+            bus=bus,
+            settings_provider=lambda: settings,
+                hardware_provider=self.hardware.get,
+            manifest_path=paths.models_manifest_path(),
+            incomplete_dir=paths.downloads_dir(),
+            concurrency=2,
+        )
         self.shutting_down = False
 
     # -- job runner wiring -----------------------------------------------
@@ -491,7 +521,22 @@ class AppContext:
             serve_running=False,
             output_dir=self.settings.output_dir(),
             doctor_models=self._doctor_models(refresh=False),
+            downloads=self._download_plan(None),
         )
+
+    def _download_plan(self, spec: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Manifest-based download plan for a spec, or ``None`` when unavailable.
+
+        Only used to turn "model missing" into a one-click download; a broken or
+        absent manifest must never block validation, so every failure is silent.
+        """
+        try:
+            manifest = self.downloads.manifest()
+        except Exception:  # pragma: no cover - manifest is static, but stay safe
+            return None
+        if spec is None:
+            spec = {"mode": "ref2va-swap"}
+        return missing_for_spec(spec, manifest, self.settings.models_dir())
 
     def _doctor_models(self, *, refresh: bool = True) -> dict[str, Any] | None:
         """Doctor's ``models`` block, or ``None`` when it is unavailable.
@@ -592,6 +637,9 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.on_event("shutdown")
     async def _stop_runner() -> None:
         await run_in_threadpool(lambda: ctx.runner.shutdown(timeout=10.0))
+        # Model downloads keep their .part files on disk, so stopping the
+        # workers is enough: the next launch offers to resume them.
+        ctx.downloads.close()
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -656,6 +704,12 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.exception_handler(JobError)
     async def job_error_handler(_request: Request, exc: JobError):
+        return JSONResponse(
+            _error_payload(exc.code, exc.message, exc.detail), status_code=_status_for(exc.code)
+        )
+
+    @app.exception_handler(DownloadServiceError)
+    async def download_error_handler(_request: Request, exc: DownloadServiceError):
         return JSONResponse(
             _error_payload(exc.code, exc.message, exc.detail), status_code=_status_for(exc.code)
         )
@@ -780,6 +834,7 @@ def create_app(ctx: AppContext) -> FastAPI:
                 "queue": True,
                 "library": True,
                 "models": True,
+                "downloads": True,
                 "serve": False,
                 "engineManagement": not ctx.external_engine,
             },
@@ -912,7 +967,7 @@ def create_app(ctx: AppContext) -> FastAPI:
     # ------------------------------------------------------------------
     # spec / validation / command / models
     # ------------------------------------------------------------------
-    async def _validation_context() -> ValidationContext:
+    async def _validation_context(spec: dict[str, Any] | None = None) -> ValidationContext:
         hardware = await run_in_threadpool(ctx.hardware.get)
         catalog = await run_in_threadpool(ctx.models.scan)
         capabilities = None
@@ -931,6 +986,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             serve_running=False,
             output_dir=ctx.settings.output_dir(),
             doctor_models=await run_in_threadpool(ctx._doctor_models),
+            downloads=ctx._download_plan(spec),
         )
 
     @app.get("/api/spec/modes")
@@ -954,19 +1010,22 @@ def create_app(ctx: AppContext) -> FastAPI:
     async def validate_endpoint(payload: SpecPayload) -> dict[str, Any]:
         raw = payload.spec if payload.spec else {"mode": payload.mode or "ref2va-swap"}
         spec, issues = prepare_spec(raw)
-        issues.extend(validate_spec(spec, await _validation_context()))
+        context = await _validation_context(spec)
+        issues.extend(validate_spec(spec, context))
         return {
             "spec": spec,
             "issues": issues,
             "summary": summarize(issues),
             "estimate": estimate_job(spec, vram_limit_mb=_vram_limit_mb(ctx)),
+            "downloads": context.downloads,
         }
 
     @app.post("/api/command/preview")
     async def command_preview(payload: PreviewPayload) -> dict[str, Any]:
         raw = payload.spec if payload.spec else {"mode": payload.mode or "ref2va-swap"}
         spec, issues = prepare_spec(raw)
-        issues.extend(validate_spec(spec, await _validation_context()))
+        context = await _validation_context(spec)
+        issues.extend(validate_spec(spec, context))
         preview = preview_command(spec, engine_exe=payload.engineExe or "tela.exe")
         return {
             "spec": spec,
@@ -1065,6 +1124,36 @@ def create_app(ctx: AppContext) -> FastAPI:
         # the model-dependent doctor verdict has to be recomputed too.
         await run_in_threadpool(ctx.doctor.invalidate)
         return {"models": await run_in_threadpool(ctx.models.scan, True)}
+
+    # ------------------------------------------------------------------
+    # model downloads (M3) — long transfers run on worker threads, the
+    # HTTP layer only exposes the supervisor's snapshot
+    # ------------------------------------------------------------------
+    @app.get("/api/models/downloads")
+    async def downloads_state() -> dict[str, Any]:
+        return {"downloads": await run_in_threadpool(ctx.downloads.status)}
+
+    @app.post("/api/models/downloads")
+    async def downloads_start(payload: DownloadStartPayload) -> dict[str, Any]:
+        model_ids = list(payload.modelIds or [])
+        if payload.pack:
+            pack = ctx.downloads.manifest().get("packs", {}).get(payload.pack)
+            if not pack:
+                raise DownloadServiceError("MODEL_NOT_FOUND", f"模型清单里没有 {payload.pack}", payload.pack)
+            model_ids = list(pack["modelIds"])
+        return {"downloads": await run_in_threadpool(ctx.downloads.start, model_ids)}
+
+    @app.post("/api/models/downloads/cancel-all")
+    async def downloads_cancel_all() -> dict[str, Any]:
+        return {"downloads": await run_in_threadpool(ctx.downloads.cancel_all)}
+
+    @app.post("/api/models/downloads/{model_id}/pause")
+    async def downloads_pause(model_id: str) -> dict[str, Any]:
+        return {"downloads": await run_in_threadpool(ctx.downloads.pause, model_id)}
+
+    @app.post("/api/models/downloads/{model_id}/cancel")
+    async def downloads_cancel(model_id: str) -> dict[str, Any]:
+        return {"downloads": await run_in_threadpool(ctx.downloads.cancel, model_id)}
 
     # ------------------------------------------------------------------
     # drafts / media

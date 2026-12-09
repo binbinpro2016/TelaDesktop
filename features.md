@@ -2,7 +2,7 @@
 
 > 项目代号：**Tela Desktop**（暂定名）
 > 基座：`../win-demo-app`（Windows 安装器 + PyInstaller onedir + tkinter + 硬件探测）
-> 上游引擎：[sfumato-ai/tela](https://github.com/sfumato-ai/tela) · 当前核对版本 `v0.4.34`（2026-12-06）
+> 上游引擎：[sfumato-ai/tela](https://github.com/sfumato-ai/tela) · 文档核对版本 `v0.4.34`（2026-12-06）；**真机验证以 `v0.4.27` 为准**（2026-12-08，见 AGENTS.md）
 > 文档版本：v0.1（功能梳理，待评审）· 编写日期：2026-12-06
 >
 > **2026-12-06 决策更新**：① 安装包内置构建时的最新稳定版 tela，设置页支持检查更新、切换版本，并保留最近一个备份用于回滚；② UI 采用 WebView2（不使用 tkinter）；③ 视频预览使用内嵌 WebView2 原生播放。架构与交互详见 [design.md](./design.md)。

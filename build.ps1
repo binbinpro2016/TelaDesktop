@@ -13,7 +13,7 @@ param(
     [switch]$SkipApp,
     [switch]$NoInstaller,
     [switch]$Clean,
-    [string]$Version = "0.3.2",
+    [string]$Version = "0.3.3",
     [string]$EngineDir = ""
 )
 

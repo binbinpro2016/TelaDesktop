@@ -249,7 +249,7 @@ export function PathsSettings({ bootstrap }: { bootstrap: Bootstrap }) {
           </CardBody>
           <CardFooter>
             <InlineAlert tone="info">
-              模型文件不随应用分发；扫描与分组见「资产」页；下载中心在后续里程碑提供。
+              模型文件不随应用分发；扫描与分组见「资产」页，缺失的模型可在该页的下载中心安装。
             </InlineAlert>
           </CardFooter>
         </Card>

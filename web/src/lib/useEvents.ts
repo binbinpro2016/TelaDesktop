@@ -152,6 +152,7 @@ export function useServerEvents(): void {
   const setConnected = useLiveStore.getState().setConnected;
   const applyInstallEvent = useLiveStore.getState().applyInstallEvent;
   const applyJobEvent = useLiveStore.getState().applyJobEvent;
+  const applyDownloadEvent = useLiveStore.getState().applyDownloadEvent;
 
   useEffect(() => {
     const source = new EventSource("/api/events");
@@ -244,6 +245,32 @@ export function useServerEvents(): void {
       }
     };
 
+    // -- download events -------------------------------------------------
+    const onDownload = (event: MessageEvent) => {
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = JSON.parse(event.data) as Record<string, unknown>;
+      } catch {
+        /* ignore malformed event */
+      }
+      applyDownloadEvent(payload);
+      // Terminal transitions change the asset list (a finished file becomes a
+      // selectable checkpoint), and failures are worth surfacing once.
+      const state = String(payload.state || "");
+      const label = String(payload.label || payload.modelId || "");
+      if (state === "complete") {
+        toast.success("模型下载完成", label || undefined);
+        void queryClient.invalidateQueries({ queryKey: ["models"] });
+        void queryClient.invalidateQueries({ queryKey: ["validate"] });
+        void queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+        void queryClient.invalidateQueries({ queryKey: ["downloads"] });
+      } else if (state === "failed") {
+        const error = payload.error as { message?: string } | null | undefined;
+        toast.error("模型下载失败", error?.message || label || undefined);
+        void queryClient.invalidateQueries({ queryKey: ["downloads"] });
+      }
+    };
+
     const jobEvents = ["job.created", "job.started", "job.log", "job.progress", "job.finished", "job.failed", "job.cancelled"];
     const listeners = jobEvents.map((name) => [name, jobHandler(name)] as const);
 
@@ -252,6 +279,7 @@ export function useServerEvents(): void {
     source.addEventListener("engine.install.finished", onFinished as EventListener);
     source.addEventListener("engine.install.failed", onFailed as EventListener);
     source.addEventListener("engine.install.cancelled", onCancelled as EventListener);
+    source.addEventListener("model.download.state", onDownload as EventListener);
     for (const [name, handler] of listeners) {
       source.addEventListener(name, handler as EventListener);
     }
@@ -262,6 +290,7 @@ export function useServerEvents(): void {
       source.removeEventListener("engine.install.finished", onFinished as EventListener);
       source.removeEventListener("engine.install.failed", onFailed as EventListener);
       source.removeEventListener("engine.install.cancelled", onCancelled as EventListener);
+      source.removeEventListener("model.download.state", onDownload as EventListener);
       for (const [name, handler] of listeners) {
         source.removeEventListener(name, handler as EventListener);
       }

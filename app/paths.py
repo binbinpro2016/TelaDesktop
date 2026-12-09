@@ -116,6 +116,23 @@ def jobs_dir() -> Path:
     return data_root() / "jobs"
 
 
+def downloads_dir() -> Path:
+    """Model download scratch: ``.part`` files and per-model download state.
+
+    Kept outside the model roots on purpose — a half-written file inside
+    ``diffusion_models`` would be picked up by the next scan as a model.
+    """
+    return data_root() / "downloads"
+
+
+def models_manifest_path() -> Path:
+    """Bundled model manifest (``resources/models/manifest.json``)."""
+    bundled = resource_root() / "resources" / "models" / "manifest.json"
+    if bundled.is_file():
+        return bundled
+    return app_dir() / "resources" / "models" / "manifest.json"
+
+
 def library_dir() -> Path:
     """作品库索引与缩略图缓存。"""
     return data_root() / "library"
@@ -176,6 +193,7 @@ def ensure_runtime_dirs() -> None:
         engine_staging_dir(),
         engine_trash_dir(),
         jobs_dir(),
+        downloads_dir(),
     ):
         p.mkdir(parents=True, exist_ok=True)
 

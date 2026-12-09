@@ -4,6 +4,7 @@ import type {
   Bootstrap,
   Capabilities,
   DoctorResult,
+  DownloadsState,
   Draft,
   DraftSummary,
   EngineCheck,
@@ -151,6 +152,22 @@ export const api = {
     }),
   models: () => request<{ models: ModelCatalog }>("/api/models"),
   modelsScan: () => request<{ models: ModelCatalog }>("/api/models/scan", { method: "POST" }),
+  downloads: () => request<{ downloads: DownloadsState }>("/api/models/downloads"),
+  startDownloads: (payload: { modelIds?: string[]; pack?: string }) =>
+    request<{ downloads: DownloadsState }>("/api/models/downloads", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  pauseDownload: (id: string) =>
+    request<{ downloads: DownloadsState }>(`/api/models/downloads/${encodeURIComponent(id)}/pause`, {
+      method: "POST",
+    }),
+  cancelDownload: (id: string) =>
+    request<{ downloads: DownloadsState }>(`/api/models/downloads/${encodeURIComponent(id)}/cancel`, {
+      method: "POST",
+    }),
+  cancelAllDownloads: () =>
+    request<{ downloads: DownloadsState }>("/api/models/downloads/cancel-all", { method: "POST" }),
   drafts: () => request<{ drafts: DraftSummary[] }>("/api/specs"),
   draft: (id: string) => request<{ draft: Draft }>(`/api/specs/${encodeURIComponent(id)}`),
   saveDraft: (id: string, spec: Spec, title = "") =>

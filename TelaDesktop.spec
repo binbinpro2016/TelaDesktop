@@ -20,6 +20,8 @@ webview_datas, webview_binaries, webview_hidden = collect_all("webview")
 
 datas = [
     (str(DIST), "web/dist"),
+    # Model download manifest, read by app/paths.models_manifest_path().
+    (str(ROOT / "resources" / "models" / "manifest.json"), "resources/models"),
     *webview_datas,
 ]
 

@@ -345,6 +345,25 @@ export interface SpecValidation {
   issues: SpecIssue[];
   summary: SpecSummary;
   estimate?: SpecEstimate;
+  /** Manifest plan: which models this spec needs and which are absent (M3). */
+  downloads?: DownloadPlan | null;
+}
+
+export interface DownloadPlanItem {
+  id: string;
+  label: string;
+  role: string;
+  fileName: string;
+  sizeBytes: number;
+  path: string;
+  optional: boolean;
+}
+
+export interface DownloadPlan {
+  modelIds: string[];
+  missing: DownloadPlanItem[];
+  missingBytes: number;
+  missingRequired: DownloadPlanItem[];
 }
 
 export interface CommandPreview {
@@ -404,6 +423,90 @@ export interface DraftSummary {
   updatedAt: string;
   createdAt: string;
   sizeBytes: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* download centre (M3)                                               */
+/* ------------------------------------------------------------------ */
+export type DownloadState =
+  | "missing"
+  | "partial"
+  | "queued"
+  | "running"
+  | "paused"
+  | "failed"
+  | "cancelled"
+  | "complete";
+
+export interface DownloadModel {
+  id: string;
+  role: string;
+  label: string;
+  repo: string;
+  revision: string;
+  file: string;
+  fileName: string;
+  /** Role directory under the model root the file lands in. */
+  target: string;
+  sizeBytes: number;
+  precision: string;
+  quantHint: Record<string, string>;
+  arch: string[];
+  modes: string[];
+  packs: string[];
+  optional: boolean;
+  license: string;
+  homepage: string;
+  hasSha256: boolean;
+  /** Absolute destination path (role dir + file name). */
+  path: string;
+  /** ``.part`` file when a transfer is resumable. */
+  partialPath: string;
+  state: DownloadState;
+  pct: number | null;
+  message: string;
+  bytesDone: number;
+  totalBytes: number;
+  speedBps: number;
+  /** ``sha256`` / ``md5`` / ``size`` once complete; empty otherwise. */
+  verified: string;
+  error:
+    | { code: string; message: string; detail?: string }
+    | null;
+}
+
+export interface DownloadPack {
+  id: string;
+  label: string;
+  summary: string;
+  requiresArch: string[];
+  modelIds: string[];
+  totalBytes: number;
+  missingBytes: number;
+  missingCount: number;
+  complete: boolean;
+}
+
+/** One model the current spec needs (from ``/api/validate``'s ``downloads``). */
+export type DownloadRequirement = DownloadPlanItem;
+
+export interface DownloadsState {
+  manifest: { schema: number; revision: string; note: string; error: { message: string; detail: string } | null };
+  root: string;
+  endpoint: string;
+  concurrency: number;
+  models: DownloadModel[];
+  packs: DownloadPack[];
+  recommended: {
+    packId: string;
+    label: string;
+    summary: string;
+    totalBytes: number;
+    modelIds: string[];
+    vramTotalMb: number | null;
+    arch: string;
+  };
+  active: string[];
 }
 
 export interface Draft {

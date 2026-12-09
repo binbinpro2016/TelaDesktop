@@ -56,6 +56,10 @@ class ValidationContext:
     # filename* from a *missing role*. The catalog cannot: it lists whatever is
     # there, and a file named differently still looks like a present role.
     doctor_models: dict[str, Any] | None = None
+    # Manifest-driven download plan (M3): which needed models are absent. A
+    # missing *required* model offers a one-click download instead of sending the
+    # user hunting for a file name.
+    downloads: dict[str, Any] | None = None
 
 
 def _add(
@@ -68,8 +72,10 @@ def _add(
     field: str = "",
     hint: str = "",
     fix: dict[str, Any] | None = None,
-) -> None:
-    issues.append(make_issue(code, rule, level, message, field=field, hint=hint, fix=fix))
+) -> dict[str, Any]:
+    issue = make_issue(code, rule, level, message, field=field, hint=hint, fix=fix)
+    issues.append(issue)
+    return issue
 
 
 def _dedupe(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -544,6 +550,7 @@ def _rule_models(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict
     meta = MODE_META.get(mode)
     # Unknown modes stay conservative; refmod/quantize have no render checkpoint.
     requires = set(meta["requires"]) if meta else {"checkpoint"}
+    listed: list[dict[str, Any]] = []
     for item in missing_models(spec, ctx.models):
         if item["field"] == "model.checkpoint" and "checkpoint" not in requires:
             continue
@@ -551,35 +558,55 @@ def _rule_models(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict
             # The file exists in some scanned root, but the value is a bare or
             # root-relative name the engine cannot reach (no recursion, no
             # cross-root lookup). Re-picking writes an absolute path instead.
+            listed.append(
+                _add(
+                    issues,
+                    "V22_MODEL_UNRESOLVABLE",
+                    22,
+                    "block",
+                    f"引擎无法定位模型：{item['label'] or item['value']}",
+                    field=item["field"],
+                    hint="这个文件不在模型根的角色目录顶层，引擎不会递归查找。请在下拉框里重新选择一次（会写入绝对路径）。",
+                    fix={
+                        "kind": "openSettings",
+                        "label": "打开模型路径设置",
+                        "route": "#/settings/paths",
+                    },
+                )
+            )
+            continue
+        listed.append(
             _add(
                 issues,
-                "V22_MODEL_UNRESOLVABLE",
+                "V22_MODEL_MISSING",
                 22,
                 "block",
-                f"引擎无法定位模型：{item['label'] or item['value']}",
+                f"缺少模型文件：{item['label'] or item['value']}",
                 field=item["field"],
-                hint="这个文件不在模型根的角色目录顶层，引擎不会递归查找。请在下拉框里重新选择一次（会写入绝对路径）。",
+                hint=f"角色：{item['role']}",
                 fix={
                     "kind": "openSettings",
                     "label": "打开模型路径设置",
                     "route": "#/settings/paths",
                 },
             )
-            continue
-        _add(
-            issues,
-            "V22_MODEL_MISSING",
-            22,
-            "block",
-            f"缺少模型文件：{item['label'] or item['value']}",
-            field=item["field"],
-            hint=f"角色：{item['role']}",
-            fix={
-                "kind": "openSettings",
-                "label": "打开模型路径设置",
-                "route": "#/settings/paths",
-            },
         )
+    # Turn the blocking list into a download offer when the manifest knows the
+    # file: one click covers every missing required model of this spec.
+    plan = ctx.downloads or {}
+    missing_required = list(plan.get("missingRequired") or [])
+    if missing_required and listed:
+        names = "、".join(str(item.get("label") or item.get("id")) for item in missing_required[:3])
+        more = f" 等 {len(missing_required)} 个文件" if len(missing_required) > 3 else ""
+        for issue in listed:
+            if issue.get("code") != "V22_MODEL_MISSING":
+                continue
+            issue["hint"] = f"{issue.get('hint') or ''} · 可在下载中心安装：{names}{more}"
+            issue["fix"] = {
+                "kind": "download",
+                "label": "去下载",
+                "route": "#/assets/downloads",
+            }
     if "checkpoint" in requires:
         _rule_primary_root_roles(ctx, issues)
         _rule_checkpoint_loadable(spec, ctx, issues)

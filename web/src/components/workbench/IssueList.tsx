@@ -52,7 +52,9 @@ export function IssueList({
     <ul className={clsx("issue-list", compact && "is-compact")}>
       {ordered.map((issue) => {
         const autoFixable = isAutoFixable(issue);
-        const needsRoute = issue.fix && (issue.fix.kind === "openSettings" || issue.fix.kind === "switchMode");
+        const needsRoute =
+          issue.fix &&
+          (issue.fix.kind === "openSettings" || issue.fix.kind === "switchMode" || issue.fix.kind === "download");
         return (
           <li key={`${issue.code}-${issue.field ?? ""}-${issue.message}`} className={clsx("issue-row", `is-${issue.level}`)}>
             <span className="issue-level" aria-label={LEVEL_LABEL[issue.level]}>

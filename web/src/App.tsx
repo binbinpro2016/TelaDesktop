@@ -133,7 +133,15 @@ export default function App() {
       case "library":
         return <LibraryPage key={route.itemId} initialItemId={route.itemId} onNavigate={navigate} />;
       case "assets":
-        return <AssetsPage bootstrap={bootstrap} onNavigate={navigate} />;
+        // `#/assets/downloads` is the same page with the download centre open.
+        return (
+          <AssetsPage
+            key={route.key}
+            bootstrap={bootstrap}
+            onNavigate={navigate}
+            initialDownloads={route.key === "downloads"}
+          />
+        );
       case "settings":
         return <SettingsPage tab={route.tab} bootstrap={bootstrap} onNavigate={navigate} />;
       case "soon":

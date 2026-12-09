@@ -1,3 +1,3 @@
 """Tela Desktop — Windows desktop workbench for the tela engine."""
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"

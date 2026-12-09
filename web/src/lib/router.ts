@@ -5,7 +5,8 @@ export type Route =
   | { name: "generate" }
   | { name: "queue"; jobId: string }
   | { name: "library"; itemId: string }
-  | { name: "assets" }
+  /** Assets page; `key === "downloads"` opens with the download centre focused. */
+  | { name: "assets"; key: string }
   | { name: "settings"; tab: string }
   | { name: "soon"; key: string }
   | { name: "notfound"; hash: string };
@@ -17,7 +18,7 @@ export function parseHash(hash: string): Route {
   if (parts[0] === "generate") return { name: "generate" };
   if (parts[0] === "queue") return { name: "queue", jobId: parts[1] || "" };
   if (parts[0] === "library") return { name: "library", itemId: parts[1] || "" };
-  if (parts[0] === "assets") return { name: "assets" };
+  if (parts[0] === "assets") return { name: "assets", key: parts[1] || "" };
   if (parts[0] === "settings") return { name: "settings", tab: parts[1] || "general" };
   if (parts[0] === "soon") return { name: "soon", key: parts[1] || "generate" };
   return { name: "notfound", hash: clean };
@@ -50,6 +51,9 @@ export function useRoute(): { route: Route; navigate: (hash: string) => void } {
 export function settingsHash(tab: string): string {
   return tab === "general" ? "#/settings" : `#/settings/${tab}`;
 }
+
+/** Assets page with the download centre focused (`#/assets/downloads`). */
+export const ASSETS_DOWNLOADS_HASH = "#/assets/downloads";
 
 /* ------------------------------------------------------------------ */
 /* last visited page (ui.startPage === "last")                        */

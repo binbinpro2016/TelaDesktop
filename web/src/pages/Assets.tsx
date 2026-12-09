@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Boxes, Copy, FolderOpen, FolderSearch, RefreshCw, TriangleAlert } from "lucide-react";
-import { useMemo } from "react";
+import { Boxes, CloudDownload, Copy, FolderOpen, FolderSearch, RefreshCw, TriangleAlert } from "lucide-react";
+import { useMemo, useState } from "react";
 import { api, ApiError } from "../lib/api";
 import type { Bootstrap, ModelEntry } from "../lib/types";
 import { settingsHash } from "../lib/router";
 import { toast } from "../stores/toasts";
 import { bytes, dateTime } from "../lib/format";
+import { DownloadCenter } from "../components/assets/DownloadCenter";
 import {
   Badge,
   Button,
@@ -22,19 +23,37 @@ import {
 
 const ROLE_ORDER = ["diffusion", "text_encoder", "vae", "lora", "refmod"];
 const CRITICAL_ROLES = ["diffusion", "vae"];
+// What a first render needs; the manifest plan for it drives the download hint.
+const defaultSpecSnapshot = { mode: "ref2va-swap" };
 
 export function AssetsPage({
   bootstrap,
   onNavigate,
+  initialDownloads = false,
 }: {
   bootstrap: Bootstrap;
   onNavigate: (hash: string) => void;
+  /** `#/assets/downloads` opens with the download centre expanded. */
+  initialDownloads?: boolean;
 }) {
-  usePageMeta("模型资产", "扫描模型根，按角色查看文件与精度");
+  usePageMeta("模型资产", "扫描模型根，按角色查看文件，或下载缺失的模型");
   const queryClient = useQueryClient();
+  const [showDownloads, setShowDownloads] = useState(initialDownloads);
 
   const modelsQuery = useQuery({ queryKey: ["models"], queryFn: api.models, staleTime: 10_000 });
   const catalog = modelsQuery.data?.models;
+
+  // The backend's manifest plan for the default spec tells the download centre
+  // what a first render needs. It is only consulted when the catalog is empty,
+  // so the table itself stays catalog-driven and never invents rows.
+  const planQuery = useQuery({
+    queryKey: ["assets-plan"],
+    queryFn: () => api.validate(defaultSpecSnapshot as never),
+    staleTime: 30_000,
+    retry: 0,
+    enabled: !catalog || catalog.count === 0,
+  });
+  const missingPlan = planQuery.data?.downloads?.missingRequired ?? [];
 
   const rescan = useMutation({
     mutationFn: () => api.modelsScan(),
@@ -95,6 +114,13 @@ export function AssetsPage({
         </div>
         <div className="row gap-2">
           <Button
+            variant={showDownloads ? "secondary" : "primary"}
+            icon={<CloudDownload size={14} />}
+            onClick={() => setShowDownloads((value) => !value)}
+          >
+            {showDownloads ? "收起下载中心" : "下载中心"}
+          </Button>
+          <Button
             variant="secondary"
             icon={rescan.isPending ? <Spinner size={14} /> : <RefreshCw size={14} />}
             onClick={() => rescan.mutate()}
@@ -121,9 +147,14 @@ export function AssetsPage({
           tone="danger"
           title="模型根不存在"
           actions={
-            <Button size="sm" variant="secondary" onClick={() => onNavigate(settingsHash("paths"))}>
-              去设置
-            </Button>
+            <div className="row gap-2">
+              <Button size="sm" variant="secondary" onClick={() => onNavigate(settingsHash("paths"))}>
+                去设置
+              </Button>
+              <Button size="sm" variant="primary" onClick={() => setShowDownloads(true)}>
+                打开下载中心
+              </Button>
+            </div>
           }
         >
           <span className="mono">{catalog.root}</span> 不是有效目录，工作台里不会有可选的 checkpoint。
@@ -131,8 +162,16 @@ export function AssetsPage({
       )}
 
       {catalog?.exists && catalog.count === 0 && (
-        <InlineAlert tone="warn" title="模型根里没有模型文件">
-          把 DiT / VAE / LoRA 放进对应子目录后点「重新扫描」。下载中心在后续里程碑提供。
+        <InlineAlert
+          tone="warn"
+          title="模型根里没有模型文件"
+          actions={
+            <Button size="sm" variant="primary" onClick={() => setShowDownloads(true)}>
+              下载模型
+            </Button>
+          }
+        >
+          在「下载中心」选择推荐方案：下载完成后会自动出现在这里，也可以自己把文件放进对应角色目录。
         </InlineAlert>
       )}
 
@@ -140,6 +179,13 @@ export function AssetsPage({
         <InlineAlert tone="warn" title={`缺少关键角色：${emptyCritical.join("、")}`}>
           生成至少需要 DiT（diffusion_models）与 VAE；缺失时校验会给出阻断项。
         </InlineAlert>
+      )}
+
+      {showDownloads && (
+        <DownloadCenter
+          onNavigate={onNavigate}
+          focus={missingPlan.length ? missingPlan.map((item) => item.id) : undefined}
+        />
       )}
 
       {modelsQuery.isLoading ? (
@@ -150,10 +196,10 @@ export function AssetsPage({
         <EmptyState
           icon={<Boxes size={26} />}
           title="还没有模型"
-          description="模型根按角色分子目录：diffusion_models / text_encoders / vae / loras / refmods。放好文件后重新扫描即可在工作台选用。"
+          description="模型根按角色分子目录：diffusion_models / text_encoders / vae / loras / refmods。用下载中心装好推荐方案，或自己放好文件后重新扫描。"
           actions={
-            <Button variant="primary" onClick={() => onNavigate(settingsHash("paths"))}>
-              设置模型根
+            <Button variant="primary" onClick={() => setShowDownloads(true)}>
+              下载模型
             </Button>
           }
         />
@@ -257,7 +303,9 @@ export function AssetsPage({
         </CardBody>
         <CardFooter>
           <TriangleAlert size={13} className="muted" />
-          <span className="muted small">模型文件不随应用分发；下载器与断点续传在后续里程碑提供。</span>
+          <span className="muted small">
+            模型文件不随应用分发；下载中心会把文件放进上面列出的角色目录，未完成的 `.part` 留在数据目录。
+          </span>
         </CardFooter>
       </Card>
     </div>

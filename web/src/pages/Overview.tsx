@@ -133,7 +133,7 @@ export function OverviewPage({
           )}
           <div className="readiness-hint">
             <Sparkles size={14} />
-            <span>生成、队列、作品库与资产扫描均已可用 · 模型下载在后续里程碑提供</span>
+            <span>生成、队列、作品库、资产扫描与模型下载均已可用</span>
           </div>
         </div>
         <div className="readiness-actions">
@@ -361,20 +361,18 @@ export function OverviewPage({
                         if (!models?.textEncoder) missing.push("文本编码器");
                         const what = missing.length ? missing.join(" / ") : "模型";
                         return models?.dir
-                          ? `模型根 ${models.dir} 里还没有${what}；可在「资产」页查看扫描结果（下载器在后续里程碑提供）`
-                          : "尚未检测到模型；可在「资产」页查看扫描结果（下载器在后续里程碑提供）";
-                      })()
+                          ? `模型根 ${models.dir} 里还没有${what}；可在「资产」页的下载中心下载`
+                          : "尚未检测到模型；可在「资产」页的下载中心下载";
+                    })()
                 }
                 action={
-                  modelsReady ? (
-                    <Button size="sm" variant="ghost" onClick={() => onNavigate("#/assets")}>
-                      查看
-                    </Button>
-                  ) : (
-                    <Button size="sm" variant="ghost" onClick={() => onNavigate("#/assets")}>
-                      去资产
-                    </Button>
-                  )
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => onNavigate(modelsReady ? "#/assets" : "#/assets/downloads")}
+                  >
+                    {modelsReady ? "查看" : "去下载"}
+                  </Button>
                 }
               />
               <ChecklistItem
@@ -446,8 +444,8 @@ export function OverviewPage({
       </div>
 
       <InlineAlert tone="info" title="当前能力">
-        WebView2 桌面外壳、本地 API/SSE、硬件与 doctor 检测、引擎管理，以及生成工作台、任务队列与作品库均已可用。
-        模型下载中心已排入后续里程碑。
+        WebView2 桌面外壳、本地 API/SSE、硬件与 doctor 检测、引擎管理，以及生成工作台、任务队列、作品库与模型下载中心均已可用。
+        以下仍在后续里程碑：`tela serve` 控制台、专业工具页（故事板 / 局部重绘 / RefMod / 量化）与代码签名。
       </InlineAlert>
     </div>
   );

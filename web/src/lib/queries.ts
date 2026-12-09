@@ -117,6 +117,20 @@ export function useJob(id: string | null) {
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* downloads (M3)                                                     */
+/* ------------------------------------------------------------------ */
+export function useDownloads() {
+  return useQuery({
+    queryKey: ["downloads"],
+    queryFn: api.downloads,
+    staleTime: 1_000,
+    // SSE patches progress, but a dropped event must not pin a bar: poll while
+    // anything is queued or running.
+    refetchInterval: (query) => ((query.state.data?.downloads.active ?? []).length ? 2_500 : 20_000),
+  });
+}
+
 export function useJobLogs(id: string | null, after = 0) {
   return useQuery({
     queryKey: ["job-logs", id, after],

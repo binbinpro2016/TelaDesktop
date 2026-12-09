@@ -94,6 +94,10 @@ python -m pytest -q
   路径白名单；files API 的 Range 206、缩略图缓存命中、非图片 415、越权 403。
 - **M2 增量**：显存 / 耗时预估的单调性与上限分级、批量 seed 的序列与上限夹取、
   引擎互斥 5 个端点全部 409、阻止休眠、keepZip、脚本导出。
+- **M3 增量（下载中心）**：清单解析与非法条目拒绝、推荐包阈值、下载后 MD5（ETag）与
+  SHA256 校验、Range 续传、镜像切换仍续传、revision 变更重新开始、服务器忽略 Range 时清空重下、
+  4xx 不重试、断网重试、暂停保留字节、取消删除 `.part`、已存在不再下载、目标不可写提前失败，
+  以及下载 API 的形状、整包下载、排队取消、404 / 400。
 
 改前端后至少运行：
 
@@ -156,6 +160,9 @@ app/                 FastAPI 后端、引擎管理、任务运行器、窗口/�
   validate.py        27 条硬约束规则、Issue 分级与修复建议
   command.py         Spec → tela argv、命令预览与 .ps1/.bat 格式化
   models.py          模型根扫描、角色分组、精度推断、缺失检测
+  manifest.py        模型下载清单（resources/models/manifest.json）解析、URL 与推荐包
+  downloader.py      单文件断点续传（.part / .part.json、Range、ETag / SHA256、重试）
+  downloads.py       下载中心服务：并发 2 的队列、暂停 / 继续 / 取消、SSE 事件
   engine.py          引擎发现/下载/校验/解压/落位/激活/回滚/删除/doctor
   runner.py          串行 JobRunner：子进程 + Job Object、日志流、进度、取消
   jobs.py            任务索引（SQLite）+ job.json 快照 + run.log + 启动恢复
@@ -184,7 +191,7 @@ main.py              PyInstaller 入口（窗口版异常落盘）
 | `#/generate` | 生成工作台 |
 | `#/queue`、`#/queue/<jobId>` | 任务队列 |
 | `#/library`、`#/library/<itemId>` | 作品库 |
-| `#/assets` | 模型资产 |
+| `#/assets`、`#/assets/downloads` | 模型资产（后者展开下载中心） |
 | `#/settings`、`#/settings/<tab>` | 设置（`general` / `paths` / `engine` / `appearance` / `diagnostics` / `about`） |
 | `#/soon/<key>` | 尚未实现功能的占位页（`tools`、`serve`） |
 
@@ -208,7 +215,12 @@ jobs\                任务快照与索引
           run.log    stdout + stderr 合并日志
           assets\    prompt.txt、prompt-neg.txt
 library\             作品库索引与缩略图缓存
+downloads\           模型下载的 .part / .part.json / .state.json（不进模型根）
 ```
+
+内置的模型下载清单随应用分发在 `resources\models\manifest.json`（`_internal\resources\models\`），
+记录每个模型的仓库、仓库内路径、目标角色目录与可选 SHA256；下载落盘到
+`<模型根>\<角色目录>\`，未完成的 `.part` 留在 `downloads\`，所以半截文件不会被扫描成可用模型。
 
 模型、输出、缓存默认位于用户目录（`~/.tela/models`、`~/.cache/h3`、
 `~/tela-output`），可通过 `TELA_MODELS`、`TELA_CACHE`、`TELA_OUTPUT_DIR` 覆盖。
@@ -260,8 +272,10 @@ library\             作品库索引与缩略图缓存
 | ✅ | 空角色与关键缺失提示、定位文件、复制路径、重新扫描 |
 | ✅ | ComfyUI 目录复用：DiT / LoRA 并入下拉并标记「外部目录」，以绝对路径传给引擎 |
 | ✅ | 入队前拦截引擎取不到的模型：缺文件、相对路径越界、只存在于外部目录、文件名不匹配 |
-| 🚧 | 下载中心：模型下载、断点续传、SHA256、镜像切换、离线导入 |
-| 🚧 | 推荐方案包（极简 / 标准 / 全能 / Blackwell NVFP4）与手动导入 |
+| ✅ | 下载中心：清单驱动的模型下载、整文件断点续传、`Content-Length` / ETag / 可选 SHA256 校验、2 文件并发、暂停 / 继续 / 取消、自动重试、官方与 hf-mirror 镜像切换 |
+| ✅ | 推荐方案包：按显存与架构自动推荐极简 / 标准 / Blackwell NVFP4 包，一键补齐缺的文件 |
+| ✅ | 入队前提示缺模型：`/api/validate` 附带清单计划，工作台「去下载」直连下载中心 |
+| 🚧 | 离线 zip 导入与每文件多连接分段下载 |
 | 🚧 | LoRA 管理、缓存管理、存储体检 |
 
 ### 生成工作台
@@ -376,7 +390,8 @@ Tela Desktop 是一个仍在快速成型的个人项目，欢迎任何人参与�
 
 - **不支持硬件的验证**：启动阻断逻辑已经写好，但开发者手上只有 RTX 5090，
   RTX 20 系 / A100 / H100 等未验证机型的真实表现需要有人帮忙跑一遍。
-- **下载中心**（计划中）：模型下载、断点续传、SHA256、镜像切换、离线导入。
+- **下载中心的边界**：已支持清单驱动下载、整文件断点续传、镜像切换与校验，仍缺离线 zip
+  导入与每文件多连接分段下载；欢迎补这两块，或用真实的大文件验证极端网络下的续传。
 - **本地 LLM 提示词助手**（计划中）：集成 llama.cpp，做提示词优化 / 扩写。
   这里要重点处理与渲染任务的显存竞争。
 - **专业工具页**：RefMod 向导、故事板镜头编辑器、局部重绘 / FaceFix 遮罩、

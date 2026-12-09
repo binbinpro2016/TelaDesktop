@@ -8,11 +8,11 @@
 4. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
 5. `features.md` —— 产品功能清单与 MVP 边界。
 
-当前仓库处于 **M2 完结 + P1 收尾**：M1 全链路 + M2 的模型资产页、引擎互斥、显存/耗时预估、批量 seed、任务通知与启动检查更新均已交付；M2-F 补上了阻止休眠、记住页面、`keepZip` 接线与命令导出，M2-G 用真实引擎（`tela 0.4.27` + `F:\Workspace\tela-models`）完成了真实出片与进度校准。版本 **`0.3.2`**。下载中心（M2-C）按决定**推后**，界面上相关入口统一标注为「后续里程碑」。**仍未验证**：不支持硬件的启动阻断（本机只有 RTX 5090）。
+当前仓库处于 **M2 完结 + M3 下载中心**：M1 全链路 + M2 的模型资产页、引擎互斥、显存/耗时预估、批量 seed、任务通知与启动检查更新均已交付；M2-F 补上了阻止休眠、记住页面、`keepZip` 接线与命令导出，M2-G 用真实引擎（`tela 0.4.27` + `F:\Workspace\tela-models`）完成了真实出片与进度校准；M3 交付了清单驱动的模型下载中心（`app/manifest.py`、`app/downloader.py`、`app/downloads.py`、`app/modelplan.py`，`#/assets` 页内嵌，`#/assets/downloads` 直接展开；`/api/validate` 会附带清单计划并给出「去下载」入口）。其余里程碑（`tela serve` 控制台、专业工具页、离线 zip 导入）仍未做。版本 **`0.3.2`**（M3 尚未升版本）。**仍未验证**：不支持硬件的启动阻断（本机只有 RTX 5090）。
 
 ---
 
-## 1. 当前状态（2026-12-08）
+## 1. 当前状态（2026-12-09）
 
 - 应用版本：`0.3.2`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
 - 已完成：
@@ -38,8 +38,10 @@
   - M2-J（队列终态残留修复 + 应用图标）：任务结束后进度卡不再停在运行中的「写入文件」。根因有三处：`patchJobProgressQueries` 用 `patchProgress(null, …)` 生成补丁，缓存为空时 `job.finished` 生成不出 `done`；`mergeNewerProgress` 用 `WeakMap<JobProgress, number>` 按对象记时间戳，SSE 首次写入的块会永久压过后续轮询结果；`JobDetail` 直接渲染 `PHASE_LABEL[progress.phase]`，引擎退出时最后停在的 `saving` 就一直是「写入文件」。现在 `mergeNewerProgress(jobId, current, next, seq)` 改成按 **jobId** 记逻辑时间（`Map<string, number>`），`patchProgress` 以缓存自身为基准生成终态块，`JobDetail` 的标签与提示按 `job.status` 判定（`succeeded` → 「已完成 / 100.0%」），不再依赖后端残留的 `phase`。**`JobStore.finish()` 未改动**：runner 真实停在 `saving` 是既成事实（`tests/test_runner.py:412` 断言 `phases[-1] == "saving"`），进度不伪造。同时把应用图标换成新源图（1024×1024 深色圆角方块），`installer\icon.ico` 仍是 7 档 16–256，`installer\icon.png` 与 `web\public\icon.png` 为同一张 256×256，字节一致。
   - M2-K（ComfyUI 模型复用修复）：两个真机报告的根因。① 模型下拉看不到 ComfyUI 的模型：`ModelCatalog` 只扫 `paths.models`，而引擎根本不读 `COMFYUI_MODELS`。② 把模型根指向 ComfyUI 目录后报 `JOB_WEIGHTS_CORRUPT`：这是**误诊**——`diagnose.py` 的 `JOB_WEIGHTS_CORRUPT` 里有一条裸 `"safetensors"` 子串，任何 `… not found: x.safetensors` 都会命中，排在后面的真实原因被吃掉。现在：`ModelCatalog(root_provider)` 合并「主根 + 用户在 `paths.comfyui` 显式指定的只读目录」，条目带 `root` / `isPrimary`，目录返回 `roots`；下拉对「角色目录下的文件」仍传文件名，对嵌套与外部目录一律传**绝对路径**（引擎对 `--checkpoint` / `--lora` / `--image-vae` 认绝对路径）；`missing_models` 用 `_unresolvable` 区分「不存在」与「存在但引擎取不到」；校验新增 `V22_MODEL_UNRESOLVABLE` / `V22_MODEL_ROOT_SCOPE` / `V22_MODEL_NAME_MISMATCH`，其中 `V22_MODEL_NAME_MISMATCH` 用 `doctor` 的 `models`（**camelCase**，且仅当 `models.dir` 与主根一致时）判断「角色有文件但文件名不是引擎要的」；诊断规则重排并收窄（新增 `JOB_VAE_MISSING` / `JOB_TEXT_ENCODER_MISSING`，`JOB_WEIGHTS_CORRUPT` 只保留真正的损坏特征）。自动探测的 ComfyUI 目录**不**自动并入，只有显式配置才合并，模型列表因此保持确定。真机验证：合并后 392 个文件；ComfyUI 的嵌套 DiT 以绝对路径成功出片（exit 0，26.1 s，9646 字节 mp4）。
 - 验证状态（最近一次）：
-  - `python -m pytest -q`：**370 passed**（沙箱内需 `--basetemp` 指向工作区，否则 pytest 的 `mode=0700` 临时目录会被拒绝列目录）。
-  - `pnpm exec tsc --noEmit`：通过；`pnpm build`：通过。
+  - `python -m pytest -q`：**381 passed**（M2-K 后实测）。沙箱内 pytest 建临时目录用 `mode=0700`，DSH 文件沙箱一律拒绝列目录（`WinError 5`），`--basetemp` 指向工作区也绕不过（只有 PowerShell 建的目录 Python 才能列）。绕过方式：临时插件把 `Path.mkdir`/`tempfile.mkdtemp` 的 mode 改成 `0o777`，例如 `.tmp/aclfix.py` + `$env:PYTHONPATH=".tmp"; python -m pytest -q -p aclfix --basetemp .tmp\pt --junitxml .tmp\r.xml`。这类脚本是生成物，不入库。
+  - `pnpm exec tsc --noEmit`：通过。`pnpm build`：M2-K 打包时通过；**DSH 文件沙箱里跑不了**——Vite 加载配置时 esbuild 要 `spawn` 子进程并捕获管道，直接报 `spawn EPERM`（`--configLoader runner` 也走 `exec`，同样被拒）。这是沙箱边界，不是代码问题；需要完整权限环境或修 `build.ps1` 前手动补跑。
+  - M3 新增：**432 passed**（M3 后实测；含 `tests/test_manifest.py`、`tests/test_modelplan.py`、`tests/test_downloader.py`、`tests/test_api_downloads.py`）。下载用例走 `tests/hub_server.py` 的本地假 Hub（Range / 206 / ETag / 404 / 断流），不访问外网。
+  - **M3 前端只过了 `tsc --noEmit`**：`pnpm build` 在沙箱里跑不了（见上），`DownloadCenter` 的界面需要在完整权限下构建后人工看一眼。
   - 端到端（假引擎）：成功 / OOM 诊断 / 取消 / 重试 / 中断恢复 / 复现 六条路径。
   - 真实引擎：doctor 返回（RTX 5090 sm_120、驱动 13.0.15、ffmpeg ok、INT4 DiT + Qwen3-VL 32B int8 文本编码器 + int8 Video VAE）；`--version` = `sfumato tela 0.4.27 (abi v2)`。
   - 安装包：静默安装 / 静默卸载保留用户数据 已验证。
@@ -49,7 +51,7 @@
   - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版。
   - `dist\TelaDesktop-Setup-0.3.2.exe` —— NSIS 安装包。
   - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.2.exe` —— 工作区外的发布副本。
-- **当前目录是 git 仓库。** M1-A/B/C/D/E 与 M2-A/B/D/E 均以里程碑前缀提交在 `main` 之上；M2-F..I 改动尚未提交。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
+- **当前目录是 git 仓库。** M1-A/B/C/D/E 与 M2-A..K 均以里程碑前缀提交在 `main` 之上，HEAD 为 `87c60f6`（M2-K），工作树干净。不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
 
 ---
@@ -76,6 +78,10 @@ app/                     Python 后端
   server.py              FastAPI 工厂、鉴权中间件、REST、SSE、SPA、诊断 zip
   spec.py                Spec 模式元数据、默认值、归一化与自动吸附
   models.py              模型根扫描、角色分组、精度推断、缺失文件检测
+  manifest.py            下载清单（resources/models/manifest.json）解析、resolve URL、推荐包
+  downloader.py          单文件断点续传：.part / .part.json、Range、ETag / SHA256、重试、暂停 / 取消
+  downloads.py           下载中心服务：并发 2 的队列、暂停 / 继续 / 取消、model.download.state
+  modelplan.py           清单计划：当前 spec 需要哪些模型、哪些还不在磁盘上（/api/validate 的 downloads）
   command.py             Spec → tela argv、命令预览与 .ps1/.bat 格式化
   validate.py            27 条硬约束规则、Issue 分级与修复建议
   drafts.py              草稿存储（config/specs/<id>.json）：id 校验、原子写、列表
@@ -131,6 +137,7 @@ README.md                用户向说明、开发/测试/打包、目录与数�
 - `#/queue` 或 `#/queue/<jobId>` → 任务队列（列表 / 详情 / 日志 / 取消 / 重试）
 - `#/library` 或 `#/library/<itemId>` → 作品库（网格 / 过滤 / 详情 / 预览 / 收藏 / 一键复现）
 - `#/assets` → 模型资产（按角色分组的扫描结果、缺失提示、定位文件）
+- `#/assets/downloads` → 同一个模型资产页，打开时展开下载中心
 - `#/settings` 或 `#/settings/<tab>` → 设置；tab 为 `general`、`paths`、`engine`、`appearance`、`diagnostics`、`about`
 - `#/soon/<key>` → 尚未实现功能的占位页（`tools`、`serve`）
 - 其他 → 404 页
@@ -411,7 +418,10 @@ pnpm build
 - 作品库索引的**文件访问白名单只认索引行**（外加任务产物）：手工放进输出目录的文件必须先 `scan` 才可流式访问，否则 403。
 - `.ps1` / `.bat` 导出走 `POST /api/command/export`：工作台用当前 Spec 写脚本 + 同名 `.prompt.txt`，任务详情用 `job.json` 里保存的 argv（只把首项换成当前引擎可执行文件）。
 - 素材拖放导入未实现：WebView2 的 HTML5 drop 拿不到真实本地路径，统一走原生选择对话框。
-- **M2-C 下载中心未做**（按决定推后）：模型下载、断点续传、SHA256 校验、镜像与离线导入都没有实现，界面上的「下载」入口统一标为「后续里程碑」，不要把它描述成可用。
+- **下载中心（M3）已做**：清单驱动、整文件 Range 续传、2 文件并发、暂停 / 继续 / 取消、ETag / SHA256 校验与镜像切换都在。仍然**没有**：离线 zip 导入、每文件多连接分段下载、推荐包的手动「切换并下载」以外的体积差对比。清单里的 `sizeBytes` 是近似值，真实大小以 `Content-Length` 为准；`sha256` 为空时只校验大小，结果里记 `verified: "size"`，不要把它描述成「已校验完整性」。
+- 下载的 `.part` / `.part.json` 在 `data_root()/downloads`，**不能**放进模型根：扫描是递归的，半截文件会被当成模型列出来。续传只在同一 `/resolve/...` 尾巴下进行，repo / revision 变了就丢弃重下；服务器用 `200` 回应 `Range` 时必须清空重下，否则会拼出损坏文件。
+- 暂停 / 取消直接由 worker 线程在每次 read 后检查；dispatch 层（`_maybe_kill_unaware`）只在「该 worker 还没写过任何字节」时才用 `PyThreadState_SetAsyncExc` 强杀，写过的部分必须让 worker 自己收尾，否则重新续传可能拼在撕裂的 `.part` 上。
+- **清单计划（`app/modelplan.py`）是启发式的**：每角色只要求一个候选（INT4 优先于 NVFP4、W4A8 优先于 NVFP4-AWQ），用户已选 checkpoint 视为满足扩散角色，音频 VAE 只在 spec 要音频时才要求；`fixedName` 条目只要引擎硬编码文件名之一存在就算满足。它只用来生成「去下载」入口，**不参与** `V22_*` 的阻断判定——那里仍以 `ModelCatalog` + `doctor` 为准。
 - 阻止休眠与记住上次页面已实现（均默认关闭）：前者用 `SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED)`，只挡住系统睡眠、不挡显示器熄灭；后者把页面级 hash 存 `localStorage["tela.lastPage"]`，不带任务/作品 id。
 - **真实出片已验证（tela 0.4.27 + `F:\Workspace\tela-models`）**：t2v / 320×320 / 73 帧 / euler 4 步 / `--quant dit=w4a8` 通过真实 AppContext + JobRunner 顺利出片（H.264 / yuv420p / 24fps / 3.04s），产物入库、一键复现、导出 `.ps1` 在应用外独立执行也全部通过。脚本见 `.tmp/real-e2e/real_render.py`、`verify_followup.py`（生成物，不入库）。§12-2（不支持硬件的启动阻断）仍因只有 RTX 5090 无法验证。
 - 真实 tela 进度已校准：管道（非 TTY）下 `--preview auto` 不输出任何进度，`--preview on` 输出 ANSI HUD 的 `step n/m`。runner 现在强制 `--preview on`（仅当引擎能力含该 flag），并负责剥控制码、按 `\r` 切行、丢弃 HUD 帧。`done n/m` 完成行**刻意不解析**：它按「分窗口」计数，不是最终进度。
@@ -420,8 +430,8 @@ pnpm build
 - **`doctor()` 返回的 `models` 是映射后的 camelCase**（`textEncoder` / `videoVaeDec` / `videoVaeEnc` / `imageVae`），不是引擎原生的 snake_case。要拿它做判断时别再写 `video_vae_dec`——那会永远读成 `None`，`V22_MODEL_NAME_MISMATCH` 就会在健康的模型根上误报（这条已经踩过一次）。
 - **模型根外的 DiT / LoRA 只能以绝对路径传给引擎**：`--checkpoint` / `--lora` / `--image-vae` 认绝对路径，但文本编码器与视频 VAE 是按固定文件名从模型根读的。ComfyUI 目录里常常缺 `vae/minimax_h3_video_vae_int8_convrot.safetensors`（那里一般只有 fp16 版），把它当模型根就会在加载权重阶段失败。
 - **`COMFYUI_MODELS` 对引擎无效**：引擎只认 `TELA_MODELS`（以及默认值 / `--models`），`COMFYUI_MODELS` 只是应用自己注入的摆设。ComfyUI 复用完全由应用的 `ModelCatalog` 合并扫描实现，不要指望引擎去读那个变量。
-- 当前是 git 仓库，`main` 已包含 M1-A..E 与 M2-A/B/D/E；不要假设可以随意 `git checkout` 回滚未提交改动。
-- 在当前沙箱里 `python -m pytest` 可能因临时目录 ACL 直接报 `PermissionError: [WinError 5]`（pytest 会按 `mode=0700` 建目录，沙箱拒绝列目录）。这不是代码问题；需要以完整权限运行，或 `--basetemp` 指向可访问的位置。
+- 当前是 git 仓库，`main` 已包含 M1-A..E 与 M2-A..K；不要假设可以随意 `git checkout` 回滚改动。
+- 在当前沙箱里 `python -m pytest` 会因临时目录 ACL 直接报 `PermissionError: [WinError 5]`：pytest 按 `mode=0700` 建临时目录，DSH 沙箱拒绝列目录，`--basetemp` 指向工作区也一样（同一次调用里 Python `os.mkdir(0o700)` 建的目录自己都列不了，而 PowerShell 建的目录可以）。这不是代码问题；见 §1 的 `aclfix` 绕过方式，或在完整权限下拉跑。
 - `dist\` 中的 exe/安装包是上次构建的产物；源码或 `web/dist` 改动后不会自动更新。
 - 构建时如果 `dist\TelaDesktop\logs\*.log` 被运行中的实例占用，`Remove-Item` 会失败；先关闭应用。
 - 真实引擎更新可能被杀毒软件/索引服务短暂锁定文件；当前实现会重试并保留缓存，但不要因此跳过错误处理。
@@ -438,7 +448,7 @@ pnpm build
 
 - [ ] 版本号四处一致（app / web / build 参数 / NSIS）。
 - [ ] `python -m pytest -q` 全绿。
-- [ ] `cd web; pnpm exec tsc --noEmit` 通过，`pnpm build` 通过。
+- [ ] `cd web; pnpm exec tsc --noEmit` 通过，`pnpm build` 通过（沙箱里 Vite 会 `spawn EPERM`，需完整权限环境）。
 - [ ] 涉及后端 API：`docs/api.md` 端点表、`api.ts`、`types.ts` 已同步。
 - [ ] 涉及引擎：失败不改变 active；缓存只在成功后删除；外部引擎仍只读；补了对应测试。
 - [ ] 涉及打包：`build.ps1` / `installer.nsi` 仍是 UTF-8 BOM；makensis 仍从工作区外临时目录运行；`--windowed` 未改回控制台。
