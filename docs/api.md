@@ -142,7 +142,7 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 | GET | `/api/spec/modes` | 生成模式元数据（`id` / `label` / `output` / `p0` / `requires`）与 `SPEC_VERSION` |
 | GET | `/api/spec/defaults?mode=` | 指定模式的默认 Spec（省略 `mode` 时用 `ref2va-multi`，即工作台的默认模式） |
 | POST | `/api/spec/normalize` | 归一化 Spec，返回自动吸附产生的 `issues` 与 `summary` |
-| POST | `/api/validate` | 27 条硬约束校验（后端权威），额外返回显存 / 耗时 `estimate` |
+| POST | `/api/validate` | 28 条硬约束校验（后端权威），额外返回显存 / 耗时 `estimate` |
 | POST | `/api/command/preview` | 生成 argv、展示串、`.ps1` / `.bat` 片段；`{ engineExe }` 可覆盖可执行文件 |
 | POST | `/api/command/export` | 导出脚本：`{ spec \| jobId, format: "ps1" \| "bat", path }` |
 

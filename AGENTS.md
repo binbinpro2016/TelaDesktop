@@ -22,7 +22,7 @@
   - 完整引擎生命周期：发现、检查更新、下载/续传、SHA256、安全解压、`--version` 冒烟、原子落位、激活、单备份回滚、删除、外部只读链接、能力探测。
   - 设置、路径选择、诊断包、日志查看、首次启动向导。
   - PyInstaller onedir + NSIS 安装包；可选内置 tela 引擎；卸载保留用户数据。
-  - M1-A：Spec 归一化、模型扫描、命令构建、27 条硬约束校验与只读 API（`/api/spec/*`、`/api/validate`、`/api/command/preview`、`/api/models*`）。
+  - M1-A：Spec 归一化、模型扫描、命令构建、28 条硬约束校验与只读 API（`/api/spec/*`、`/api/validate`、`/api/command/preview`、`/api/models*`）。
   - M1-B：`#/generate` 工作台（模式卡片、素材槽与排序、六段式/纯文本双向同步编辑器、参数面板、分级校验与一键修复、命令预览、草稿自动保存），以及 `/api/specs*`（草稿）、`/api/media/probe`、`/api/media/preview`（白名单媒体流）。
   - M1-C：`app/runner.py` 串行 JobRunner（子进程 + Job Object + 取消兜底）、`app/jobs.py` 任务索引与快照、`app/jobprobe.py` 进度解析、`app/diagnose.py` 失败诊断；`/api/jobs*` 六个端点；`#/queue` 队列页；启动时把中断任务标记为 `interrupted`。
   - M1-D：`app/library.py` 作品库索引（SQLite + 元数据旁车 + 收藏标签）、`app/thumbs.py` GDI+ 缩略图与磁盘缓存；`/api/files/*`（Range 流 / 缩略图 / meta，只放行索引内路径）、`/api/library*`（列表过滤、详情、PATCH、删除、重扫、取归一化 spec）；`#/library` 作品库页与一键复现；启动时自动扫描索引。
@@ -45,6 +45,7 @@
   - `build.ps1` 冒烟后清理残留进程（2026-12-09）：PyInstaller 的 bootloader 是启动器，`Start-Process -Wait` 可能在真正的 GUI 进程退出前就返回，留下一个 `TelaDesktop.exe` 攥着 `dist\TelaDesktop\logs\*.log`，**下一次构建删 `dist\TelaDesktop` 时会因文件占用直接失败**（今天踩了两次）。现在冒烟断言之后会 `Stop-Process` 掉 `Path` 等于刚构建的那个 exe 的残留进程（只按路径匹配，不会碰用户自己的副本）。**这条守卫尚未在真实残留场景下被触发验证过**（加完之后的两次构建都没有残留）。
   - 长视频时长改为手动输入（2026-12-09）：输出面板的「时长」控件按模式分化——除 **长视频** 外仍是 1–15 秒下拉预设（每项带推导帧数）；**长视频改成秒数输入框，范围 1–300，默认 30 秒**（`durationS=30` → 736 帧，`17k+5` 网格）。后端 `DURATION_MAX_LONG=300` / `LONG_DURATION_MODES={"long-video"}` / `duration_bounds(mode)`，`frames_for_duration(seconds, *, max_seconds=)` 带上限参数；`prepare_spec` 用 `duration_bounds(mode)` 判范围（越界丢弃 `durationS` 并回落到该模式默认帧数）。前端对应 `DURATION_MAX_LONG` / `durationBoundsFor(mode)` / `framesForDuration(seconds, maxSeconds)`。**顺带**：`default_spec("long-video")` 原来没有分支（吃 base 的 3 秒/73 帧），现在补上 30 秒 + `memory` 窗口默认 `141/39/warmup:4:5`——736 帧放不进单窗口，不开窗会触发 `V25_LONG_VIDEO_VRAM` 警告。因此 `test_long_video_without_window_warns` 改成**显式**把 `windowFrames` 置 0 才期待警告（规则本身没变，只是默认值现在有窗口了），另加一条「默认 30 秒不触发 V25」的测试。
   - `build.ps1` 删 `dist\TelaDesktop` 前先清残留进程（2026-12-09 补强）：之前的清理放在冒烟之后，但残留进程可能在之后才出现（实测 19:44 那次就是），下一轮构建仍会因 `logs\*.log` 被占用失败。现在 **PyInstaller 阶段一开始**就按路径前缀杀掉正在运行的 `dist\TelaDesktop\TelaDesktop.exe` 再删目录；冒烟后的那次清理保留。**这条守卫已经真实触发过**：2026-12-09 20:3x 那次构建打印了 `[!!] 上一次构建的进程仍在运行（pid 6280），正在结束`，随后删除与打包都成功——说明"残留进程比冒烟晚出现"这个判断是对的，只放冒烟后清理根本来不及。注意 `$AppDir` 是文件系统路径（`F:\…\dist\TelaDesktop`），**不是** hash 路由 `#/assets`，别混淆。
+  - 长视频重复画面根因与 V28（2026-12-09）：真机报告「长视频成片大量重复画面」，用真实引擎 `0.5.18`（`F:\Workspace\tela-windows-x86_64-cu134-0.5.18\bin\tela.exe`）复现并定位。**根因是分窗 + 单段提示词**：`--window-frames 141 --window-overlap 39` 把 600 帧切成 **6 个窗口**（引擎自己的日志：`context_window mode=explicit total_t=… windows=6`），而提示词只有 1 段（没有 `||` 分隔），于是引擎把**整段脚本喂给每个窗口**，25 秒 4 镜头的故事被重绘约 6 遍——就是用户看到的重复。证据：① 单段提示词时引擎**不打印任何警告**（`run.log` 只有 4 行），危险恰恰发生在静默路径；② 用 `||` 拆成 3 段后引擎多打一行 `context_window_prompts windows=3`（每窗独立编码，多花 23 s），说明「每窗一段」才是设计用法；③ 用户产物 `F:\Workspace\tela-output\2026-12-09_00006_*.mp4` 里第 180 帧与第 300 帧几乎同构图（窗口边界 204 前后重复同一镜头）。**修复**：新增校验规则 **`V28_WINDOW_PROMPT_BEATS`**（warn），用 `_window_count(frames, W, O) = 1 + ceil((frames-W)/(W-O))` 算窗口数、用 `_prompt_beats()` 按引擎规则切 `||`/`|`（必须两侧有空白），段数 ≠ 窗口数就警告并给中文指引；工作台把这条 issue 直接显示在**提示词卡片**里（`PromptEditor` 的 `notice` prop），不再只躺在校验详情里。窗口数公式已用引擎真机三个数据点钉住（600→6、311→3、209→2），单测 `test_window_count_matches_the_engine_plan` 守着。规则数 **27 → 28**，`features.md` §6 补了第 28 行，`design.md`/`README.md`/`docs/api.md`/`docs/usage.md`/本文件的「27 条」全部同步。**仍待办**：分窗提示词的分段编辑辅助（features C16 的「双竖线分隔」UI）还没做，目前靠用户手写 `||` + V28 提醒；`window-blend warmup:4:5` 的 `carry=5` 是引擎允许的最小值（`carry_frames must be >= 5`），接缝质量未单独评估。
 - 验证状态（最近一次）：
   - `python -m pytest -q`：**381 passed**（M2-K 后实测）。沙箱内 pytest 建临时目录用 `mode=0700`，DSH 文件沙箱一律拒绝列目录（`WinError 5`），`--basetemp` 指向工作区也绕不过（只有 PowerShell 建的目录 Python 才能列）。绕过方式：临时插件把 `Path.mkdir`/`tempfile.mkdtemp` 的 mode 改成 `0o777`，例如 `.tmp/aclfix.py` + `$env:PYTHONPATH=".tmp"; python -m pytest -q -p aclfix --basetemp .tmp\pt --junitxml .tmp\r.xml`。这类脚本是生成物，不入库。
   - `pnpm exec tsc --noEmit`：通过。`pnpm build`：M2-K 打包时通过；**DSH 文件沙箱里跑不了**——Vite 加载配置时 esbuild 要 `spawn` 子进程并捕获管道，直接报 `spawn EPERM`（`--configLoader runner` 也走 `exec`，同样被拒）。这是沙箱边界，不是代码问题；需要完整权限环境或修 `build.ps1` 前手动补跑。
@@ -55,6 +56,7 @@
   - **素材槽按模式显示后的重建（2026-12-09 19:38）**：`pnpm exec tsc --noEmit` 通过，`pnpm build` 通过（`index-Fr31hxZG.js` 524.38 kB / gzip 158.15 kB），`python -m pytest -q` **439 passed**（新增 `test_every_mode_declares_which_material_slots_it_uses`），`build.ps1 -SkipWeb` 跑通：`dist\TelaDesktop` 44.7 MB、`TelaDesktop-Setup-0.3.3.exe` 21.3 MB、发布副本已同步。**真实 API 验证**：`GET /api/spec/modes` 现在带 `inputs`，14 个模式取值与设计一致（t2v / pih3-fast / long-video / storyboard / quantize 为空，i2v 与 fl2va-keyframes 为 `["frames"]`，其余 `["refs"]`）；打包后的 bundle 里 `仍会随命令提交`、`不使用素材槽`、`首帧 / 尾帧作为关键帧约束` 都在，`量化向导` 仍不在。
   - **长视频时长手动输入后的重建（2026-12-09 20:08）**：`pnpm exec tsc --noEmit` 通过，`pnpm build` 通过（`index-BDyYmQeD.js` 525.23 kB / gzip 158.50 kB），`python -m pytest -q` **441 passed**（新增 `test_long_video_takes_a_free_duration_and_others_stay_capped` 与 `test_long_video_defaults_do_not_trip_the_window_warning`，改写 `test_long_video_without_window_warns`），`build.ps1 -SkipWeb` 跑通：`dist\TelaDesktop` 44.7 MB、`TelaDesktop-Setup-0.3.3.exe` 21.3 MB、发布副本已同步。**真实 API 验证**：`GET /api/spec/defaults?mode=long-video` → `durationS=30 / frames=736 / memory={141,39,warmup:4:5}`；`/api/validate` 传 60 秒 → 1450 帧；传 30 秒给 `t2v` → `durationS` 被丢弃、帧数落回 73。打包后的 bundle 里 `可输入` / `时长（秒）` 都在。
   - **长视频恢复素材槽后的重建（2026-12-09 20:31）**：只改 `MODE_META["long-video"].inputs = ["refs"]`（前端零改动，`AssetSlots` 本来就按 `inputs` 渲染），`python -m pytest -q` **441 passed**，`build.ps1 -SkipWeb` 跑通并**第一次真实触发残留进程清理**（`[!!] 上一次构建的进程仍在运行（pid 6280），正在结束`）。**打包产物直接验证过**：用 `TELA_DATA_DIR` 指到 `.tmp/pkg-data` 后台起 `dist\TelaDesktop\TelaDesktop.exe --no-window --port 8775`，`GET /api/spec/modes` 返回 `long-video inputs=['refs']`、`i2v ['frames']`、`t2v []`、`storyboard []`，`defaults?mode=long-video` 仍是 30 秒/736 帧。测完已停进程。
+  - **长视频重复画面修复后的重建（2026-12-09 21:0x）**：`pnpm exec tsc --noEmit` 通过，`pnpm build` 通过（`index-C-O1Fwx-.js` 525.47 kB / gzip 158.55 kB），`python -m pytest -q` **444 passed**（新增 V28 三条用例 + 窗口数公式用例），`build.ps1 -SkipWeb` 跑通：`dist\TelaDesktop` 44.7 MB、`TelaDesktop-Setup-0.3.3.exe` 21.3 MB、发布副本已同步。**真实 API 验证**：把用户那次的 spec（600 帧 / 141-39 / 单段提示词）POST 到 `/api/validate`，返回 `V28_WINDOW_PROMPT_BEATS` warn + 中文指引；换成 6 段 `||` 后该警告消失。**打包产物也验过**（headless 起 `dist\TelaDesktop\TelaDesktop.exe --no-window --port 8777`，同样返回 V28）。
   - **本机跑 `build.ps1` 的坑**：直接 `.\build.ps1` 会报 `AuthorizationManager check failed`（策略级脚本执行拦截，连一个只有 `Write-Output` 的 `.ps1` 也一样；`Get-ExecutionPolicy -List` 显示 `CurrentUser=Unrestricted`，策略不是执行策略导致的）。绕过方式是把脚本当 scriptblock 跑：`$sb = [scriptblock]::Create((Get-Content .\build.ps1 -Raw)); & $sb -SkipWeb`。**注意** `$PSScriptRoot` 在 scriptblock 里为空，所以要先替换 `$Root = $PSScriptRoot` 那一行（`.tmp/build-body.ps1` 就是这种生成物，不入库）。另外 `pwsh` 不在 PATH 上，只有 `powershell.exe`。
   - M3 真机单文件下载已验证：`vae-image-ostris-fp16`（1.1 GB，走 hf-mirror，`verified=size`）落盘到 `F:\Workspace\tela-models\vae\`，日志见 `dist\TelaDesktop\logs\app-2026-12-09.log`。
   - **退出路径修复**：`app/main.py` 曾以位置参数调用 `ctx.runner.shutdown(10.0)`，而签名是仅关键字 `shutdown(*, timeout=…)`，于是每次退出都抛 `TypeError` 被 `except` 吞掉——runner 线程没 join、运行中的任务没取消。现改为 `shutdown(timeout=10.0)`，并在 `tests/test_main.py` 加了 AST 守卫，扫 `app/*.py` 里所有 `.shutdown(...)` 调用，出现位置参数或 `*args` 就失败。
@@ -63,7 +65,7 @@
   - 安装包：静默安装 / 静默卸载保留用户数据 已验证。
   - M2 新增：预估随帧数/步数/分辨率/精度单调变化并有上限分级；批量 seed 序列与上限夹取；引擎互斥 5 个端点全部 409。
   - M2-F/G 新增：阻止休眠开关在渲染前后各调一次 API（关闭时零调用）；keepZip 两种取值与设置读取异常；导出 ps1 带 BOM + 落盘 prompt、bat 无 BOM、扩展名/目录校验、按 job.json 导出；HUD 日志去噪与进度解析；真实出片闭环。
-- 产物（最近一次打包：2026-12-09 20:31，长视频恢复素材槽后重建；`-SkipWeb`，未内置引擎）：
+- 产物（最近一次打包：2026-12-09 21:0x，长视频重复画面修复后重建；`-SkipWeb`，未内置引擎）：
   - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版（44.7 MB）。
   - `dist\TelaDesktop-Setup-0.3.3.exe` —— NSIS 安装包（21.3 MB）。
   - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.3.exe` —— 工作区外的发布副本。
@@ -100,7 +102,7 @@ app/                     Python 后端
   downloads.py           下载中心服务：并发 2 的队列、暂停 / 继续 / 取消、model.download.state
   modelplan.py           清单计划：当前 spec 需要哪些模型、哪些还不在磁盘上（/api/validate 的 downloads）
   command.py             Spec → tela argv、命令预览与 .ps1/.bat 格式化
-  validate.py            27 条硬约束规则、Issue 分级与修复建议
+  validate.py            28 条硬约束规则、Issue 分级与修复建议
   drafts.py              草稿存储（config/specs/<id>.json）：id 校验、原子写、列表
   media.py               素材探测（图片头解析 / ffprobe 时长）与媒体预览白名单
   jobs.py                任务索引（SQLite）+ job.json 快照 + run.log + 启动恢复
@@ -394,7 +396,7 @@ python -m pytest -q
 
 - 不需要 GPU、真实 600 MB 引擎或网络。
 - `tests/conftest.py` 用 `make_engine_zip()` 生成带假 `tela.exe` 的 release 结构；monkeypatch `run_capture`，让 `--version` 读取假 exe 里的版本标记。
-- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、27 条校验规则、Spec/模型/校验/命令 API；M1-B 另含草稿存储（id 校验、体积上限、损坏容忍、往返）、媒体探测（PNG/JPEG/GIF/BMP 头解析、缺失/未知类型）、预览白名单（允许根、原生选择记忆、跨根拒绝、草稿引用回灌）、草稿与媒体 API；M1-C 另含进度解析（step/frame/百分比、不伪造、不越界）、失败诊断（9 类映射 + 未知回退 + 取消退出码）、任务存储（快照/日志序号/分页/恢复/索引重建/同秒排序/并发读写不 404/UTC 耗时）、JobRunner（成功/OOM/参数错/取消/排队取消/串行/缺引擎/重试/阻断/事件/关闭清理）、jobs API（形状/鉴权/校验 400/取消 409/重试新 id）；M1-D 另含作品库存储（增量扫描/幂等/隐藏文件跳过/缺失清理/收藏标签/搜索/删除语义/旁车/spec 往返/路径白名单）、files API（Range 206、缩略图缓存命中、非图片 415、越权 403）、library API（列表/详情/收藏/删除/spec 归一化与 409）；M2 另含显存/耗时预估（帧数/步数/分辨率/精度的单调性与上限分级、畸形输入回退）、批量 seed（序列/上限夹取/阻断整批拒绝/缺少 spec）、引擎互斥（运行中 409、结束后放行）。
+- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、28 条校验规则、Spec/模型/校验/命令 API；M1-B 另含草稿存储（id 校验、体积上限、损坏容忍、往返）、媒体探测（PNG/JPEG/GIF/BMP 头解析、缺失/未知类型）、预览白名单（允许根、原生选择记忆、跨根拒绝、草稿引用回灌）、草稿与媒体 API；M1-C 另含进度解析（step/frame/百分比、不伪造、不越界）、失败诊断（9 类映射 + 未知回退 + 取消退出码）、任务存储（快照/日志序号/分页/恢复/索引重建/同秒排序/并发读写不 404/UTC 耗时）、JobRunner（成功/OOM/参数错/取消/排队取消/串行/缺引擎/重试/阻断/事件/关闭清理）、jobs API（形状/鉴权/校验 400/取消 409/重试新 id）；M1-D 另含作品库存储（增量扫描/幂等/隐藏文件跳过/缺失清理/收藏标签/搜索/删除语义/旁车/spec 往返/路径白名单）、files API（Range 206、缩略图缓存命中、非图片 415、越权 403）、library API（列表/详情/收藏/删除/spec 归一化与 409）；M2 另含显存/耗时预估（帧数/步数/分辨率/精度的单调性与上限分级、畸形输入回退）、批量 seed（序列/上限夹取/阻断整批拒绝/缺少 spec）、引擎互斥（运行中 409、结束后放行）。
 
 改引擎安装逻辑时，至少补：
 

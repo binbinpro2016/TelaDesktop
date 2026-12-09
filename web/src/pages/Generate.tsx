@@ -386,7 +386,11 @@ export function GeneratePage({
             inputs={modeMeta?.inputs ?? null}
             modeLabel={modeMeta?.label ?? ""}
           />
-          <PromptEditor spec={spec} onChange={setSpec} />
+          <PromptEditor
+            spec={spec}
+            onChange={setSpec}
+            notice={issues.find((issue) => issue.code === "V28_WINDOW_PROMPT_BEATS") ?? null}
+          />
         </div>
         <div className="workbench-col is-side">
           <ParamsPanel spec={spec} onChange={setSpec} recommended={recommended} onRestoreRecommended={restoreRecommended} />

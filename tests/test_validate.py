@@ -155,6 +155,75 @@ def test_long_video_defaults_do_not_trip_the_window_warning() -> None:
     assert "V25_LONG_VIDEO_VRAM" not in _codes(validate_spec(spec))
 
 
+def _long_video(prompt: str, frames: int = 600) -> dict:
+    return _spec(
+        {
+            "mode": "long-video",
+            "output": {"frames": frames},
+            "memory": {"windowFrames": 141, "windowOverlap": 39, "windowBlend": "warmup:4:5"},
+            "prompt": {"text": prompt},
+        }
+    )
+
+
+def test_window_prompt_beats_must_match_window_count() -> None:
+    """One beat across N windows makes every window re-render the whole prompt.
+
+    That is the reported "大量重复画面" failure: tela feeds the entire prompt to
+    each window and stays silent about it, so the workbench has to warn.
+    """
+    beats = ["beat %d" % index for index in range(1, 7)]
+    six = _long_video(" || ".join(beats))
+    assert "V28_WINDOW_PROMPT_BEATS" not in _codes(validate_spec(six))
+
+    single = _long_video("a girl sits at a desk and the camera pushes in")
+    issue = _issue(validate_spec(single), "V28_WINDOW_PROMPT_BEATS")
+    assert issue["level"] == "warn"
+    assert "6 个窗口" in issue["message"]
+    assert "重复" in issue["hint"]
+    assert issue["field"] == "prompt.text"
+
+    partial = _long_video(" || ".join(beats[:3]))
+    assert "最后一段会重复" in _issue(validate_spec(partial), "V28_WINDOW_PROMPT_BEATS")["message"]
+
+    extra = _long_video(" || ".join(beats + ["beat 7", "beat 8"]))
+    assert "会被忽略" in _issue(validate_spec(extra), "V28_WINDOW_PROMPT_BEATS")["message"]
+
+
+def test_window_prompt_beats_ignores_single_window_and_unseparated_text() -> None:
+    # 141 frames fit one window: no beat split needed, no warning.
+    single_window = _long_video("one beat", frames=141)
+    assert "V28_WINDOW_PROMPT_BEATS" not in _codes(validate_spec(single_window))
+
+    # tela only splits on a separator surrounded by whitespace; "a||b" stays one
+    # beat, so the warning must still fire.
+    tight = _long_video("a||b||c||d||e||f")
+    assert "V28_WINDOW_PROMPT_BEATS" in _codes(validate_spec(tight))
+
+    # Windowing off: nothing to compare against.
+    off = _spec(
+        {
+            "mode": "long-video",
+            "output": {"frames": 600},
+            "memory": {"windowFrames": 0, "windowOverlap": 0},
+            "prompt": {"text": "one beat"},
+        }
+    )
+    assert "V28_WINDOW_PROMPT_BEATS" not in _codes(validate_spec(off))
+
+
+def test_window_count_matches_the_engine_plan() -> None:
+    """Pinned against tela 0.5.18's own `context_window ... windows=N` output."""
+    from app.validate import _window_count
+
+    assert _window_count(600, 141, 39) == 6
+    assert _window_count(311, 141, 39) == 3
+    assert _window_count(209, 141, 39) == 2
+    assert _window_count(141, 141, 39) == 1
+    assert _window_count(100, 141, 39) == 1
+    assert _window_count(600, 0, 39) == 1
+
+
 def test_output_dir_is_created_and_writable(tmp_path: Path) -> None:
     spec = _spec(
         {

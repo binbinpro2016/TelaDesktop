@@ -124,6 +124,7 @@ def validate_spec(
     _rule_output_dir(spec, ctx, issues)
     _rule_window(spec, ctx, issues)
     _rule_long_video(spec, ctx, issues)
+    _rule_window_prompt_beats(spec, ctx, issues)
     _rule_serve(spec, ctx, issues)
     _rule_flags(spec, ctx, issues)
     return _dedupe(issues)
@@ -933,6 +934,86 @@ def _rule_long_video(spec: dict[str, Any], ctx: ValidationContext, issues: list[
             hint="建议设置 window-frames / overlap，或选择 6–12 GB 预算。",
             fix={"kind": "set", "label": "启用 warmup:4:5 窗口", "value": 141},
         )
+
+
+def _window_count(frames: int, window: int, overlap: int) -> int:
+    """How many context windows tela will render for these settings.
+
+    Mirrors the engine's plan: windows advance by ``window - overlap`` frames and
+    the last one ends past the clip, so ``1 + ceil((frames - window) / step)``.
+    """
+    if window <= 0 or frames <= window:
+        return 1
+    step = max(1, window - overlap)
+    return 1 + -((window - frames) // step)
+
+
+def _prompt_beats(text: str) -> list[str]:
+    """Split a prompt into per-window beats the way the engine does.
+
+    ``||`` (or ``|``) only separates when whitespace surrounds it; otherwise tela
+    keeps the whole prompt as one beat and tells the user to add spaces.
+    """
+    if not text.strip():
+        return []
+    parts = re.split(r"\s+\|\|?\s+", text)
+    return [part for part in parts if part.strip()]
+
+
+def _rule_window_prompt_beats(
+    spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]
+) -> None:
+    """Every context window needs its own prompt beat.
+
+    With one beat and N windows the engine feeds the *entire* prompt to each
+    window, so every window re-renders the whole beat list - a 25 s multi-shot
+    script comes back as the same sequence ~N times ("重复画面"), while when
+    there are fewer beats than windows the last beat is reused for the rest.
+    tela stays silent about the single-beat case, so the workbench has to say it.
+    """
+    memory = spec.get("memory") or {}
+    out = spec.get("output") or {}
+    try:
+        frames = int(out.get("frames") or 1)
+        window = int(memory.get("windowFrames") or 0)
+        overlap = int(memory.get("windowOverlap") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return
+    if window <= 0:
+        return
+    windows = _window_count(frames, window, max(0, overlap))
+    if windows < 2:
+        return
+    if str(spec.get("mode") or "") == "storyboard":
+        # 故事板 already gets one beat per shot from --shots.
+        return
+    text = str((spec.get("prompt") or {}).get("text") or "")
+    beats = len(_prompt_beats(text))
+    if beats == windows:
+        return
+    if beats <= 1:
+        message = f"分窗渲染 {windows} 个窗口，但提示词只有 {beats or 0} 段，每个窗口都会重绘整段"
+        hint = (
+            "同一段提示词在窗口间重复执行，成片容易出现重复画面。"
+            f"用 ' || ' 把提示词拆成 {windows} 段（每窗一段），或把 window-frames 调大以减少窗口数。"
+        )
+    elif beats < windows:
+        message = f"分窗渲染 {windows} 个窗口，但只有 {beats} 段提示词，最后一段会重复用于剩余窗口"
+        hint = f"再补 {windows - beats} 段（用 ' || ' 分隔），让每个窗口各有自己的提示词。"
+    else:
+        message = f"提示词拆成了 {beats} 段，但只有 {windows} 个窗口，多出的 {beats - windows} 段会被忽略"
+        hint = "把 ' || ' 段数降到窗口数，或调小 window-frames 让窗口数变多。"
+    # No ``set`` fix: the only repair is rewriting the prompt, and a one-click
+    # value would replace the user's script with a placeholder.
+    _add(
+        issues,
+        "V28_WINDOW_PROMPT_BEATS",
+        28,
+        "warn",
+        message,
+        field="prompt.text",
+        hint=hint,
+    )
 
 
 def _rule_serve(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:

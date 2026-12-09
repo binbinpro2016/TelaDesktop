@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { Braces, FileText, Languages, Sparkles, TriangleAlert, Wand2 } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { Spec } from "../../lib/types";
+import type { Spec, SpecIssue } from "../../lib/types";
 import {
   SECTION_LABELS,
   SIX_SECTIONS,
@@ -22,9 +22,12 @@ type Mode = "text" | "sections";
 export function PromptEditor({
   spec,
   onChange,
+  notice = null,
 }: {
   spec: Spec;
   onChange: (spec: Spec) => void;
+  /** 分窗渲染时提示词段数与窗口数不匹配（后端 V28），直接显示在编辑器里。 */
+  notice?: SpecIssue | null;
 }) {
   const [mode, setMode] = useState<Mode>("text");
   const [showNegative, setShowNegative] = useState(false);
@@ -88,6 +91,14 @@ export function PromptEditor({
       </header>
 
       <div className="wb-card-body">
+        {notice && (
+          <p className="warn-text small row gap-1" data-field="prompt.text">
+            <TriangleAlert size={12} />
+            <span>
+              {notice.message}。{notice.hint}
+            </span>
+          </p>
+        )}
         {mode === "text" ? (
           <textarea
             className="input textarea prompt-textarea mono"
