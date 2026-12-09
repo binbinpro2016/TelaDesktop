@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, FolderCog, FolderSearch, RotateCcw, Save, Sparkles, TerminalSquare } from "lucide-react";
+import { Check, FolderCog, FolderSearch, Globe, RotateCcw, Save, Sparkles, TerminalSquare } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../../lib/api";
 import type { Bootstrap, SettingsPublic } from "../../lib/types";
@@ -14,6 +14,7 @@ import {
   CardHeader,
   CopyButton,
   InlineAlert,
+  Input,
   KeyValue,
 } from "../ui";
 
@@ -72,6 +73,27 @@ export function PathsSettings({ bootstrap }: { bootstrap: Bootstrap }) {
     setDraft({ models: "", comfyui: "", cache: "", output: "" });
     setDirty(true);
   };
+
+  // The proxy lives under `download`, not `paths`, so it gets its own draft and
+  // save action. Both the downloader (app/downloads.py) and the engine child
+  // process (config.env_for_engine → HTTP_PROXY / HTTPS_PROXY) read it.
+  const [proxy, setProxy] = useState(settings.settings.download.proxy || "");
+  const [proxyDirty, setProxyDirty] = useState(false);
+  useEffect(() => {
+    if (!proxyDirty) setProxy(settings.settings.download.proxy || "");
+  }, [settings, proxyDirty]);
+
+  const saveProxy = useMutation({
+    mutationFn: () => api.saveSettings({ download: { proxy: proxy.trim() } }),
+    onSuccess: () => {
+      setProxyDirty(false);
+      toast.success("代理设置已保存", "下次下载与引擎调用时生效");
+      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      void queryClient.invalidateQueries({ queryKey: ["downloads"] });
+    },
+    onError: (error) => toast.error("保存失败", error instanceof ApiError ? error.message : String(error)),
+  });
 
   const env = settings.env;
 
@@ -185,6 +207,72 @@ export function PathsSettings({ bootstrap }: { bootstrap: Bootstrap }) {
           <span className="muted small">保存后仅影响后续由应用启动的引擎进程；不会修改系统环境变量。</span>
           <span className="spacer" />
           {save.isSuccess && (
+            <span className="row gap-1 muted small">
+              <Check size={13} /> 已保存
+            </span>
+          )}
+        </CardFooter>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="网络代理"
+          subtitle="下载中心与引擎子进程共用"
+          icon={<Globe size={18} />}
+          actions={
+            <div className="row gap-2">
+              {proxyDirty && <Badge tone="warn">未保存</Badge>}
+              <Button
+                variant="primary"
+                size="sm"
+                icon={saveProxy.isPending ? undefined : <Save size={14} />}
+                loading={saveProxy.isPending}
+                onClick={() => saveProxy.mutate()}
+                disabled={!proxyDirty}
+              >
+                保存代理
+              </Button>
+            </div>
+          }
+        />
+        <CardBody>
+          <div className="form-block">
+            <div className="form-block-head">
+              <div>
+                <h4>HTTP(S) 代理</h4>
+                <p>
+                  对应 <code>download.proxy</code>。填写后下载器走该代理，并在调用引擎时注入{" "}
+                  <code>HTTP_PROXY</code> / <code>HTTPS_PROXY</code>。留空表示直连。
+                </p>
+              </div>
+            </div>
+            <div className="path-input-row">
+              <Input
+                value={proxy}
+                onChange={(event) => {
+                  setProxy(event.target.value);
+                  setProxyDirty(true);
+                }}
+                placeholder="http://127.0.0.1:7890"
+                spellCheck={false}
+                className="mono"
+              />
+            </div>
+            <div className="path-meta">
+              <span className="muted">
+                {proxy.trim()
+                  ? `当前生效：${proxy.trim()}`
+                  : "当前直连；国内网络建议在下载中心切换到 hf-mirror 镜像"}
+              </span>
+            </div>
+          </div>
+        </CardBody>
+        <CardFooter>
+          <span className="muted small">
+            代理只作用于本应用发起的下载与引擎子进程，不修改系统环境变量，也不影响其他程序。
+          </span>
+          <span className="spacer" />
+          {saveProxy.isSuccess && !proxyDirty && (
             <span className="row gap-1 muted small">
               <Check size={13} /> 已保存
             </span>

@@ -170,7 +170,7 @@ export function GeneralSettings({ bootstrap }: { bootstrap: Bootstrap }) {
               <ShortcutRow keys="Ctrl + K" label="命令面板" hint="后续" disabled />
               <ShortcutRow keys="Ctrl + ," label="打开设置" />
               <ShortcutRow keys="Ctrl + Shift + L" label="日志抽屉" hint="后续" disabled />
-              <ShortcutRow keys="F5" label="刷新当前数据" />
+              <ShortcutRow keys="F5" label="刷新当前数据" hint="不重载界面" />
               <ShortcutRow keys="Ctrl + 1…7" label="切换页面" hint="后续" disabled />
             </div>
           </CardBody>

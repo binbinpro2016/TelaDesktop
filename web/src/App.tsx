@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "./lib/api";
 import { useBootstrap } from "./lib/queries";
 import { lastPageHash, rememberLastPage, useRoute, settingsHash } from "./lib/router";
@@ -21,6 +21,7 @@ import { AssetsPage } from "./pages/Assets";
 
 export default function App() {
   const bootstrapQuery = useBootstrap();
+  const queryClient = useQueryClient();
   const reduceMotion = useUiStore((state) => state.reduceMotion);
   const wizardDismissed = useUiStore((state) => state.wizardDismissed);
   const dismissWizard = useUiStore((state) => state.dismissWizard);
@@ -75,11 +76,20 @@ export default function App() {
       if ((event.ctrlKey || event.metaKey) && event.key === ",") {
         event.preventDefault();
         navigate(settingsHash("general"));
+        return;
+      }
+      // F5 refreshes cached server state instead of reloading the WebView. The
+      // browser default would drop the SPA back to the boot screen and lose the
+      // unsaved workbench draft, so it is always intercepted.
+      if (event.key === "F5" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        void queryClient.invalidateQueries();
+        toast.info("已刷新当前数据", "重新从本地服务读取");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [navigate]);
+  }, [navigate, queryClient]);
 
   if (bootstrapQuery.isLoading) {
     return (

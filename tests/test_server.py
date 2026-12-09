@@ -394,3 +394,30 @@ def test_spa_is_served(app_env) -> None:
     assert response.status_code == 200
     assert '<div id="root">' in response.text
     assert "Content-Security-Policy" in response.headers
+
+
+def test_download_proxy_round_trips_and_reaches_the_engine_env(app_env) -> None:
+    """The proxy field had no UI; the backend still has to honour what it saves.
+
+    ``config.env_for_engine`` injects ``HTTP_PROXY`` / ``HTTPS_PROXY`` for the
+    tela child process and ``downloads._proxy()`` hands it to the downloader, so
+    the settings round trip is the contract the new settings card relies on.
+    """
+    client, ctx, _tmp = app_env
+    client.get("/")
+
+    assert "HTTP_PROXY" not in ctx.settings.env_for_engine()
+
+    response = client.put("/api/settings", json={"patch": {"download": {"proxy": "http://127.0.0.1:7890"}}})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["settings"]["download"]["proxy"] == "http://127.0.0.1:7890"
+    assert body["settings"]["download"]["mirror"] == "huggingface"
+    assert body["env"]["HTTP_PROXY"] == "http://127.0.0.1:7890"
+    assert body["env"]["HTTPS_PROXY"] == "http://127.0.0.1:7890"
+
+    # Clearing it must remove the variables again, not leave empty strings.
+    cleared = client.put("/api/settings", json={"patch": {"download": {"proxy": ""}}}).json()
+    assert "HTTP_PROXY" not in cleared["env"]
+    assert "HTTPS_PROXY" not in cleared["env"]
+

@@ -946,7 +946,7 @@ def _rule_serve(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[
         "tela serve 正在运行，本地渲染会争抢显存",
         field="engine.version",
         hint="建议先停止 serve，或改为调用 serve API。",
-        fix={"kind": "switchMode", "label": "查看服务", "route": "#/serve"},
+        fix={"kind": "switchMode", "label": "查看服务", "route": "#/soon/serve"},
     )
 
 

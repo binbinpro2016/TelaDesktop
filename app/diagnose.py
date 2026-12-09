@@ -95,7 +95,7 @@ RULES: tuple[Rule, ...] = (
     _rule(
         "JOB_FFMPEG_MISSING",
         "找不到 ffmpeg / ffprobe",
-        "把 ffmpeg 放进 PATH，或在「设置 → 路径」指向包含 ffmpeg.exe 的目录。",
+        "把 ffmpeg.exe / ffprobe.exe 放进系统 PATH（或在启动应用前把所在目录加到 PATH），然后重启应用。",
         ("ffmpeg not found", "ffprobe not found", "ffmpeg: not found", "找不到 ffmpeg"),
     ),
     _rule(
