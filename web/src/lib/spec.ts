@@ -1,5 +1,12 @@
 import type { Spec, SpecIssue } from "./types";
 
+/**
+ * Mode a fresh workbench opens on. Must match ``app/spec.py``'s ``DEFAULT_MODE``:
+ * the backend uses it when a request omits ``mode``, so the two drifting apart
+ * would make the first render and the UI disagree about what is selected.
+ */
+export const DEFAULT_MODE = "ref2va-multi";
+
 export const SIX_SECTIONS = [
   "subject_definitions",
   "summary",

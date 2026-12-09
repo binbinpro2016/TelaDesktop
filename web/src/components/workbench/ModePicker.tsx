@@ -3,10 +3,12 @@ import { Check, ImageIcon, Layers, Sparkles, Video } from "lucide-react";
 import type { SpecModeMeta } from "../../lib/types";
 import { Badge, Spinner } from "../ui";
 
+// Grouping mirrors how often each mode is used, not the mode id order in
+// app/spec.py. Editing these ids means touching that tuple's docs too.
 const GROUPS: { title: string; ids: string[] }[] = [
-  { title: "核心模式", ids: ["ref2va-swap", "i2v", "image-16mp"] },
-  { title: "扩展视频", ids: ["t2v", "fl2va-keyframes", "ref2va-multi", "long-video", "pih3-fast"] },
-  { title: "专业工具", ids: ["storyboard", "inpaint", "viggle-remake", "image-4-8mp", "refmod", "quantize"] },
+  { title: "核心模式", ids: ["t2v", "i2v", "fl2va-keyframes", "ref2va-multi", "image-16mp", "image-4-8mp"] },
+  { title: "扩展视频", ids: ["ref2va-swap", "long-video", "pih3-fast"] },
+  { title: "专业工具", ids: ["storyboard", "inpaint", "viggle-remake", "refmod", "quantize"] },
 ];
 
 export function ModePicker({

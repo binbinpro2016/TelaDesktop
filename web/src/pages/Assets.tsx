@@ -6,6 +6,7 @@ import type { Bootstrap, ModelEntry } from "../lib/types";
 import { settingsHash } from "../lib/router";
 import { toast } from "../stores/toasts";
 import { bytes, dateTime } from "../lib/format";
+import { DEFAULT_MODE } from "../lib/spec";
 import { DownloadCenter } from "../components/assets/DownloadCenter";
 import {
   Badge,
@@ -24,7 +25,7 @@ import {
 const ROLE_ORDER = ["diffusion", "text_encoder", "vae", "lora", "refmod"];
 const CRITICAL_ROLES = ["diffusion", "vae"];
 // What a first render needs; the manifest plan for it drives the download hint.
-const defaultSpecSnapshot = { mode: "ref2va-swap" };
+const defaultSpecSnapshot = { mode: DEFAULT_MODE };
 
 export function AssetsPage({
   bootstrap,

@@ -5,6 +5,7 @@ import json
 import pytest
 
 from app.spec import (
+    DEFAULT_MODE,
     MODE_IDS,
     MODE_META,
     SpecError,
@@ -45,6 +46,30 @@ def test_default_spec_is_independent_copy() -> None:
     second = default_spec("ref2va-swap")
     first["refs"].append({"id": "r1", "kind": "image", "path": "a.png"})
     assert second["refs"] == []
+
+
+def test_default_mode_is_multi_reference_and_normalizes_from_empty() -> None:
+    """The workbench opens on this mode, so it must be a real, renderable spec.
+
+    ``web/src/lib/spec.ts`` carries the same constant; if either side moves the
+    other must follow, otherwise the first click renders a different mode than
+    the one the picker shows as selected.
+    """
+    assert DEFAULT_MODE == "ref2va-multi"
+    assert DEFAULT_MODE in MODE_IDS
+    assert MODE_META[DEFAULT_MODE]["label"] == "多参考生视频"
+
+    spec = default_spec()
+    assert spec["mode"] == DEFAULT_MODE
+    # A fresh clip defaults to generated speech and the usual video sampling.
+    assert spec["audio"]["mode"] == "generate"
+    assert spec["sampling"]["sampler"] == "euler"
+    assert spec["output"]["frames"] == 73
+
+    # Omitting ``mode`` entirely must land on the same mode.
+    assert normalize_spec({})["mode"] == DEFAULT_MODE
+    prepared, _issues = prepare_spec({"mode": ""})
+    assert prepared["mode"] == DEFAULT_MODE
 
 
 def test_unknown_mode_is_rejected() -> None:

@@ -40,7 +40,7 @@ from .models import ModelCatalog
 from .runner import JobRunner
 from .services import EngineService
 from .thumbs import cached_thumb
-from .spec import MODE_META, SPEC_VERSION, SpecError, default_spec, prepare_spec
+from .spec import DEFAULT_MODE, MODE_META, SPEC_VERSION, SpecError, default_spec, prepare_spec
 from .validate import ValidationContext, summarize, validate_spec
 from .util import (
     atomic_write_text,
@@ -535,7 +535,7 @@ class AppContext:
         except Exception:  # pragma: no cover - manifest is static, but stay safe
             return None
         if spec is None:
-            spec = {"mode": "ref2va-swap"}
+            spec = {"mode": DEFAULT_MODE}
         return missing_for_spec(spec, manifest, self.settings.models_dir())
 
     def _doctor_models(self, *, refresh: bool = True) -> dict[str, Any] | None:
@@ -997,18 +997,18 @@ def create_app(ctx: AppContext) -> FastAPI:
         }
 
     @app.get("/api/spec/defaults")
-    async def spec_defaults(mode: str = "ref2va-swap") -> dict[str, Any]:
+    async def spec_defaults(mode: str = DEFAULT_MODE) -> dict[str, Any]:
         return {"spec": default_spec(mode)}
 
     @app.post("/api/spec/normalize")
     async def spec_normalize(payload: SpecPayload) -> dict[str, Any]:
-        raw = payload.spec if payload.spec else {"mode": payload.mode or "ref2va-swap"}
+        raw = payload.spec if payload.spec else {"mode": payload.mode or DEFAULT_MODE}
         spec, issues = prepare_spec(raw)
         return {"spec": spec, "issues": issues, "summary": summarize(issues)}
 
     @app.post("/api/validate")
     async def validate_endpoint(payload: SpecPayload) -> dict[str, Any]:
-        raw = payload.spec if payload.spec else {"mode": payload.mode or "ref2va-swap"}
+        raw = payload.spec if payload.spec else {"mode": payload.mode or DEFAULT_MODE}
         spec, issues = prepare_spec(raw)
         context = await _validation_context(spec)
         issues.extend(validate_spec(spec, context))
@@ -1022,7 +1022,7 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.post("/api/command/preview")
     async def command_preview(payload: PreviewPayload) -> dict[str, Any]:
-        raw = payload.spec if payload.spec else {"mode": payload.mode or "ref2va-swap"}
+        raw = payload.spec if payload.spec else {"mode": payload.mode or DEFAULT_MODE}
         spec, issues = prepare_spec(raw)
         context = await _validation_context(spec)
         issues.extend(validate_spec(spec, context))
@@ -1062,7 +1062,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             argv[0] = engine_exe
             description = f"job {payload.jobId}"
         else:
-            raw = payload.spec if payload.spec else {"mode": payload.mode or "ref2va-swap"}
+            raw = payload.spec if payload.spec else {"mode": payload.mode or DEFAULT_MODE}
             spec, _issues = prepare_spec(raw)
             stem = target.stem or "tela"
             prompt_path = parent / f"{stem}.prompt.txt"
@@ -1169,7 +1169,7 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.put("/api/specs/{draft_id}")
     async def specs_put(draft_id: str, payload: DraftPayload) -> dict[str, Any]:
         # Normalize before persisting so a saved draft is always renderable.
-        base = payload.spec if payload.spec else {"mode": "ref2va-swap"}
+        base = payload.spec if payload.spec else {"mode": DEFAULT_MODE}
         spec, _issues = prepare_spec(base)
         draft = await run_in_threadpool(ctx.drafts.save, draft_id, spec, payload.title)
         return {"draft": draft}

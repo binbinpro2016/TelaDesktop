@@ -51,6 +51,11 @@ MODE_IDS: tuple[str, ...] = (
 IMAGE_MODES = frozenset({"image-16mp", "image-4-8mp"})
 VIDEO_MODES = frozenset(MODE_IDS) - IMAGE_MODES - {"refmod", "quantize"}
 
+# Mode a fresh workbench opens on, and the fallback whenever a request omits
+# ``mode``. Kept as one constant so the UI (``web/src/lib/spec.ts``), the API
+# defaults and the normalizer cannot drift apart.
+DEFAULT_MODE = "ref2va-multi"
+
 MODE_META: dict[str, dict[str, Any]] = {
     "ref2va-swap": {
         "label": "角色替换 Ref2VA",
@@ -60,7 +65,7 @@ MODE_META: dict[str, dict[str, Any]] = {
         "requires": ["checkpoint", "refs"],
     },
     "ref2va-multi": {
-        "label": "多参考合成",
+        "label": "多参考生视频",
         "description": "人物、道具、场景多图参考合成。",
         "output": "mp4",
         "p0": False,
@@ -401,7 +406,7 @@ def _is_low_precision(name: str) -> bool:
 def _base_spec() -> dict[str, Any]:
     return {
         "specVersion": SPEC_VERSION,
-        "mode": "ref2va-swap",
+        "mode": DEFAULT_MODE,
         "engine": {"version": ""},
         "model": {
             "checkpoint": "",
@@ -452,7 +457,7 @@ def _apply_output_geometry(out: dict[str, Any]) -> None:
     out.pop("size", None)
 
 
-def default_spec(mode: str = "ref2va-swap") -> dict[str, Any]:
+def default_spec(mode: str = DEFAULT_MODE) -> dict[str, Any]:
     if mode not in MODE_IDS:
         raise SpecError(f"未知生成模式：{mode}", "SPEC_MODE_INVALID")
     spec = _base_spec()
@@ -471,6 +476,14 @@ def default_spec(mode: str = "ref2va-swap") -> dict[str, Any]:
     elif mode == "ref2va-swap":
         spec["output"].update({"frames": 73, "durationS": 3})
         spec["audio"] = {"mode": "forced", "path": ""}
+        spec["quant"] = {"dit": "w4a8"}
+    elif mode == "ref2va-multi":
+        # The default landing mode, so its defaults are what a new user sees.
+        # Multi-reference clips carry generated speech like the other video
+        # modes; there is no guide video to inherit audio from.
+        spec["output"].update({"frames": 73, "durationS": 3})
+        spec["sampling"].update({"sampler": "euler", "steps": 25, "cfg": 1.0, "shift": "6/3"})
+        spec["audio"] = {"mode": "generate", "path": ""}
         spec["quant"] = {"dit": "w4a8"}
     elif mode in {"i2v", "t2v"}:
         spec["output"].update({"frames": 73, "durationS": 3})
@@ -526,7 +539,7 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Merge defaults, coerce types, snap frames/dimensions, and return notices."""
     if not isinstance(raw, dict):
         raise SpecError("spec 必须是 JSON 对象")
-    mode = _as_str(raw.get("mode"), "ref2va-swap").strip() or "ref2va-swap"
+    mode = _as_str(raw.get("mode"), DEFAULT_MODE).strip() or DEFAULT_MODE
     defaults = default_spec(mode)
     spec = _merge(defaults, raw)
     issues: list[dict[str, Any]] = []

@@ -5,7 +5,7 @@ import { Command, Layers, ListChecks, Play, TriangleAlert } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import type { Bootstrap, Spec, SpecIssue } from "../lib/types";
 import { useCommandPreview, useModes, useValidation } from "../lib/queries";
-import { applyFix, isAutoFixable, isNormalizationOf, mergeServerFixes, specKey } from "../lib/spec";
+import { DEFAULT_MODE, applyFix, isAutoFixable, isNormalizationOf, mergeServerFixes, specKey } from "../lib/spec";
 import { queueHash } from "../lib/router";
 import { useWorkbench } from "../stores/workbench";
 import { toast } from "../stores/toasts";
@@ -60,7 +60,7 @@ export function GeneratePage({
       })
       .catch(async () => {
         try {
-          const result = await api.defaults("ref2va-swap");
+          const result = await api.defaults(DEFAULT_MODE);
           if (cancelled) return;
           startNew(result.spec);
           // Keep the recommended snapshot so "恢复推荐" works before any edit.
@@ -214,7 +214,7 @@ export function GeneratePage({
 
   const newDraft = useCallback(async () => {
     try {
-      const result = await api.defaults(spec?.mode ?? "ref2va-swap");
+      const result = await api.defaults(spec?.mode ?? DEFAULT_MODE);
       startNew(result.spec, "main", "主草稿");
       setRecommended(result.spec);
       void queryClient.invalidateQueries({ queryKey: ["drafts"] });
