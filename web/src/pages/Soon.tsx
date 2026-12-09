@@ -19,7 +19,7 @@ const CONTENT: Record<
 > = {
   tools: {
     title: "创作工具",
-    subtitle: "RefMod、故事板、局部重绘与量化",
+    subtitle: "RefMod、故事板与局部重绘",
     milestone: "M5",
     icon: <Wrench size={26} />,
     summary: "围绕实际创作流程的增强工具，复用同一套任务与资产管线。",
@@ -27,7 +27,6 @@ const CONTENT: Record<
       "RefMod 三步向导",
       "故事板镜头编辑器与整体渲染",
       "遮罩局部重绘与 FaceFix",
-      "INT4 / NVFP4 量化向导",
       "左右对比与标签收藏",
     ],
   },
