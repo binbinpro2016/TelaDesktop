@@ -349,6 +349,21 @@ export interface SpecEstimate {
   basis: { frames: number; megapixels: number; steps: number; precision: string };
 }
 
+/**
+ * Windowed-render geometry computed by the backend (`window_plan`), so the
+ * per-window prompt editor shows the same window count and time spans the
+ * engine will plan. Null when windowing is off (`windowFrames` 0).
+ */
+export interface WindowPlan {
+  windows: number;
+  windowFrames: number;
+  overlap: number;
+  stepFrames: number;
+  frames: number;
+  /** Prompt beats already written (engine counts them the same way). */
+  beats: number;
+}
+
 export interface SpecValidation {
   spec: Spec;
   issues: SpecIssue[];
@@ -356,6 +371,7 @@ export interface SpecValidation {
   estimate?: SpecEstimate;
   /** Manifest plan: which models this spec needs and which are absent (M3). */
   downloads?: DownloadPlan | null;
+  windowPlan?: WindowPlan | null;
 }
 
 export interface DownloadPlanItem {

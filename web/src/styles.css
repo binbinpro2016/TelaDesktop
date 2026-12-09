@@ -4012,6 +4012,64 @@ html[data-reduce-motion="true"] *::after {
   font-size: 12px;
 }
 
+/* 分窗提示词编辑器：每个 context window 一段，保存时用 ` || ` 拼成一条提示词。 */
+.beat-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.beat-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+}
+
+.beat-row.is-missing {
+  border-left-color: var(--warn);
+}
+
+.beat-row.is-missing .section-textarea {
+  border-style: dashed;
+}
+
+.beat-row.is-extra {
+  opacity: 0.7;
+  border-left-style: dotted;
+}
+
+.beat-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.beat-row-title {
+  font-weight: 600;
+}
+
+.beat-row-remove {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.beat-row-remove:hover {
+  color: var(--danger);
+  border-color: var(--border);
+}
+
 .prompt-meta {
   display: flex;
   align-items: center;

@@ -41,7 +41,7 @@ from .runner import JobRunner
 from .services import EngineService
 from .thumbs import cached_thumb
 from .spec import DEFAULT_MODE, MODE_META, SPEC_VERSION, SpecError, default_spec, prepare_spec
-from .validate import ValidationContext, summarize, validate_spec
+from .validate import ValidationContext, summarize, validate_spec, window_plan
 from .util import (
     atomic_write_text,
     directory_size,
@@ -1018,6 +1018,9 @@ def create_app(ctx: AppContext) -> FastAPI:
             "summary": summarize(issues),
             "estimate": estimate_job(spec, vram_limit_mb=_vram_limit_mb(ctx)),
             "downloads": context.downloads,
+            # Windowed-render geometry, so the per-window prompt editor can show
+            # the same window count and time spans the engine will plan.
+            "windowPlan": window_plan(spec),
         }
 
     @app.post("/api/command/preview")

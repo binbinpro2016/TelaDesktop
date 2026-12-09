@@ -390,6 +390,7 @@ export function GeneratePage({
             spec={spec}
             onChange={setSpec}
             notice={issues.find((issue) => issue.code === "V28_WINDOW_PROMPT_BEATS") ?? null}
+            windowPlan={validation.data?.windowPlan ?? null}
           />
         </div>
         <div className="workbench-col is-side">

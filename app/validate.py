@@ -960,6 +960,36 @@ def _prompt_beats(text: str) -> list[str]:
     return [part for part in parts if part.strip()]
 
 
+def window_plan(spec: dict[str, Any]) -> dict[str, Any] | None:
+    """Windowed-render geometry for ``spec``, or None when windowing is off.
+
+    The workbench shows this verbatim (window count, per-window time span, how
+    many beats are already written), so the numbers cannot drift from what the
+    engine will actually plan.
+    """
+    memory = spec.get("memory") or {}
+    out = spec.get("output") or {}
+    try:
+        frames = int(out.get("frames") or 1)
+        window = int(memory.get("windowFrames") or 0)
+        overlap = int(memory.get("windowOverlap") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if window <= 0:
+        return None
+    overlap = max(0, min(overlap, window - 1))
+    windows = _window_count(frames, window, overlap)
+    text = str((spec.get("prompt") or {}).get("text") or "")
+    return {
+        "windows": windows,
+        "windowFrames": window,
+        "overlap": overlap,
+        "stepFrames": max(1, window - overlap),
+        "frames": max(1, frames),
+        "beats": len(_prompt_beats(text)),
+    }
+
+
 def _rule_window_prompt_beats(
     spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]
 ) -> None:
@@ -971,24 +1001,16 @@ def _rule_window_prompt_beats(
     there are fewer beats than windows the last beat is reused for the rest.
     tela stays silent about the single-beat case, so the workbench has to say it.
     """
-    memory = spec.get("memory") or {}
-    out = spec.get("output") or {}
-    try:
-        frames = int(out.get("frames") or 1)
-        window = int(memory.get("windowFrames") or 0)
-        overlap = int(memory.get("windowOverlap") or 0)
-    except (TypeError, ValueError, OverflowError):
+    plan = window_plan(spec)
+    if plan is None:
         return
-    if window <= 0:
-        return
-    windows = _window_count(frames, window, max(0, overlap))
+    windows = plan["windows"]
     if windows < 2:
         return
     if str(spec.get("mode") or "") == "storyboard":
         # 故事板 already gets one beat per shot from --shots.
         return
-    text = str((spec.get("prompt") or {}).get("text") or "")
-    beats = len(_prompt_beats(text))
+    beats = plan["beats"]
     if beats == windows:
         return
     if beats <= 1:

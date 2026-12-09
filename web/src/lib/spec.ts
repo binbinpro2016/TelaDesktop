@@ -238,6 +238,27 @@ export function joinPrompt(preamble: string, sections: Record<SixSection, string
   return head ? `${head}\n\n${body}` : body;
 }
 
+/** Mirror of app/validate.py: a `||`/`|` only splits when whitespace surrounds it. */
+const BEAT_SEPARATOR = /\s+\|\|?\s+/;
+
+/** Prompt beats as tela counts them (empty parts dropped). */
+export function splitBeats(text: string): string[] {
+  if (!text.trim()) return [];
+  return text
+    .split(BEAT_SEPARATOR)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Join per-window beats back into one prompt for the engine.
+ * Empty beats are dropped: tela treats an empty beat as absent, so writing it
+ * out would only shift the remaining beats against the window count.
+ */
+export function joinBeats(beats: string[]): string {
+  return beats.map((beat) => beat.trim()).filter(Boolean).join(" || ");
+}
+
 export function serializeSections(sections: Record<SixSection, string>): string {
   return SIX_SECTIONS.map((section) => `${section}: ${(sections[section] ?? "").trim()}`).join("\n\n");
 }

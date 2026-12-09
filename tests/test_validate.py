@@ -224,6 +224,36 @@ def test_window_count_matches_the_engine_plan() -> None:
     assert _window_count(600, 0, 39) == 1
 
 
+def test_window_plan_describes_what_the_editor_needs() -> None:
+    """The per-window prompt editor is driven entirely by this payload."""
+    from app.validate import window_plan
+
+    spec = _long_video("a || b || c")
+    plan = window_plan(spec)
+    assert plan == {
+        "windows": 6,
+        "windowFrames": 141,
+        "overlap": 39,
+        "stepFrames": 102,
+        "frames": 600,
+        "beats": 3,
+    }
+
+    # Overlap is clamped below the window so the step can never be <= 0.
+    odd = _spec(
+        {
+            "mode": "long-video",
+            "output": {"frames": 600},
+            "memory": {"windowFrames": 141, "windowOverlap": 500},
+        }
+    )
+    assert window_plan(odd)["overlap"] == 140
+    assert window_plan(odd)["stepFrames"] == 1
+
+    # No windowing => no plan.
+    assert window_plan(prepare_spec({"mode": "t2v"})[0]) is None
+
+
 def test_output_dir_is_created_and_writable(tmp_path: Path) -> None:
     spec = _spec(
         {

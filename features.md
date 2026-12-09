@@ -203,7 +203,7 @@ app/
 | C13 | LoRA 与适配器 | P1 | 多 LoRA（文件 / 强度 / fold·branch·ref）；INT4/NVFP4 自动加 `:branch`；`none`；`--dwd-adapter`；`--image-vae auto/off/path` |
 | C14 | 音频策略 | P1 | `forced / generate / none / 外部音频文件`；有 guide 视频时默认 `forced` 并展示其音轨；无 guide 默认 `generate` |
 | C15 | 首尾帧 | P1 | first/last frame 槽位；同一文件 = 无缝循环；省略 last = 首帧 I2V；与 `--ref` 图片/视频互斥；尺寸可从首帧推断 |
-| C16 | 长视频与窗口 | P1 | `--vram-budget`、`--window-frames / overlap / blend / rope`；按帧数建议窗口；`warmup:4:5` 作为推荐预设；双竖线分隔的多窗口提示词编辑辅助。**默认时长 30 秒（手动输入，1–300 秒），并预置 `window-frames 141 / overlap 39 / blend warmup:4:5`**——736 帧放不进一个窗口 |
+| C16 | 长视频与窗口 | P1 | `--vram-budget`、`--window-frames / overlap / blend / rope`；按帧数建议窗口；`warmup:4:5` 作为推荐预设；**分窗提示词编辑器**：提示词卡片第三个标签「分窗 · N 窗」，每窗一个输入框并标出该窗的时间区间（`k·step .. k·step+W`），保存时用 `\|\|` 拼成一条提示词。**默认时长 30 秒（手动输入，1–300 秒），并预置 `window-frames 141 / overlap 39 / blend warmup:4:5`**——736 帧放不进一个窗口 |
 | C17 | Viggle Remake | P1 | `--preset viggle-remake`、swap/edit checkpoint、`--pins`、`--keyframe-until`、source guide、sheet 参考；pins 与首尾帧互斥校验 |
 | C18 | pi-H3 1.5 | P1 | 4/2 步 DWD、shift `12/3`、`--dwd-adapter` 或 Video VAE 适配器；说明"DWD 模式无需 Video VAE" |
 | C19 | 显存与耗时预估 | P1 | 输入 GPU / 分辨率 / 帧数 / 精度 / 窗口 → 估算峰值显存与耗时；超预算时建议 6/8/12/16 GB 档、降分辨率或开 spark；显示同配置历史实测 |

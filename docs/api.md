@@ -196,6 +196,13 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 与体积。清单能提供的必填模型缺失时，对应的 `V22_MODEL_MISSING` 的 `fix` 变成
 `{ kind: "download", route: "#/assets/downloads" }`，工作台可以直接跳到下载中心。
 
+`POST /api/validate` 还返回 `windowPlan`（分窗几何，开了窗才有，否则 `null`）：
+`{ windows, windowFrames, overlap, stepFrames, frames, beats }`。窗口数按引擎的规划算
+（`1 + ceil((frames - windowFrames) / stepFrames)`），`beats` 是按 `||` 切开后的提示词段数。
+工作台的「分窗」提示词编辑器直接读它来画每窗的时间区间（`第 k 窗 =
+k·stepFrames/24 .. (k·stepFrames+windowFrames)/24 秒`），所以界面上的窗口数不会和引擎算出的一致。
+`beats != windows` 时同时会有一条 `V28_WINDOW_PROMPT_BEATS` 警告。
+
 ---
 
 ## 5. 模型、草稿与素材

@@ -72,6 +72,31 @@ def test_validate_endpoint_returns_block(client_env) -> None:
     assert body["summary"]["ok"] is False
 
 
+def test_validate_endpoint_exposes_window_plan(client_env) -> None:
+    """The per-window prompt editor reads its window count from here."""
+    client, _ctx, _tmp = client_env
+    body = client.post(
+        "/api/validate",
+        json={
+            "spec": {
+                "mode": "long-video",
+                "output": {"frames": 600},
+                "memory": {"windowFrames": 141, "windowOverlap": 39},
+                "prompt": {"text": "one beat"},
+            }
+        },
+    ).json()
+    plan = body["windowPlan"]
+    assert plan["windows"] == 6
+    assert plan["stepFrames"] == 102
+    assert plan["beats"] == 1
+    assert "V28_WINDOW_PROMPT_BEATS" in {issue["code"] for issue in body["issues"]}
+
+    # Off-windowing modes report null so the editor hides the tab.
+    plain = client.post("/api/validate", json={"spec": {"mode": "t2v"}}).json()
+    assert plain["windowPlan"] is None
+
+
 def test_command_preview_endpoint(client_env) -> None:
     client, _ctx, _tmp = client_env
     response = client.post(
