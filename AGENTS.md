@@ -41,7 +41,7 @@
   - `python -m pytest -q`：**381 passed**（M2-K 后实测）。沙箱内 pytest 建临时目录用 `mode=0700`，DSH 文件沙箱一律拒绝列目录（`WinError 5`），`--basetemp` 指向工作区也绕不过（只有 PowerShell 建的目录 Python 才能列）。绕过方式：临时插件把 `Path.mkdir`/`tempfile.mkdtemp` 的 mode 改成 `0o777`，例如 `.tmp/aclfix.py` + `$env:PYTHONPATH=".tmp"; python -m pytest -q -p aclfix --basetemp .tmp\pt --junitxml .tmp\r.xml`。这类脚本是生成物，不入库。
   - `pnpm exec tsc --noEmit`：通过。`pnpm build`：M2-K 打包时通过；**DSH 文件沙箱里跑不了**——Vite 加载配置时 esbuild 要 `spawn` 子进程并捕获管道，直接报 `spawn EPERM`（`--configLoader runner` 也走 `exec`，同样被拒）。这是沙箱边界，不是代码问题；需要完整权限环境或修 `build.ps1` 前手动补跑。
   - M3 新增：**432 passed**（M3 后实测；含 `tests/test_manifest.py`、`tests/test_modelplan.py`、`tests/test_downloader.py`、`tests/test_api_downloads.py`）。下载用例走 `tests/hub_server.py` 的本地假 Hub（Range / 206 / ETag / 404 / 断流），不访问外网。
-  - **M3 前端只过了 `tsc --noEmit`**：`pnpm build` 在沙箱里跑不了（见上），`DownloadCenter` 的界面需要在完整权限下构建后人工看一眼。
+  - **M3 前端已真实构建**：2026-12-09 15:29 在完整权限环境下跑通了 `pnpm build`（Vite 产出 `index-B5HEFfXw.js`），并确认打包进 `dist\TelaDesktop\_internal\web\dist` 的 bundle 含下载中心文案、`hf-mirror`、`model.download.state` 与 `#/assets/downloads` 路由。**沙箱（workspace-write）里仍然跑不了**——esbuild 要 `spawn` 子进程并捕获管道，直接 `spawn EPERM`；需要完整权限环境。
   - M3 真机单文件下载已验证：`vae-image-ostris-fp16`（1.1 GB，走 hf-mirror，`verified=size`）落盘到 `F:\Workspace\tela-models\vae\`，日志见 `dist\TelaDesktop\logs\app-2026-12-09.log`。
   - **退出路径修复**：`app/main.py` 曾以位置参数调用 `ctx.runner.shutdown(10.0)`，而签名是仅关键字 `shutdown(*, timeout=…)`，于是每次退出都抛 `TypeError` 被 `except` 吞掉——runner 线程没 join、运行中的任务没取消。现改为 `shutdown(timeout=10.0)`，并在 `tests/test_main.py` 加了 AST 守卫，扫 `app/*.py` 里所有 `.shutdown(...)` 调用，出现位置参数或 `*args` 就失败。
   - 端到端（假引擎）：成功 / OOM 诊断 / 取消 / 重试 / 中断恢复 / 复现 六条路径。
@@ -49,8 +49,8 @@
   - 安装包：静默安装 / 静默卸载保留用户数据 已验证。
   - M2 新增：预估随帧数/步数/分辨率/精度单调变化并有上限分级；批量 seed 序列与上限夹取；引擎互斥 5 个端点全部 409。
   - M2-F/G 新增：阻止休眠开关在渲染前后各调一次 API（关闭时零调用）；keepZip 两种取值与设置读取异常；导出 ps1 带 BOM + 落盘 prompt、bat 无 BOM、扩展名/目录校验、按 job.json 导出；HUD 日志去噪与进度解析；真实出片闭环。
-- 产物（最近一次打包：产品改名 Tela Desktop + 新图标）：
-  - **注意：这批产物打在退出路径修复之前**，`dist` 里的 0.3.3 仍带 `shutdown(10.0)` 的 `TypeError`；要让安装包包含修复，需要重新跑 `.\build.ps1`（版本号不变，产物文件名不变）。
+- 产物（最近一次打包：2026-12-09 15:30，含退出路径修复）：
+  - 这批 0.3.3 产物**已包含** `shutdown(timeout=10.0)` 修复：打包后从 `TelaDesktop.exe` 的 PYZ 里反编译 `app.main` 确认调用是 `CALL_KW` + `('timeout',)`，并在装好的安装版上真跑一次关窗退出（日志有 `Tela Desktop stopped`、无 `shutdown failed`、退出码 0）。静默安装 / 静默卸载保留用户数据也已复验。
   - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版。
   - `dist\TelaDesktop-Setup-0.3.3.exe` —— NSIS 安装包。
   - `F:\TelaStudio-发布\TelaDesktop-Setup-0.3.3.exe` —— 工作区外的发布副本。
