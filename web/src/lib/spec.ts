@@ -134,21 +134,30 @@ export const MEGAPIXEL_PRESETS = [0.25, 0.5, 0.75, 0.92, 1, 1.5, 2, 4, 6.23, 8, 
 
 export const DURATION_MIN = 1;
 export const DURATION_MAX = 15;
+/** 长视频 is windowed, so it accepts much longer clips than the other modes. */
+export const DURATION_MAX_LONG = 300;
+export const LONG_DURATION_MODES = ["long-video"] as const;
+
+/** Mirrors app/spec.py duration_bounds: which clip lengths a mode accepts. */
+export function durationBoundsFor(mode: string | undefined): { min: number; max: number } {
+  const max = mode && (LONG_DURATION_MODES as readonly string[]).includes(mode) ? DURATION_MAX_LONG : DURATION_MAX;
+  return { min: DURATION_MIN, max };
+}
 
 /**
  * Mirrors app/spec.py frames_for_duration:
  * `max(5, round(a*24)) + (5 - max(5, round(a*24)) % 17) % 17`
  */
-export function framesForDuration(seconds: number): number {
-  const clamped = Math.min(Math.max(Number.isFinite(seconds) ? seconds : DURATION_MIN, DURATION_MIN), DURATION_MAX);
+export function framesForDuration(seconds: number, maxSeconds: number = DURATION_MAX): number {
+  const clamped = Math.min(Math.max(Number.isFinite(seconds) ? seconds : DURATION_MIN, DURATION_MIN), maxSeconds);
   const base = Math.max(5, Math.round(clamped * FPS));
   return base + ((5 - (base % 17)) % 17 + 17) % 17;
 }
 
 /** Best-effort inverse for drafts that only stored frames. */
-export function durationFromFrames(frames: number): number {
+export function durationFromFrames(frames: number, maxSeconds: number = DURATION_MAX): number {
   if (!Number.isFinite(frames) || frames <= 1) return DURATION_MIN;
-  return Math.min(DURATION_MAX, Math.max(DURATION_MIN, Math.round(frames / FPS)));
+  return Math.min(maxSeconds, Math.max(DURATION_MIN, Math.round(frames / FPS)));
 }
 
 /**

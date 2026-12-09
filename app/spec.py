@@ -15,6 +15,10 @@ DIM_STEP = 32
 FRAMES_PER_SECOND = 24
 DURATION_MIN = 1
 DURATION_MAX = 15
+# 长视频 is windowed, so a single clip can be far longer than the 15 s ceiling the
+# other video modes use. Five minutes stays well under MAX_FRAMES.
+DURATION_MAX_LONG = 300
+LONG_DURATION_MODES = frozenset({"long-video"})
 # Aspect ratios offered by the output panel. Order is the UI order.
 ASPECTS = ("1:1", "4:3", "3:2", "16:9", "21:9", "32:9", "9:16", "3:4", "2:3", "4:5", "5:4")
 
@@ -363,7 +367,16 @@ def _round_half_up(value: float) -> int:
     return int(math.floor(value + 0.5)) if value >= 0 else -int(math.floor(-value + 0.5))
 
 
-def frames_for_duration(seconds: Any) -> int:
+def duration_bounds(mode: str) -> tuple[int, int]:
+    """Accepted clip length (seconds) for ``mode``.
+
+    Only 长视频 allows clips past the 15 s ceiling the other video modes use; its
+    duration is a free-form input in the UI, the rest stay on a short preset list.
+    """
+    return DURATION_MIN, DURATION_MAX_LONG if mode in LONG_DURATION_MODES else DURATION_MAX
+
+
+def frames_for_duration(seconds: Any, *, max_seconds: int = DURATION_MAX) -> int:
     """Frame count for a clip duration, snapped up onto the 17k+5 grid.
 
     ``frames = max(5, round(a*24)) + (5 - max(5, round(a*24)) % 17) % 17``
@@ -374,7 +387,7 @@ def frames_for_duration(seconds: Any) -> int:
         value = float(DURATION_MIN)
     if not math.isfinite(value):
         value = float(DURATION_MIN)
-    value = min(max(value, float(DURATION_MIN)), float(DURATION_MAX))
+    value = min(max(value, float(DURATION_MIN)), float(max_seconds))
     base = max(FRAME_BASE, _round_half_up(value * FRAMES_PER_SECOND))
     return base + (FRAME_BASE - base % FRAME_STEP) % FRAME_STEP
 
@@ -529,6 +542,16 @@ def default_spec(mode: str = DEFAULT_MODE) -> dict[str, Any]:
         spec["output"].update({"frames": 73, "durationS": 3})
         spec["sampling"].update({"sampler": "piflow", "steps": 4, "cfg": 1.0, "shift": "12/3"})
         spec["quant"] = {"dit": "w4a8"}
+    elif mode == "long-video":
+        # 30 s is the mode's default clip length (editable in the output panel).
+        long_max = duration_bounds(mode)[1]
+        spec["output"].update({"frames": frames_for_duration(30, max_seconds=long_max), "durationS": 30})
+        spec["sampling"].update({"sampler": "euler", "steps": 25, "cfg": 1.0, "shift": "6/3"})
+        # 736 frames do not fit one window; ship the windowing defaults the mode
+        # documents so the default 30 s clip is actually renderable.
+        spec["memory"] = {"windowFrames": 141, "windowOverlap": 39, "windowBlend": "warmup:4:5"}
+        spec["audio"] = {"mode": "generate", "path": ""}
+        spec["quant"] = {"dit": "w4a8"}
     _apply_output_geometry(spec["output"])
     return spec
 
@@ -678,9 +701,10 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         out.pop("durationS", None)
     elif "durationS" in raw_out:
         duration = _as_float(raw_out.get("durationS"), 0)
-        if DURATION_MIN <= duration <= DURATION_MAX:
+        low, high = duration_bounds(mode)
+        if low <= duration <= high:
             out["durationS"] = _round_half_up(duration) if float(duration).is_integer() else duration
-            out["frames"] = frames_for_duration(out["durationS"])
+            out["frames"] = frames_for_duration(out["durationS"], max_seconds=high)
         else:
             out.pop("durationS", None)
     elif "frames" in raw_out:

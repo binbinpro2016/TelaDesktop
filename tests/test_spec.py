@@ -11,6 +11,7 @@ from app.spec import (
     SpecError,
     default_spec,
     dimensions_for,
+    duration_bounds,
     frames_for_duration,
     mode_inputs,
     normalize_spec,
@@ -98,6 +99,42 @@ def test_every_mode_declares_which_material_slots_it_uses() -> None:
             if need in MODE_META[mode]["requires"]:
                 expected = "refs" if need == "refs" else "frames"
                 assert expected in mode_inputs(mode), f"{mode} requires {need} but hides {expected}"
+
+
+def test_long_video_takes_a_free_duration_and_others_stay_capped() -> None:
+    """长视频 is the only mode with an editable clip length.
+
+    Its duration is typed in, defaults to 30 s, and must survive normalisation;
+    every other video mode still rejects anything past the 15 s preset ceiling and
+    falls back to its own default.
+    """
+    assert duration_bounds("long-video") == (1, 300)
+    assert duration_bounds("t2v") == (1, 15)
+
+    spec = default_spec("long-video")
+    assert spec["output"]["durationS"] == 30
+    assert spec["output"]["frames"] == frames_for_duration(30, max_seconds=300) == 736
+    # A 30 s clip does not fit one window, so the mode ships windowing defaults.
+    assert spec["memory"]["windowFrames"] == 141
+    assert spec["memory"]["windowOverlap"] == 39
+
+    # In range for 长视频, out of range for everything else.
+    kept, _ = prepare_spec({"mode": "long-video", "output": {"durationS": 30}})
+    assert kept["output"]["durationS"] == 30
+    assert kept["output"]["frames"] == 736
+    dropped, _ = prepare_spec({"mode": "t2v", "output": {"durationS": 30}})
+    assert "durationS" not in dropped["output"]
+    assert dropped["output"]["frames"] == 73
+
+    # Past the long ceiling: duration is dropped, the mode default stands.
+    too_long, _ = prepare_spec({"mode": "long-video", "output": {"durationS": 999}})
+    assert "durationS" not in too_long["output"]
+    assert too_long["output"]["frames"] == 736
+
+    # Every frame count stays on the 17k+5 grid.
+    for seconds in (1, 3, 15, 30, 60, 300):
+        frames = frames_for_duration(seconds, max_seconds=300)
+        assert frames % 17 == 5
 
 
 def test_unknown_mode_is_rejected() -> None:

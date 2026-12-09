@@ -196,14 +196,14 @@ app/
 | C06 | 台词语法辅助 | P1 | **已实现**：`<d>[English] …</d>` 标签计数、描述里出现说话/唱歌却没有台词标签时警告。**未实现**：高亮、语言代码下拉、逐句列表、未闭合标签检查 |
 | C07 | 提示词库 | P1 | 片段/整段保存、标签、搜索、插入、导入导出；内置官方模板与示例 |
 | C08 | 负面提示词 | P1 | 仅 `cfg > 1.0` 可用；否则灰显并注明原因 |
-| C09 | 基础参数 | P0 | checkpoint / preset；size 预设 + 自定义（强制 32 倍数、宽高比锁定）；frames 网格吸附（`1` 或 `17k+5`，显示秒数 @24fps）；seed（0 / -1 / 自定义 / 随机）；输出路径、格式、命名模板、CRF、pix-fmt |
+| C09 | 基础参数 | P0 | checkpoint / preset；size 预设 + 自定义（强制 32 倍数、宽高比锁定）；**时长**按模式决定控件——多数模式是 1–15 秒下拉预设，**长视频是手动输入（1–300 秒，默认 30 秒）**；帧数由时长推导并吸附到 `1` 或 `17k+5`（@24fps）；seed（0 / -1 / 自定义 / 随机）；输出路径、格式、命名模板、CRF、pix-fmt |
 | C10 | 采样参数 | P0 | sampler（lcm / euler / piflow）、steps、cfg、shift（V/A）、knots；按 checkpoint 自动填推荐值；一键"恢复推荐" |
 | C11 | 精度参数 | P0 | 分部件设置 `dit / attn / attn-dense / attn-sparse / vae-video-enc / vae-video-dec / text`；按架构与 checkpoint 过滤非法选项；每项附含义与显存影响 |
 | C12 | 加速与缓存 | P1 | `spark`（topk / warmup / min-rows / tau）、`step-cache`（reuse / tea / taylor + thresh）、`cuda-graph`、`ref-cache`、`ref-tokens`、`ref-mask`、`ref-vlm-drop`、`qkv-chunk`、`preload-codecs`、`encode-cache` |
 | C13 | LoRA 与适配器 | P1 | 多 LoRA（文件 / 强度 / fold·branch·ref）；INT4/NVFP4 自动加 `:branch`；`none`；`--dwd-adapter`；`--image-vae auto/off/path` |
 | C14 | 音频策略 | P1 | `forced / generate / none / 外部音频文件`；有 guide 视频时默认 `forced` 并展示其音轨；无 guide 默认 `generate` |
 | C15 | 首尾帧 | P1 | first/last frame 槽位；同一文件 = 无缝循环；省略 last = 首帧 I2V；与 `--ref` 图片/视频互斥；尺寸可从首帧推断 |
-| C16 | 长视频与窗口 | P1 | `--vram-budget`、`--window-frames / overlap / blend / rope`；按帧数建议窗口；`warmup:4:5` 作为推荐预设；双竖线分隔的多窗口提示词编辑辅助 |
+| C16 | 长视频与窗口 | P1 | `--vram-budget`、`--window-frames / overlap / blend / rope`；按帧数建议窗口；`warmup:4:5` 作为推荐预设；双竖线分隔的多窗口提示词编辑辅助。**默认时长 30 秒（手动输入，1–300 秒），并预置 `window-frames 141 / overlap 39 / blend warmup:4:5`**——736 帧放不进一个窗口 |
 | C17 | Viggle Remake | P1 | `--preset viggle-remake`、swap/edit checkpoint、`--pins`、`--keyframe-until`、source guide、sheet 参考；pins 与首尾帧互斥校验 |
 | C18 | pi-H3 1.5 | P1 | 4/2 步 DWD、shift `12/3`、`--dwd-adapter` 或 Video VAE 适配器；说明"DWD 模式无需 Video VAE" |
 | C19 | 显存与耗时预估 | P1 | 输入 GPU / 分辨率 / 帧数 / 精度 / 窗口 → 估算峰值显存与耗时；超预算时建议 6/8/12/16 GB 档、降分辨率或开 spark；显示同配置历史实测 |

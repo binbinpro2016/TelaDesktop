@@ -172,6 +172,17 @@ if (-not $SkipApp) {
     $spec = Join-Path $Root "TelaDesktop.spec"
     Assert-File $spec "缺少 TelaDesktop.spec"
 
+    # A previously built app that is still running holds logs\*.log open and
+    # makes the delete below fail. Reap anything running from the directory we
+    # are about to replace (matched by path, so a copy elsewhere is untouched).
+    $running = Get-Process -Name "TelaDesktop" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($AppDir, [StringComparison]::OrdinalIgnoreCase) }
+    foreach ($proc in $running) {
+        Write-Warn2 "上一次构建的进程仍在运行（pid $($proc.Id)），正在结束"
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    }
+    if ($running) { Start-Sleep -Milliseconds 500 }
+
     if (Test-Path $AppDir) { Remove-Item $AppDir -Recurse -Force }
 
     $prevEap = $ErrorActionPreference

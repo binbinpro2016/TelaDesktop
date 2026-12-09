@@ -136,14 +136,23 @@ def test_window_overlap_blocks() -> None:
 
 
 def test_long_video_without_window_warns() -> None:
+    # 长视频 now ships windowing defaults, so "no window" has to be asked for
+    # explicitly (windowFrames 0). The rule still has to fire in that case.
     spec = _spec(
         {
             "mode": "long-video",
             "output": {"frames": 243},
-            "memory": {"vramBudget": "auto"},
+            "memory": {"vramBudget": "auto", "windowFrames": 0, "windowOverlap": 0, "windowBlend": ""},
         }
     )
     assert "V25_LONG_VIDEO_VRAM" in _codes(validate_spec(spec))
+
+
+def test_long_video_defaults_do_not_trip_the_window_warning() -> None:
+    """The 30 s default is windowed out of the box, so it validates clean."""
+    spec = prepare_spec({"mode": "long-video"})[0]
+    assert spec["output"]["frames"] == 736
+    assert "V25_LONG_VIDEO_VRAM" not in _codes(validate_spec(spec))
 
 
 def test_output_dir_is_created_and_writable(tmp_path: Path) -> None:

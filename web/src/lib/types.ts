@@ -282,7 +282,10 @@ export interface Spec {
     megapixels?: number;
     width?: number;
     height?: number;
-    /** Clip length in seconds (1-15); frames is derived from it. */
+    /**
+     * Clip length in seconds; frames is derived from it. Preset 1–15 s for most
+     * modes, free-form 1–300 s for 长视频 (`durationBoundsFor` in lib/spec.ts).
+     */
     durationS?: number;
     frames: number;
     seed: number;

@@ -23,6 +23,7 @@ import {
   MEGAPIXEL_PRESETS,
   aspectLabel,
   dimensionsFor,
+  durationBoundsFor,
   durationFromFrames,
   formatFrames,
   framesForDuration,
@@ -96,11 +97,37 @@ export function ParamsPanel({
     () => Array.from({ length: DURATION_MAX - DURATION_MIN + 1 }, (_, index) => DURATION_MIN + index),
     [],
   );
+  // 长视频 accepts a typed clip length; every other mode keeps the short preset
+  // list. Both bounds and the frame derivation come from one place so the value
+  // shown here matches what the backend clamps to.
+  const durationBounds = durationBoundsFor(spec.mode);
+  const freeDuration = durationBounds.max > DURATION_MAX;
   // durationS is authoritative when present; older drafts only stored frames.
   const duration =
     spec.output.durationS !== undefined
       ? Math.round(spec.output.durationS)
-      : durationFromFrames(frames);
+      : durationFromFrames(frames, durationBounds.max);
+  // Free-form entry keeps a local draft so clearing the field mid-typing does not
+  // snap back to the last committed value. Committed on blur.
+  const [durationDraft, setDurationDraft] = useState<string | null>(null);
+  const shownDuration = durationDraft ?? String(duration);
+
+  const setDuration = (seconds: number) => {
+    const clamped = Math.min(Math.max(Math.round(seconds), durationBounds.min), durationBounds.max);
+    patch((draft) => {
+      draft.output.durationS = clamped;
+      // The backend derives frames; mirror it so the preview and the queued
+      // command agree before the round-trip lands.
+      draft.output.frames = framesForDuration(clamped, durationBounds.max);
+    });
+  };
+  const commitDurationDraft = () => {
+    const parsed = Number(durationDraft);
+    if (durationDraft !== null && Number.isFinite(parsed) && parsed >= durationBounds.min) {
+      setDuration(parsed);
+    }
+    setDurationDraft(null);
+  };
 
   const applyGeometry = (nextAspect: string, nextMegapixels: number | null) => {    if (!nextAspect || nextMegapixels === null) return;
     patch((draft) => {
@@ -487,28 +514,46 @@ export function ParamsPanel({
           <div className="form-grid-2">
             <label className="field" data-field="output.frames">
               <span className="field-label">时长</span>
-              <Select
-                value={String(duration)}
-                onChange={(event) => {
-                  const seconds = num(event.target.value, 3);
-                  patch((draft) => {
-                    draft.output.durationS = seconds;
-                    // The backend derives frames; mirror it so the preview and
-                    // the queued command agree before the round-trip lands.
-                    draft.output.frames = framesForDuration(seconds);
-                  });
-                }}
-                aria-label="时长（秒）"
-                disabled={isImageMode}
-              >
-                {durationOptions.map((seconds) => (
-                  <option key={seconds} value={String(seconds)}>
-                    {seconds} 秒 · {framesForDuration(seconds)} 帧
-                  </option>
-                ))}
-              </Select>
+              {freeDuration ? (
+                <div className="row gap-1">
+                  <Input
+                    type="number"
+                    className="input-sm mono"
+                    min={durationBounds.min}
+                    max={durationBounds.max}
+                    step={1}
+                    value={shownDuration}
+                    placeholder="30"
+                    onChange={(event) => setDurationDraft(event.target.value)}
+                    onBlur={commitDurationDraft}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") event.currentTarget.blur();
+                    }}
+                    aria-label="时长（秒）"
+                    disabled={isImageMode}
+                  />
+                  <span className="muted small">秒</span>
+                </div>
+              ) : (
+                <Select
+                  value={String(duration)}
+                  onChange={(event) => setDuration(num(event.target.value, 3))}
+                  aria-label="时长（秒）"
+                  disabled={isImageMode}
+                >
+                  {durationOptions.map((seconds) => (
+                    <option key={seconds} value={String(seconds)}>
+                      {seconds} 秒 · {framesForDuration(seconds, durationBounds.max)} 帧
+                    </option>
+                  ))}
+                </Select>
+              )}
               <span className={clsx("field-hint", !framesValid && "warn-text")}>
-                {isImageMode ? "图片模式固定 1 帧" : formatFrames(frames)}
+                {isImageMode
+                  ? "图片模式固定 1 帧"
+                  : freeDuration
+                    ? `${formatFrames(frames)} · 可输入 ${durationBounds.min}–${durationBounds.max} 秒`
+                    : formatFrames(frames)}
               </span>
             </label>
             <div className="field" data-field="output.dimensions">
