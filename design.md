@@ -5,22 +5,27 @@
 > 关联文档：[features.md](./features.md)（功能清单，本文的需求基线）
 > 上游引擎：[sfumato-ai/tela](https://github.com/sfumato-ai/tela) · 基线版本 `v0.4.34`
 > 基座项目：`../win-demo-app`（Windows 安装器 + PyInstaller + 硬件探测）
-> 状态：设计评审中，**未开始编码**
+> 状态：**M0 + M1 + M2 + M3 已实现**（应用版本 `0.3.3`）；本文其余章节仍是设计目标，未落地的部分见各处的「实现现状」注记
+>
+> **阅读方式（2026-12-09）**：本文是架构与设计的**权威说明**，但不是实现快照。
+> 已交付范围以 [README.md](./README.md) 的功能列表与 [AGENTS.md](./AGENTS.md) 的「当前状态」为准；
+> 实际端点以 [docs/api.md](./docs/api.md) 为准（本文 §6.2 的端点表含尚未实现的设计项）。
+> 凡是本文与代码冲突的地方，**以代码为准**，并在下文对应位置加了「实现现状」注记。
 
 ---
 
 ## 0. 决策摘要（相对 features.md 的变化）
 
-| 议题 | features.md 待确认项 | 本设计结论 |
-|---|---|---|
-| 引擎分发 | 是否内置 tela | **内置构建时的最新稳定版**；设置页可检查更新、安装、切换、回滚 |
-| 引擎回滚 | 未定义 | 始终保留**最近一个**旧版本作为备份；回滚即与当前版本互换 |
-| UI 技术栈 | tkinter 还是 WebView2 | **WebView2**（EdgeChromium 内核），Python 侧用 pywebview 承载 |
-| 前后端通信 | 未定义 | 本地 HTTP + SSE 事件流（不用 `js_api` 传大消息） |
-| 视频预览 | ffmpeg 抓帧或内嵌 WebView2 | **WebView2 内嵌 `<video>` 原生播放**；抓帧仅用于缩略图 |
-| 前端框架 | 未定义 | React 18 + TypeScript + Vite + Tailwind + Radix 原语 |
-| 应用状态存储 | JSON 或 SQLite | **SQLite（stdlib）+ 每任务 `job.json` 快照** |
-| 视觉风格 | 未定义 | Modern Dark / 电影感深色 + 琥珀色强调，密度档 8/10 |
+| 议题 | features.md 待确认项 | 本设计结论 | 落地 |
+|---|---|---|---|
+| 引擎分发 | 是否内置 tela | **可选内置**构建时的最新稳定版（`-EngineDir`）；设置页可检查更新、安装、切换、回滚 | ✅ |
+| 引擎回滚 | 未定义 | 始终保留**最近一个**旧版本作为备份；回滚即与当前版本互换 | ✅ |
+| UI 技术栈 | tkinter 还是 WebView2 | **WebView2**（EdgeChromium 内核），Python 侧用 pywebview 承载 | ✅ |
+| 前后端通信 | 未定义 | 本地 HTTP + SSE 事件流（不用 `js_api` 传大消息） | ✅ |
+| 视频预览 | ffmpeg 抓帧或内嵌 WebView2 | **WebView2 内嵌 `<video>` 原生播放**。**没有抓帧**：视频/音频缩略图返回 415，前端显示占位 | ✅（抓帧未做） |
+| 前端框架 | 未定义 | React 18 + TypeScript + Vite + Tailwind + Radix 原语 | ✅ |
+| 应用状态存储 | JSON 或 SQLite | **SQLite（stdlib）+ 每任务 `job.json` 快照** | ✅ |
+| 视觉风格 | 未定义 | Modern Dark / 电影感深色 + 琥珀色强调，密度档 8/10 | ✅ |
 
 ---
 
@@ -51,14 +56,14 @@
 
 ### 1.2 目标
 
-| # | 目标 | 可衡量标准 |
-|---|---|---|
-| G1 | 零命令行完成一次生成 | 新用户 10 分钟内跑出第一个 mp4 |
-| G2 | 运行前拦截硬约束 | features.md §6 的 27 条规则 100% 有 UI 反馈，阻断项不进入子进程 |
-| G3 | 产物可复现 | 每个产物可由 `job.json` 还原为一条可直接执行的命令 |
-| G4 | 长任务可控 | 取消 3 秒内结束进程树；崩溃后队列状态可恢复且不误判完成 |
-| G5 | 引擎可运维 | 内置即用；检查更新 → 校验 → 原子切换 → 一键回滚，全程不碰命令行 |
-| G6 | 原生体验 | 内嵌视频播放、拖放、系统通知、任务栏进度、深色标题栏，不跳浏览器 |
+| # | 目标 | 可衡量标准 | 现状 |
+|---|---|---|---|
+| G1 | 零命令行完成一次生成 | 新用户 10 分钟内跑出第一个 mp4 | ✅ 真机跑通（t2v 73 帧） |
+| G2 | 运行前拦截硬约束 | features.md §6 的 27 条规则 100% 有 UI 反馈，阻断项不进入子进程 | ✅ |
+| G3 | 产物可复现 | 每个产物可由 `job.json` 还原为一条可直接执行的命令 | ✅ |
+| G4 | 长任务可控 | 取消 3 秒内结束进程树；崩溃后队列状态可恢复且不误判完成 | ✅（显存检查未做） |
+| G5 | 引擎可运维 | 内置即用；检查更新 → 校验 → 原子切换 → 一键回滚，全程不碰命令行 | ✅ |
+| G6 | 原生体验 | 内嵌视频播放 ✅、拖放 ❌、系统通知 ❌（只有应用内 toast）、任务栏进度 ❌、深色标题栏 ✅ | ⚠️ 部分 |
 
 ### 1.3 非目标（本期边界）
 
@@ -76,9 +81,9 @@
 | 角色 | 关注点 | 设计含义 |
 |---|---|---|
 | AI 视频创作者 | 出片速度、参考一致性、批量 seed | 工作台要快，参数有推荐值，队列要稳 |
-| 技术型用户 / Agent 开发者 | 命令可复制、参数完整、API 可调 | 命令预览、配方导出、serve 控制台 |
-| 小型工作室 | 多项目、素材复用、团队交接 | 作品库、标签、`job.json` 可移植 |
-| 排障者 | 为什么失败、显存够不够 | 分级诊断、显存曲线、日志与诊断包 |
+| 技术型用户 / Agent 开发者 | 命令可复制、参数完整、API 可调 | 命令预览 ✅、配方导出 ❌、serve 控制台 ❌ |
+| 小型工作室 | 多项目、素材复用、团队交接 | 作品库 ✅、标签 ❌、`job.json` 可移植 ✅ |
+| 排障者 | 为什么失败、显存够不够 | 分级诊断 ✅、显存曲线 ❌（只有预估）、日志与诊断包 ✅ |
 
 ---
 
@@ -90,20 +95,22 @@
 
 | 域 | 内容 |
 |---|---|
-| 环境 | GPU/驱动/sm 架构判定与阻断、`doctor --json` 可视化、ffmpeg 检测 |
-| 引擎 | 内置引擎、版本展示、检查更新、安装/切换/回滚（含备份） |
+| 环境 | GPU/驱动/sm 架构判定与阻断、`doctor --json` 可视化、ffmpeg 检测（仅 PATH） |
+| 引擎 | 内置引擎（可选）、版本展示、检查更新、安装/切换/回滚（含备份）、本地 zip 导入 |
 | 模型 | 扫描（主根 + 可选只读 ComfyUI 目录）、缺失检测、可解析性校验、推荐包下载（断点续传 + 校验）、ComfyUI 复用（DiT / LoRA 走绝对路径） |
 | 生成 | Ref2VA 角色替换、I2V 单图动画、16.82 MP 静图、六段式提示词编辑器 |
 | 校验 | §6 全量规则 + 字段定位 + 一键修复 |
-| 运行 | 队列、日志、取消、失败诊断、显存采样 |
+| 运行 | 队列、日志、取消、失败诊断（**显存采样未做**） |
 | 结果 | 图片查看、视频内嵌播放、一键复现、作品库索引 |
-| 外壳 | 单实例、拖放、设置、日志、安装/卸载 |
+| 外壳 | 单实例、设置、日志、安装/卸载（**拖放未做**） |
 
 ### 2.2 迭代增量
 
-- **M2**：FL2VA / T2V / 首尾帧 / pi-H3 / Viggle Remake、批量矩阵、通知、更新检查自动化
-- **M3**：RefMod、故事板、长视频窗口、局部重绘 / FaceFix、对比视图、配方库
-- **M4**：`serve` 控制台、`quantize`、诊断包、主题、i18n、便携模式
+> 编号对应 §12：M2 已交付、M3 已交付（含缺口）、M4/M5/M6 未开始。
+
+- **M4**：FL2VA / T2V / 首尾帧 / pi-H3 / Viggle Remake、批量矩阵、配方库（Spec 层已支持这些模式，缺专用界面）
+- **M5**：RefMod、故事板、长视频窗口、局部重绘 / FaceFix、对比视图
+- **M6**：`serve` 控制台、`quantize`、i18n、便携模式（诊断包与 3 条快捷键已做）
 
 ### 2.3 关键约束（来自上游，不可协商）
 
@@ -141,7 +148,7 @@
 - **背景**：`js_api` 适合零散调用，但日志流、进度、批量事件需要持续推送；且大量消息走 JS 桥会阻塞 UI 线程。
 - **决策**：启动一个**仅绑定 127.0.0.1 的 FastAPI/uvicorn 服务**，前端由同一服务托管；REST 负责命令，SSE 负责事件流。
 - **收益**：
-  - 前后端彻底解耦，前端可在普通浏览器开发调试；E2E 测试可直接跑 Playwright。
+  - 前后端彻底解耦，前端可在普通浏览器开发调试（`--browser`）；这也是将来上 Playwright E2E 的可行路径（**目前尚未配置**）。
   - 大文件（视频/图片）走 HTTP Range，天然支持拖动播放。
   - SSE 断线自动重连，配合 `Last-Event-ID` 补发日志。
 - **安全**：随机端口 + 同源会话 Cookie + Origin 校验 + 变更请求自定义头（见 §9）。
@@ -153,15 +160,16 @@
   - Vite 构建，产物为纯静态文件，由后端托管
   - Tailwind CSS v4 + CSS 变量设计令牌
   - Radix Primitives（Dialog / Popover / Tooltip / Tabs / Select / Toast）保证键盘与 ARIA
-  - Zustand（UI 态）+ TanStack Query（服务端态）+ SSE reducer（实时态）
-  - CodeMirror 6（提示词编辑器）、react-virtuoso（日志/列表虚拟化）、uPlot（显存曲线）
-  - lucide-react（统一描边图标，**不使用 emoji 作为结构图标**）
+  - Zustand（UI 态）+ TanStack Query（服务端态）+ SSE → store/query（实时态）
+  - **实际只用**：`lucide-react`（统一描边图标，**不使用 emoji 作为结构图标**）、原生 `<textarea>`、分页 + 「加载更多」
+  - **没有引入**：CodeMirror 6（提示词编辑器是 textarea）、react-virtuoso（列表不虚拟化）、uPlot（没有显存曲线）
 - **理由**：生态成熟、包体可控、无需在运行时引入 Node；Radix 直接满足可访问性要求。
 - **约束**：不引入重型 UI 套件（MUI/AntD），避免主题被绑架与包体膨胀。
 
 ### ADR-004 · 状态存储：SQLite + 任务快照
 
-- **决策**：应用状态用 SQLite（Python 标准库 `sqlite3`，WAL 模式）；每个任务额外写一份人类可读的 `job.json`。
+- **决策**：应用状态用 SQLite（Python 标准库 `sqlite3`）；每个任务额外写一份人类可读的 `job.json`。
+  **注意**：**没有开 WAL**（默认 journal 模式，`timeout=10.0` 应对写锁）；`jobs` 与 `library` 是**两个独立的库文件**，不是一个库里的多张表。
 - **理由**：
   - 作品库需要过滤、全文搜索、增量索引，JSON 在数千条后会退化。
   - `job.json` 作为**可移植的复现凭据**，可导出、可提交 issue、可被 CLI 直接消费。
@@ -193,7 +201,7 @@
 ```
 ┌───────────────────────────────────────────────────────────────────────────┐
 │ 原生窗口层（Win32 / WinForms via pywebview）                                │
-│  · 深色标题栏 · 单实例唤起 · 任务栏进度 · 系统通知 · 阻止休眠               │
+│  · 深色标题栏 · 单实例唤起 · 阻止休眠                                       │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ 前端（WebView2 · Chromium）                                                │
 │  React SPA ── 设计系统 ── 页面 ── 组件                                     │
@@ -203,16 +211,21 @@
 │  路由 / 校验 / 规格解析 / 事件总线 / 静态资源 / 媒体 Range                   │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ 领域服务层                                                                 │
-│  EngineManager  ModelManager  Downloader  JobRunner  ServeManager          │
-│  SpecService    Validator     Library     Thumbnailer  Diagnostics          │
+│  EngineManager  ModelCatalog  Downloader/Downloads  JobRunner              │
+│  SpecService    Validator     Library     Thumbs   Diagnostics             │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ 基础设施                                                                   │
-│  SQLite · 文件原子写 · 日志 · 子进程/Job Object · nvidia-smi 采样 · DPAPI    │
+│  SQLite · 文件原子写 · 日志 · 子进程/Job Object                            │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ 外部进程                                                                   │
-│  tela.exe（render / refmod / serve / doctor / quantize） · ffmpeg/ffprobe  │
+│  tela.exe（render / doctor；refmod/serve/quantize 尚未接入） · ffmpeg/ffprobe│
 └───────────────────────────────────────────────────────────────────────────┘
 ```
+
+> **实现现状（2026-12-09）**：与上图不一致的地方——**没有** `ServeManager`（serve 未实现）、
+> **没有** nvidia-smi 采样、**没有** DPAPI；`ModelManager` 实际是 `app/models.py` 的 `ModelCatalog`，
+> 下载拆成 `manifest.py` / `downloader.py` / `downloads.py` / `modelplan.py` 四个模块；
+> 缩略图是 `app/thumbs.py` 用 GDI+ 画的，不经过 ffmpeg。
 
 ### 4.2 进程与线程模型
 
@@ -221,13 +234,13 @@
 | 主线程 | pywebview | 创建窗口、运行 WinForms 消息循环 | 不做任何 I/O |
 | uvicorn 线程 | 后端 | 处理 REST / SSE | 单 worker；asyncio 事件循环 |
 | JobRunner 线程 | 每任务 1 个 | 启动子进程、读管道、解析进度、写日志 | 全局串行（GPU 独占） |
-| Downloader 线程池 | 2–3 并发 | 分块下载、校验、落盘 | 与渲染互不阻塞 |
-| Sampler 线程 | 1 个 | 每 1s 调 `nvidia-smi` | 仅在有任务/serve 时运行 |
-| Thumbnailer 线程池 | 2 并发 | ffmpeg 抓帧、生成 webp | 低优先级，可取消 |
+| Downloads 线程池 | 并发 **2** | 下载、校验、落盘 | 与渲染互不阻塞 |
+| ~~Sampler 线程~~ | —— | ~~每 1s 调 `nvidia-smi`~~ | **未实现** |
+| 缩略图 | 请求内同步生成（带磁盘缓存） | GDI+ 画 PNG 缩略图 | 只对图片；视频/音频 415 |
 | tela 子进程 | 每任务 1 个 | 推理 | 通过 Job Object 管理进程树 |
-| tela serve 子进程 | 0/1 个 | 常驻服务 | 与本地渲染互斥提示 |
+| ~~tela serve 子进程~~ | —— | ~~常驻服务~~ | **未实现** |
 
-**跨线程通信**：工作线程通过 `loop.call_soon_threadsafe()` 把事件投递到 asyncio 队列；SSE 生成器从队列消费。日志行不直接触碰 Tk/窗口。
+**跨线程通信**：工作线程通过 `loop.call_soon_threadsafe()` 把事件投递到 asyncio 队列；SSE 生成器从队列消费。
 
 ### 4.3 启动时序
 
@@ -237,12 +250,12 @@
   ├─ 1. 获取单实例锁
   │      └─ 已存在 → 读取 instance.json → POST /window/focus（带会话令牌）→ 退出
   ├─ 2. 启动后端：绑定 127.0.0.1:0 → 得到端口 → 生成会话密钥
-  ├─ 3. 打开 SQLite（迁移）→ 启动事件总线 → 恢复未完成任务标记
+  ├─ 3. 打开 SQLite（建表 + 补列）→ 启动事件总线 → 恢复未完成任务标记
   ├─ 4. 快速自检（缓存优先）：引擎版本、GPU、模型根、ffmpeg
-  │      └─ 缓存 > 24h 或硬件变化 → 后台刷新，不阻塞首屏
+  │      └─ 缓存过期或硬件变化 → 后台刷新，不阻塞首屏
   ├─ 5. 创建 pywebview 窗口，加载 http://127.0.0.1:<port>/?v=<appver>
   ├─ 6. 前端首屏渲染（骨架屏）→ 拉取 /api/bootstrap
-  └─ 7. 后台任务：检查引擎更新（每日一次）、扫描作品库增量、预热缩略图
+  └─ 7. 后台任务：检查引擎更新（12h 缓存）、扫描作品库增量
 ```
 
 **首屏预算**：进程启动 → 可交互 ≤ 2.5s（不含 `doctor` 全量探测）。
@@ -255,30 +268,37 @@
         └─ 返回 issues[]（阻断/警告/提示 + field 路径 + 修复动作）
 [UI] 点击「开始生成」
   ├─ POST /api/jobs {spec} → 201 {jobId}
-  ├─ 服务端：落盘 job.json / prompt.txt → 构建 argv → 再次校验 → 入队
-  ├─ JobRunner：Popen(argv) → 分配 Job Object → 读 stdout/stderr
+  ├─ 服务端：落盘 job.json / assets/prompt.txt → 构建 argv → 再次校验 → 入队
+  ├─ JobRunner：Popen(argv) → 分配 Job Object → 读 stdout/stderr（追加 --preview on）
   ├─ SSE: job.started → job.progress* → job.log* → job.finished
-  └─ 完成后：探测产物（ffprobe）→ 生成缩略图 → 写 artifacts → library 更新
-[UI] 结果出现 → 自动聚焦 → 可播放 / 一键复现 / 打开目录
+  └─ 完成后：探测产物（图片读头 / ffprobe 取时长）→ 写 artifacts → library 更新
+[UI] 结果出现 → 可播放 / 一键复现 / 打开目录
 ```
 
 ### 4.5 关键设计原则落地
 
 | 原则 | 实现 |
 |---|---|
-| CLI 唯一事实来源 | 所有推理参数由 `Spec → argv` 单向生成；不存在第二套逻辑 |
-| 可复现 | `job.json` 固化 argv、spec、引擎版本、GPU/驱动、seed、耗时、峰值显存 |
-| 校验先行 | 前端即时校验（体验）+ 后端权威校验（安全），同一规则集双端共享 JSON |
-| 硬件自适应 | `hardware.py` 扩展为 `sm_arch` 判定 + 档位推荐，UI 显示"推荐值"徽标 |
-| 长任务友好 | 进程树可控、日志落盘、进度不伪造、崩溃可恢复 |
-| 离线友好 | 引擎与 ffmpeg 内置；模型支持离线导入与镜像 |
-| 不接管系统 | 环境变量仅注入子进程；默认 127.0.0.1；无遥测 |
+| CLI 唯一事实来源 | 所有推理参数由 `Spec → argv` 单向生成；不存在第二套逻辑 ✅ |
+| 可复现 | `job.json` 固化 argv、spec、引擎版本、seed、耗时 ✅。**未固化**：GPU/驱动、峰值显存（不采样） |
+| 校验先行 | 后端权威校验（27 条规则）✅。**未实现**：前端没有独立的「即时校验」，而是 250ms 防抖后调后端 |
+| 硬件自适应 | `sm_arch` 判定 + 档位推荐 ✅。**未实现**：UI 没有 per-field 的「推荐值」徽标（只有模式切换套用推荐默认值） |
+| 长任务友好 | 进程树可控 ✅、日志落盘 ✅、进度不伪造 ✅、崩溃可恢复 ✅ |
+| 离线友好 | 引擎支持内置/本地 zip ✅；**ffmpeg 不内置**，模型**没有**离线导入；镜像切换 ✅ |
+| 不接管系统 | 环境变量仅注入子进程 ✅；默认 127.0.0.1 ✅；无遥测 ✅ |
 
 ---
 
 ## 5. 目录与文件布局
 
 ### 5.1 代码仓库
+
+> **实现现状（2026-12-09）**：下面是**设计时的目标结构**，实际仓库与之有出入，以 `AGENTS.md` §3 的目录地图为准。
+> 主要差异：① 后端是**扁平的 `app/*.py`**，没有 `api/` 子包也没有 `util/` 子包（`server.py` 一个文件装全部路由）；
+> ② 没有 `serve_manager.py`（serve 未实现）、没有 `db.py`（SQLite 直连在 `jobs.py` / `library.py` 里）、
+> 没有 `models.py` 的推荐包模块独立化（`manifest.py` + `modelplan.py` 承担）；
+> ③ `config.py` **不是 pydantic**，是手写 JSON 深合并；④ 前端没有 `app/` / `features/` / `i18n/` 分层，
+> 是 `src/pages` + `src/components` + `src/lib` + `src/stores`；⑤ `resources/models/manifest.json` 存在且已接入。
 
 ```
 tela-gui/
@@ -330,6 +350,14 @@ tela-gui/
 ```
 
 ### 5.2 安装后目录
+
+> **实现现状（2026-12-09）**：以 `app/paths.py` 为准。与下面草案的差异：
+> ① **没有 `engines/ffmpeg/`**（ffmpeg 不内置）；② **没有 `config/secrets.dat`**（DPAPI 未实现，
+> `secrets_path()` 只是预留）；③ 能力缓存是目录 `config/capabilities/`，不是单个 `<ver>.json`；
+> ④ 任务索引是 `jobs/index.sqlite3`，作品索引是 `library/index.sqlite3`（不是 `library/library.db`，
+> 也没有 `recipes` / `downloads` 表）；⑤ 缩略图是 `library/thumbs/` 下的 PNG 缓存（按 path/mtime/size 命中），
+> 不是 `.webp`；⑥ 多了 `downloads/`（模型 `.part` 与 `.part.json`）和 `webview/`；
+> ⑦ `prompt.txt` 落在 `jobs/<id>/assets/` 下，不是 job 目录根。
 
 ```
 %LOCALAPPDATA%\TelaStudio\
@@ -384,10 +412,16 @@ tela-gui/
 | 参数 | 用途 |
 |---|---|
 | 无 | 正常启动 |
-| `--browser` | 不创建 WebView2 窗口，启动后端并用 Edge `--app` 打开（兜底/调试） |
-| `--dev` | 打开 DevTools、放宽 CORS 到 `http://localhost:5173`、不启用单实例 |
-| `--engine <ver>` | 本次会话临时指定引擎版本（排障用） |
-| `--reset-window` | 重置窗口尺寸与位置 |
+| `--browser` | 不创建 WebView2 窗口，启动后端并用默认浏览器打开（兜底/调试） |
+| `--no-window` | 只跑 API，不建窗口 |
+| `--dev` | 打开 DevTools、放宽 CORS 到 `http://localhost:*`、不启用单实例 |
+| `--port <n>` | 固定本地 API 端口（默认 0 = 随机空闲端口） |
+| `--engine-dir <path>` | 链接外部 tela 目录（只读，等价于 `TELA_ENGINE_DIR`） |
+| `--smoke-test` / `--smoke-out <file>` | 启动 → 打 `/api/health` → 退出；可把结果写成 JSON |
+| `--minimized` | 窗口模式启动时最小化 |
+| `--version` | 打印版本并退出 |
+
+> **未实现**：`--engine <ver>`（临时指定引擎版本）与 `--reset-window`（重置窗口尺寸位置）。
 
 **单实例**
 
@@ -423,6 +457,16 @@ tela-gui/
 
 **端点表**
 
+> **实现现状（2026-12-09）**：下表是**设计目标**，实际已实现的端点以 [docs/api.md](./docs/api.md) 为准。
+> 已落地：bootstrap、system/{hardware,doctor,ports,diagnostics,open-external}、engine 全套、models/{,scan,downloads*}、
+> validate、jobs 全套 + batch、events、library 全套、files/{meta,stream,thumb}、media/{probe,preview,thumb}、
+> fs/{pick,probe,open,reveal}、command/{preview,export}、spec/{modes,defaults,normalize}、specs CRUD、
+> logs/tail、settings、window/focus、health、shutdown、instance。
+> **未实现**：`/api/models/missing`、`/api/models/reveal`、`/api/packs`、`/api/downloads*`（改成了 `/api/models/downloads*`）、
+> `/api/library/{id}/reveal`（改成了 `POST /api/jobs/{id}/reveal` 与 `POST /api/fs/reveal`）、`/api/library/reindex`（改成了 `POST /api/library/scan`）、
+> `/api/thumb/{artifactId}`（改成了 `/api/files/thumb?path=`）、`/api/recipes*`、`/api/refmod`、`/api/quantize`、`/api/serve*`。
+> 另外 `/api/settings` 的写方法实际是 `PUT`（深合并 `{patch}` 或 `{settings}`）。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/bootstrap` | 首屏聚合：应用版本、硬件摘要、引擎状态、设置、任务计数、未完成项 |
@@ -457,7 +501,7 @@ tela-gui/
 | GET | `/api/library?query=&kind=&cursor=` | 作品列表 |
 | GET | `/api/library/{id}` | 作品详情（含 job 关联） |
 | POST | `/api/library/{id}/reveal` | 资源管理器定位 |
-| POST | `/api/library/{id}/delete` | 删除到回收站（二次确认在前端） |
+| POST | `/api/library/{id}/delete` | 删除到回收站（二次确认在前端）**（实现为 `DELETE /api/library/{id}?delete_file=`，直接 `unlink`，不进回收站）** |
 | POST | `/api/library/reindex` | 重建索引 |
 | GET | `/api/thumb/{artifactId}` | 缩略图（webp，带缓存头） |
 | GET | `/api/files?scope=&path=` | 媒体文件（支持 Range；仅允许配置根内） |
@@ -474,29 +518,37 @@ tela-gui/
 
 ### 6.3 事件总线与 SSE 协议
 
-**事件类型（`event:` 字段）**
+> **实现现状（2026-12-09）**：实际事件比下表少。以 `app/events.py` / `app/server.py` / `app/downloads.py` 为准
+> （`grep 'publish('` 可核对）：`engine.install.started` / `engine.state` / `engine.install.finished` /
+> `engine.install.failed` / `engine.install.cancelled` / `engine.changed`、
+> `job.created` / `job.started` / `job.log` / `job.progress` / `job.finished` / `job.failed` / `job.cancelled` / `job.deleted`、
+> `model.download.state`。
+> **没有**：`job.queued`（用 `job.created`）、`download.progress`、`serve.state`、`queue.state`、`notice`。
+> `job.progress` 载荷是 `jobId` / `phase` / `pct` / `step` / `total` / `message` / `ts`（**没有 fps / etaS / window**）；
+> `job.finished` **没有** `peakVramMB`。
 
 | 事件 | 载荷要点 | 频率控制 |
 |---|---|---|
-| `job.queued` | jobId、队列位置 | 立即 |
+| `job.created` | jobId、mode、位置 | 立即 |
 | `job.started` | jobId、pid、argv | 立即 |
-| `job.progress` | jobId、phase、step、total、pct、fps、etaS、window | ≤ 5 次/秒，合并 |
-| `job.log` | jobId、seq、stream、line、level、ts | 批量 100ms 或 64 行 |
-| `job.finished` | jobId、status、durationS、peakVramMB、artifacts | 立即 |
-| `job.cancelled` | jobId、reason | 立即 |
-| `download.progress` | id、modelId、bytes、total、speed、eta | ≤ 2 次/秒 |
-| `download.state` | id、state、error | 立即 |
-| `engine.state` | phase、version、pct、message | 按阶段 |
-| `serve.state` | state、pid、port、health | 1 次/秒 |
-| `queue.state` | running、pending | 变化时 |
-| `notice` | level、title、body、action | 立即 |
+| `job.progress` | jobId、phase、step、total、pct、message、ts | 250ms 或百分点变化 ≥1 才推 |
+| `job.log` | jobId、seq、stream、line、level、ts | 批量 100ms 合并 |
+| `job.finished` | jobId、status、durationS | 立即 |
+| `job.failed` | jobId、error（code/message/detail） | 立即 |
+| `job.cancelled` | jobId、durationS | 立即 |
+| `job.deleted` | jobId | 立即 |
+| `model.download.state` | id、state、error | 立即 |
+| `engine.state` | phase、version、pct、message、state | 按阶段 |
+| `engine.changed` | active、backup | 变更时 |
 
 **SSE 细节**
 
-- 心跳：每 15s 发送注释行 `: ping`，防止空闲断连。
-- 重连：浏览器 `EventSource` 自动重连；服务端保留每个任务的**日志环形缓冲 5000 行**与全局事件 200 条，按 `Last-Event-ID` 补发。
-- 顺序：`id:` 使用全局单调递增序号（数据库自增），跨任务可比较。
-- 背压：单连接缓冲超过 2 MB 时丢弃 `job.log` 的 debug 级行并发送 `notice`（"日志过快，已抽样"），`run.log` 文件始终完整。
+- 心跳：每 15s 发送注释行 `: ping`，防止空闲断连。✅
+- 重连：浏览器 `EventSource` 自动重连；服务端保留**最近若干事件**，按 `Last-Event-ID` 补发。✅
+  **未实现**：每任务的 5000 行日志环形缓冲（日志走 `/api/jobs/<id>/logs` 分页）。
+- 顺序：`id:` 是进程内单调递增序号（**在内存里**，不落库）。
+- 背压：单连接缓冲超过阈值时丢弃 debug 级日志并发送提示。**未实现**（没有 `notice` 事件）。`run.log` 文件始终完整。
+- **新连接**（无 `Last-Event-ID` / `since`）只回放最近一条 `engine.state`，不重放历史通知——否则每次打开窗口会重复弹旧的"更新完成"。
 
 ### 6.4 引擎管理（核心）
 
@@ -541,19 +593,25 @@ engines/tela/
 
 #### 6.4.2 内置最新版的打包方式
 
-- 构建时 `build.ps1` 获取最新稳定 release（或读取本地缓存 `payload/engines/`），校验 `SHA256SUMS.txt`，解压到 `payload/engines/tela/versions/<ver>/`。
-- NSIS 将整个目录安装到 `$INSTDIR\engines\tela\versions\<ver>\`，并写入初始 `state.json`（`active=<ver>`、`backup=null`）。
-- **首次启动不做任何下载**，离线可用（模型除外）。
+- 构建时 `build.ps1 -EngineDir <tela目录>`（或 `TELA_ENGINE_SOURCE`）用 `robocopy` 复制到 `build\payload\engines\tela\versions\<ver>\`，并从 `tela --version` 解析版本号。**不会**自动下载最新 release，也**不校验** `SHA256SUMS.txt`（那是应用内安装的路径）。
+- NSIS 只有在该目录存在时才编译「内置 tela 引擎」组件，安装到 `$INSTDIR\engines\tela\`，首次启动由 `EngineManager` 发现并写入 `state.json`。
+- 未指定 `-EngineDir` 时**不内置**，安装包更小，首次启动需在应用内下载引擎。
 
 #### 6.4.3 检查更新
 
-1. 请求 `GET https://api.github.com/repos/sfumato-ai/tela/releases/latest`（可代理），携带 `If-None-Match`。
-2. 过滤：仅 stable（`prerelease=false`、`draft=false`）；需要资产 `tela-windows-x86_64.zip` 与 `SHA256SUMS.txt`。
+1. 请求 `GET https://api.github.com/repos/sfumato-ai/tela/releases/latest`（走 `download.proxy`）。**不用** `If-None-Match`/ETag，缓存完全靠 `state.json` 的 `lastCheck`（`checkedEpoch` + `latest`）。
+2. 过滤：仅 stable（`prerelease=false`、`draft=false`）；需要资产 `tela-windows-x86_64.zip`；`SHA256SUMS.txt` 可选（缺失时退回 asset digest，取不到就只校验大小）。
 3. 版本比较使用 semver；`latest == active` → "已是最新"；`latest < active` → 标记"当前为较新版本"。
-4. 结果缓存 12 小时；用户手动点击"检查更新"可强制刷新。
-5. 展示 release notes（Markdown 渲染前做 HTML 消毒），并标注包大小与预计下载时间。
+4. 结果缓存 12 小时（`check_update(force=False)`）；手动点击"检查更新"走 `force=True`。
+5. 展示 release notes，并标注包大小。**未实现**：Markdown 渲染与 HTML 消毒（按纯文本展示）、"预计下载时间"。
 
 #### 6.4.4 安装与原子切换（关键算法）
+
+> **实现现状（2026-12-09）**：算法骨架与下面一致（`EngineManager.install_release` / `install_zip`），
+> 三个数字/细节要以代码为准：① 解压总量上限是 **3 GiB**（`safe_extract_zip` 的 `max_uncompressed` 默认值），不是 1.5 GB；
+> ② 落位时 `os.replace` 被占用会**重试 5 次**（`_move_payload(attempts=5)`，短退避），不是 3 次；
+> ③ **没有**「事务日志」——失败回滚靠「先把 payload 移进 staging、成功后才 rename 到 `versions/<ver>`」的顺序保证，
+> 以及 `_prune()` 清理多余版本。占位目录命名是 `<epoch>-<hex8>`，不是 `<ver>-<rand>`。
 
 ```
 install(versionOrZip):
@@ -568,20 +626,20 @@ install(versionOrZip):
      ├─ 优先 GitHub asset.digest（sha256:…）；否则解析 SHA256SUMS.txt
      ├─ 流式计算 SHA256 比对；不匹配 → 删除 .part 并报错（可重试）
      └─ 校验 zip 条目：拒绝绝对路径、`..`、符号链接、超长路径
-  3. 解压到 .staging/<ver>-<rand>/
-     ├─ 逐条写入并统计大小；总量超阈值（1.5 GB）中止
+  3. 解压到 .staging/<epoch>-<hex>/
+     ├─ 逐条写入并统计大小；总量超阈值（**3 GiB**）中止
      └─ 结束后递归校验 tela.exe 存在
   4. 冒烟测试（staging 内）
      ├─ `tela.exe --version` → 输出必须包含目标版本
      ├─ `tela.exe --help` → 退出码 0，记录到能力表
      └─ 可选 `tela.exe doctor --json`（超时 60s，失败仅警告不阻断）
   5. 落位
-     ├─ 将 staging 重命名为 versions/<ver>（同盘 rename，原子）
-     └─ 若重命名失败（杀软占用）→ 重试 3 次，间隔 300ms，仍失败则保留 staging 并报错
+     ├─ 把 payload 移到 versions/<ver>（同盘 rename，原子）
+     └─ 若重命名失败（杀软占用）→ 重试 **5 次**，间隔短退避；仍失败则保留 staging 并报错
   6. 切换（activate）
      ├─ 若 state.active 存在：删除旧 backup 目录 → 将旧 active 重命名为 backup 槽
      ├─ 写入 state.json.tmp（active=ver, backup=旧 active）→ os.replace
-     └─ 失败回滚：恢复目录名与 state.json（记录在事务日志）
+     └─ 失败回滚：靠「成功落位前不动 state.json」+ 启动时 `_cleanup_staging()` 清理残留（**没有**事务日志文件）
   7. 清理
      ├─ 删除 zip（除非设置"保留下载包"）
      └─ 刷新能力表与前端状态
@@ -590,18 +648,16 @@ install(versionOrZip):
 **关键点**
 
 - **切换只改指针**，不复制大文件，因此毫秒级完成。
-- 目录重命名要求目标路径不存在；备份槽必须先删除再替换（先删后移，失败窗口由事务日志兜底）。
+- 目录重命名要求目标路径不存在；备份槽必须先删除再替换（失败窗口由「先 staging 后落位」的顺序兜底）。
 - 任何阶段失败都不得破坏当前可用版本。
 - 全程事件：`engine.state {phase: download|verify|extract|smoke|activate, pct, message}`。
 
 #### 6.4.5 回滚
 
-- `rollback()`：若 `backup` 为空 → 按钮禁用并说明原因。
-- 语义：**当前版本与备份版本互换**（active ↔ backup），因此回滚后仍可"再切回去"，且始终只有一个备份。
-- 回滚前同样要求无运行任务与 serve；回滚后弹窗提示"已切换到 0.4.33，可再次回滚"。
-- `job.json` 记录创建时的引擎版本；重跑时若 active 版本不同：
-  - 默认警告"该任务由 0.4.33 创建，当前为 0.4.34，是否继续？"
-  - 提供"切回 0.4.33 再跑"快捷操作。
+- `rollback()`：若 `backup` 为空 → 按钮禁用并说明原因。✅
+- 语义：**当前版本与备份版本互换**（active ↔ backup），因此回滚后仍可"再切回去"，且始终只有一个备份。✅
+- 回滚前同样要求无运行任务（`ENGINE_BUSY`）；回滚后提示"已切换到 0.4.33，可再次回滚"。✅（**serve 检查未实现**，因为没有 serve）
+- `job.json` 记录创建时的引擎版本（`engineVersion`）。**未实现**：重跑时若 active 版本不同没有警告，也没有"切回旧版再跑"的快捷操作。
 
 #### 6.4.6 磁盘与保留策略
 
@@ -610,23 +666,26 @@ install(versionOrZip):
 | tela zip | ≈ 595 MB | 上游压缩包 |
 | tela 解压后 | ≈ 0.8–1.5 GB | 以实测为准 |
 | 双版本占用 | ≈ 1.6–3.0 GB | active + backup |
-| ffmpeg 内置 | ≈ 80 MB | LGPL 构建 |
+| ffmpeg 内置 | ≈ 80 MB | LGPL 构建 **（未实现：ffmpeg 不内置，不占安装包体积）** |
 | 应用本体 | ≈ 80–120 MB | Python + 前端 + 依赖 |
 
-- 设置页显示"引擎占用 / 可用空间"，低于 3 GB 时更新前警告。
-- 提供"清理备份"操作（等价于关闭回滚能力），需二次确认。
-- 下载缓存（`.downloads`）默认安装后删除；可在设置中保留以便离线重装。
+- 设置页显示"引擎占用 / 可用空间"。**已实现**：引擎分区显示 `占用 X · 磁盘可用 Y`。**未实现**：低于 3 GB 时更新前警告。
+- 提供"清理备份"操作（等价于关闭回滚能力），需二次确认。**未实现**。
+- 下载缓存（`.downloads`）默认安装后删除；可在设置中保留以便离线重装。**已实现**（`engine.keepZip`；环境变量 `TELA_KEEP_ENGINE_ZIP=1` 优先级更高）。
 
 #### 6.4.7 能力探测与 flag 门控
 
-- 仓库内置 `resources/capabilities/flags.json`，描述 GUI 支持的每个 flag：`name`、`takesValue`、`valueType`、`enum`、`since`、`until`、`group`、`labelZh`。
-- 运行时将 `tela --help` / `tela render --help` 解析为 `flagsPresent` 集合，缓存到 `config/capabilities/<ver>.json`。
-- 取值：`effective = 内置定义 ∩ flagsPresent`。
-- UI 行为：
-  - 不存在的 flag → 控件隐藏（专家模式中显示为"当前引擎不支持"）。
-  - 新增但 GUI 未定义的 flag → 专家模式可输入，普通模式不显示。
-  - 版本低于 `since` → 控件灰显 + 提示"需要 ≥ x.y.z"。
-- 解析失败（帮助格式变化）→ 采用保守策略：只启用基线版本已确认的 flag，并提示"引擎能力探测失败，部分功能可能不可用"。
+> **实现现状（2026-12-09）**：能力探测**已实现**，但比下面的设计简单，且**没有 `flags.json`**
+> （`resources/capabilities/` 这个目录在仓库里不存在）：
+> ① `EngineManager.capabilities()` 解析 `tela --help` / 子命令帮助得到 `flags` / `subcommands` 集合，
+> 缓存到 `config/capabilities/<ver>.json`；② `runner` 只在能力含 `--preview` 时才追加 `--preview on`；
+> ③ `/api/validate` 的 `_rule_flags`（`V27_FLAG_UNSUPPORTED`）拿 `build_args()` 的产物逐个 flag 比对
+> 能力集合，未知 flag 直接**阻断**。**未实现**：`since` / `until` 版本区间门控、
+> 「不存在的 flag → 隐藏控件」的逐控件门控、解析失败时的保守降级提示。
+
+- 运行时将 `tela --help` / 子命令帮助解析为 `flagsPresent` 集合，缓存到 `config/capabilities/<ver>.json`。
+- UI 行为：不存在的 flag 由校验规则 27 **阻断并给提示**（而不是隐藏控件）；版本低于 `since` 的灰显未实现。
+- `HIDDEN_FLAGS`（`--spark*`、`--step-cache*`、`--encode-cache`）是**豁免名单**：这些 flag 不参与规则 27 的未知检查（旧引擎帮助里可能不列）。
 
 ### 6.5 模型管理
 
@@ -659,8 +718,11 @@ install(versionOrZip):
 }
 ```
 
-- 清单随应用更新（可独立于引擎），也可从远端拉取（签名校验，失败则回退内置）。
+- 清单**随安装包分发**（`resources/models/manifest.json`，打进 `_internal/resources/models/`）。
+  **未实现**：从远端拉取清单与签名校验（`paths.models_manifest_path()` 只读内置那份）。
 - 体积以清单为准；UI 显示"约 XX GB"，下载前用实际 `Content-Length` 校正。
+- 实际字段与上面基本一致（`role` / `label` / `repo` / `revision` / `file` / `dir` / `sizeBytes` / `sha256` / `arch` / `packs` / `license` / `homepage`，另有 `fixedName`、`optional`、`quantHint`）。下载中心展开单个模型时会展示 `license` / `homepage`；资产列表本身没有详情抽屉（见 B08）。
+
 
 #### 6.5.2 扫描与状态
 
@@ -677,33 +739,44 @@ install(versionOrZip):
 
 #### 6.5.3 下载器
 
+> **实现现状（2026-12-09）**：见 `app/downloader.py` / `app/downloads.py`。
+> 与下表不一致处：**每文件只用单连接整文件 `Range` 续传**（不是 4 连接分段）；
+> 全局并发固定 **2**（不可配）；**没有限速**；镜像走自己的 `download.mirror` → endpoint 映射
+> （**不用 `HF_ENDPOINT`**）；`.part` / `.part.json` 放在数据目录 `downloads/` 而**不是**目标目录内，
+> 完成后才落到 `<模型根>/<角色目录>/`；`.part.json` 记录 URL / ETag / 已下载字节与时间戳；
+> 403 提示许可或令牌，404 提示镜像 / revision；失败按 2 s / 4 s 退避重试 3 次。
+
 | 能力 | 设计 |
 |---|---|
-| 协议 | HTTPS，`Range: bytes=` 断点续传；每文件 4 连接（可配 1–8） |
-| 地址 | `https://huggingface.co/{repo}/resolve/{rev}/{file}?download=true`；镜像通过 `HF_ENDPOINT` 替换主机 |
-| 校验 | 先大小，后 SHA256（LFS oid 可直接作为期望值）；流式计算，不额外占磁盘 |
-| 断点 | `.part` + `.part.json`（URL、ETag、已完成区间、时间戳） |
-| 恢复 | 启动时扫描 `.part.json`，对 ETag/大小变化的任务重置并提示 |
-| 并发 | 全局 2 个文件并发；每文件 4 连接；可暂停/恢复/取消 |
-| 限速 | 可选（默认不限），令牌桶实现 |
-| 代理 | 读取设置中的代理，仅注入下载器与 tela 子进程 |
-| 失败 | 指数退避重试 3 次；403 提示 token；404 提示镜像或版本变更 |
-| 落盘 | 下载到目标目录内 `.part`，完成后 `os.replace`；避免跨盘复制 |
+| 协议 | HTTPS，`Range: bytes=` 断点续传；每文件 4 连接（可配 1–8）**（未实现，实际单连接）** |
+| 地址 | `https://huggingface.co/{repo}/resolve/{rev}/{file}?download=true`；镜像由 `download.mirror` 映射到 endpoint（`HF_ENDPOINT` 未使用） |
+| 校验 | 先大小，后 SHA256（LFS oid 可直接作为期望值）；流式计算，不额外占磁盘。结果分 `sha256` / `md5`（纯 MD5 ETag）/ `size` 三档，不假装校验过 |
+| 断点 | `.part` + `.part.json`（URL、ETag、已完成区间、时间戳），放在数据目录 `downloads/` |
+| 恢复 | 启动时读 `downloads/<id>.part.json` 恢复字节数与 URL 上下文；源（repo / revision）变了就丢弃重下，同源则继续 Range |
+| 并发 | 全局 2 个文件并发；每文件单连接；可暂停/恢复/取消 |
+| 限速 | 可选（默认不限），令牌桶实现 **（未实现）** |
+| 代理 | 读取 `download.proxy`，注入下载器与 tela 子进程（`HTTP_PROXY` / `HTTPS_PROXY`） |
+| 失败 | 退避重试 3 次（2 s / 4 s）；403 提示许可或令牌；404 提示镜像或 revision |
+| 落盘 | `.part` 在数据目录 `downloads/`，完成后落到 `<模型根>/<角色目录>/`；同盘用 `os.replace`，跨盘退回复制 |
 
 #### 6.5.4 缺失检测与推荐包
 
 - 输入：当前 spec（模式 + 精度 + LoRA + 首尾帧/图像 VAE 等）。
 - 解析所需文件：DiT、文本编码器、视频 VAE、图像 VAE（`--frames 1`）、LoRA、RefMod。
-- 输出：缺失列表（含目标路径、大小、许可链接）、总下载量、磁盘余量判断。
-- 推荐包按 GPU 自动选择（见 features.md §8）：
-  - 6–12 GB → 极简包（INT4 + 文本 INT4）
-  - 16–24 GB → 标准包
-  - 48 GB+ / Blackwell → NVFP4 包
-- 用户可切换；切换时展示体积差与预计首次出片时间。
+- 输出：缺失列表（含目标路径、大小）、总下载量。**未实现**：许可链接、磁盘余量判断（只有下载前探测目标可写）。
+- 推荐包按 GPU 自动选择（`app/manifest.py` 的 `recommend_pack()`，见 features.md §8）：
+  - ≥ 46000 MB 且 Blackwell → `nvfp4`
+  - ≥ 16000 MB → `standard`
+  - 其余 → `minimal`
+- 用户可切换包；**未实现**：切换时展示体积差与预计首次出片时间。
 
 ### 6.6 规格模型与命令构建
 
 #### 6.6.1 Spec 结构（权威定义）
+
+> **实现状态（2026-12-09）**：与下面基本一致——`web/src/lib/types.ts` 的 `Spec` 与 `app/spec.py` 是双端实现，
+> 字段名、模式 id 都对得上。差异：`output` 实际用 `aspect` + `megapixels` + `durationS` 推导 `size` / `frames`
+> （`size` 保留为兼容字段）；`engine.version` 存在但**没有 UI 能选**（永远为空 → 用 active）。
 
 ```ts
 type RefSlot = {
@@ -803,18 +876,22 @@ type Spec = {
 
 #### 6.6.2 构建规则
 
+> **实现状态（2026-12-09）**：`app/command.py` 的 `build_args()` 遵循下面全部规则；有测试覆盖
+> （`tests/test_command.py` 的黄金用例）。**未实现**：`extraArgs` 与已生成 flag 的"同名冲突在 UI 阻断"——
+> 冲突是交给校验规则 27 的（引擎不支持才算错，重复 flag 不报错，原样追加到末尾）。
+
 - 输入：`Spec` + 引擎能力表 + 模型解析结果。
 - 输出：`argv: string[]`（**绝不拼 shell 字符串**）。
 - 规则：
   - 固定顺序：`render` → 模型 → 输入（refs / frames / canvas / shots）→ 提示词 → 采样 → 精度/加速 → 内存 → 输出 → 高级。
   - 路径保留原始值，不做引号处理；由 `subprocess` 负责。
-  - `prompt` 与 `prompt-neg` 总以 `@<jobDir>/prompt.txt` 传入，避免换行、引号、`%` 转义问题；`prompt.txt` 使用 UTF-8 无 BOM。
+  - `prompt` 与 `prompt-neg` 总以 `@<jobDir>/assets/prompt.txt` 传入，避免换行、引号、`%` 转义问题；`prompt.txt` 使用 UTF-8 无 BOM。
   - `--lora` 的 `strength` 仅在非默认时输出；`mode` 缺省时按 checkpoint 精度自动补（INT4/NVFP4 → `branch`）。
   - `frames` 合法性在 spec 层已吸附，builder 不再修正。
   - `mask` 修饰组合为 `<path>:invert:grow=8:feather=12`（顺序固定）。
   - `size` 与 `width/height` 互斥：有显式宽高时输出宽高。
-  - `extraArgs` 仅在专家模式启用，且不能覆盖已生成的同名 flag（冲突在 UI 阻断）。
-- **命令预览**：前端展示 `tela.exe` + 参数的可视化转义版本（每行一个参数，长路径可折行），并提供复制、导出 `.ps1` / `.bat`。
+  - `extraArgs` 追加到 argv 末尾，由校验规则 27 检查未知 flag。
+- **命令预览**：前端展示可执行文件 + 参数的可视化转义版本（每行一个参数），并提供复制、导出 `.ps1` / `.bat`。
 
 #### 6.6.3 示例（Ref2VA 角色替换）
 
@@ -843,11 +920,18 @@ type Spec = {
 
 #### 6.7.1 双端共享
 
-- 规则以 JSON 定义（`resources/validation/rules.json`）描述元数据，复杂逻辑用同名 TypeScript/Python 函数实现，**规则编号与 features.md §6 一一对应**。
-- 前端校验用于即时反馈（不阻塞输入）；后端在 `/api/jobs` 前做权威校验，命中阻断即拒绝入队。
-- 同一 spec 在两端应产生相同 issue 集合；CI 用共享样例做一致性测试。
+> **实现现状（2026-12-09）**：**不是**双端共享。规则只在后端 `app/validate.py` 实现（27 条），
+> 前端没有 `resources/validation/rules.json`，也**没有 TS 侧规则**（`web/src/lib/spec.ts` 只有输入时的
+> 吸附预览 `nearestGrid` / `nearest32`，不参与判定）。前端 250ms 防抖调 `/api/validate` 拿权威结果；
+> `/api/jobs` 入队前再校验一次，命中阻断即拒绝（`JOB_BLOCKED`）。
+
+- 目标（未实现）：规则元数据用 JSON 描述 + 双端同名实现 + CI 一致性测试。
+- 实际：后端唯一权威；前端只做展示与快速预览。
 
 #### 6.7.2 Issue 结构
+
+> **实现现状**：字段与下面一致（`code` / `ruleId` / `level` / `field` / `message` / `hint` / `fix`），
+> `fix.kind` 取值就是 `set | clear | download | openSettings | switchMode`。新增 `V22_*` 系列共用 ruleId 22。
 
 ```ts
 type Issue = {
@@ -866,26 +950,27 @@ type Issue = {
 };
 ```
 
-**字段定位约定**：`field` 是 spec 的点路径；DOM 元素 id 为 `f:<field>`（数组用 `f.refs.2`）。点击问题 → `document.getElementById()` → `scrollIntoView({block:'center'})` → `focus()` → 高亮 1.2s。
+**字段定位约定**：`field` 是 spec 的点路径；DOM 上带 `data-field="<field>"`。点击问题 → 找到该元素 → `scrollIntoView` → 聚焦 → 高亮。
+**未实现**：`document.getElementById('f:<field>')` 这套 id 约定（实际用 `data-field` 属性选择）。
 
 #### 6.7.3 分级与展示
 
 | 级别 | 底部校验条 | 生成按钮 | 处理 |
 |---|---|---|---|
 | block | 红色计数 | 禁用（tooltip 说明） | 必须修复 |
-| warn | 黄色计数 | 可用 | 确认弹窗可继续（可勾选"本次不再提醒"） |
+| warn | 黄色计数 | 可用 | **未实现**：确认弹窗与"本次不再提醒"——警告不阻断，直接可点 |
 | info | 灰色计数 | 可用 | 仅提示 |
 
-**多错误**：底部展开为列表（按字段顺序），顶部提供"第一个问题"跳转；表单内联显示红色边框 + 字段下方文案。
+**多错误**：底部展开为列表；点问题里的字段路径会 `scrollIntoView` + 闪一下（1.6s）。**未实现**：按字段顺序排序、"第一个问题"跳转按钮。
+**自动修复**：对 `fix.kind ∈ {set, clear}` 的规则（帧数吸附、32 倍数取整、LoRA 补 `branch`、cfg≤1 清空负面提示词）给"修复"按钮；`openSettings` / `switchMode` / `download` 给跳转按钮。修复后重新校验。✅
 
-**自动修复**：对可确定的规则（帧数吸附、32 倍数取整、LoRA 补 `branch`、cfg≤1 清空负面提示词）提供"修复"按钮；修复后重新校验并聚焦。
 
 ### 6.8 任务运行器
 
 #### 6.8.1 队列与调度
 
-- 全局单 GPU 锁：同一时刻最多 1 个 `render` / `refmod` / `quantize` 任务。
-- `serve` 运行时：新建本地渲染任务 → 警告"serve 正在占用显存"，提供"停止 serve 并继续 / 改为调用 API / 取消"。
+- 全局单 GPU 锁：同一时刻最多 1 个 `render` 任务（`JobRunner` 单 worker 线程串行消费）。✅
+- `serve` 运行时：新建本地渲染任务 → 警告"serve 正在占用显存"。**未实现**（serve 未接入，`V26_SERVE_RUNNING` 触发不到）。
 - 队列状态机：
 
 ```
@@ -896,15 +981,15 @@ queued → cancelled
 running → interrupted（应用崩溃/被杀，重启后标记）
 ```
 
-- 重启恢复：`running` 状态且无对应存活 PID → 标记 `interrupted`，不自动重跑；UI 提供"重跑"。
-- 幂等：任务 id 为 UUID；重复提交同一 `clientRequestId` 返回原任务。
+- 重启恢复：`running` 状态且 PID 已消失 → 标记 `interrupted`，不自动重跑；UI 提供"重跑"。✅
+- 幂等：任务 id 为 UUID（`uuid4`）。**未实现** `clientRequestId`（重复提交会创建多个任务）。
 
 #### 6.8.2 子进程启动
 
 ```python
 argv = [tela_exe, *built_args]
 env = os.environ.copy()
-env.update(selected_env)          # TELA_*, HF_*, 代理；仅注入子进程
+env.update(selected_env)          # TELA_*, 代理（HTTP(S)_PROXY）；仅注入子进程
 env["NO_COLOR"] = "1"             # 日志去 ANSI，保留纯文本
 proc = subprocess.Popen(
     argv,
@@ -918,7 +1003,11 @@ proc = subprocess.Popen(
 assign_to_job_object(proc)        # 失败仅告警，降级为 taskkill
 ```
 
-- 不传 `--preview off`：非 TTY 下 `auto` 自然关闭 HUD；显式关闭可能与未来版本行为冲突。
+> **实现现状**：`env` 里**没有 `HF_*`**（`HF_ENDPOINT` / `HF_TOKEN` / `NO_PROXY` 都没实现），
+> 只有 `TELA_MODELS` / `TELA_CACHE` / `TELA_OUTPUT_DIR` / `COMFYUI_MODELS` / `NO_COLOR`
+> 以及非空时才注入的 `HTTP_PROXY` / `HTTPS_PROXY`。
+
+- **实现现状**：runner 在引擎能力含 `--preview` 时**显式追加 `--preview on`**。真机 `tela 0.4.27` 实测：管道（非 TTY）下 `auto` 不输出任何进度，只有 `on` 才给 `step n/m` HUD。不传 `--preview off` 的顾虑（可能与未来版本行为冲突）仍然成立，所以只用 `on`，不用 `off`。
 - 输出按字节读取 → `utf-8` 解码（`errors="replace"`）→ 去 ANSI → 按 `\r` / `\n` 切行（支持进度行回车刷新）。
 - 日志同时写 `run.log`（带时间戳与 stream 标记）与环形缓冲。
 
@@ -927,20 +1016,23 @@ assign_to_job_object(proc)        # 失败仅告警，降级为 taskkill
 1. `TerminateJobObject(job)` → 覆盖 tela 及其 ffmpeg 子进程。
 2. 等待 3s；未退出 → `taskkill /PID <pid> /T /F`。
 3. 再等 2s；仍未退出 → 报告"取消失败"并保留 PID 供手动处理。
-4. 清理：删除 `jobDir/tmp`；若产物存在但无完成标记 → 重命名为 `.partial.mp4`，不进入作品库。
-5. 显存释放检查：读取 nvidia-smi，若 10s 内未回落则提示"显存可能未释放，可重启 serve 或应用"。
+4. 清理：删除 `jobDir/tmp`；未完成的产物不进入作品库。
+
+> **未实现**：第 5 步的显存释放检查（取消后不读 nvidia-smi，也不会提示"显存可能未释放"）。
 
 #### 6.8.4 进度解析
 
 | 来源 | 解析方式 | 展示 |
 |---|---|---|
-| `tela serve` | `GET /v1/videos/{id}` 的 `progress`（0–100） | 确定进度条 |
-| `tela render` 日志 | 版本化正则配置 `resources/progress/<ver>.json`：step、window、decode 等 | 有匹配 → 阶段 + 百分比；无匹配 → 不确定进度条 + 已用时长 + 最近活动时间 |
-| 文件增长 | 监控输出文件大小 | 仅作为"仍在写入"的辅助信号，不换算百分比 |
+| `tela serve` | `GET /v1/videos/{id}` 的 `progress`（0–100） | **未实现**（serve 未接入） |
+| `tela render` 日志 | `app/jobprobe.py` 的正则：`step n/m`、`frame n/m`、`NN %`；无匹配时 `stage_of()` 映射成 `loading / encoding / decoding / saving` | 有匹配 → 阶段 + 百分比；无匹配 → 不确定进度条 + 已用时长 + 最近活动时间 |
+| 文件增长 | 监控输出文件大小 | **未实现** |
 
 **原则：不伪造百分比。** 无法解析时明确显示"进行中（无结构化进度）"。
 
-`progress/<ver>.json` 示例：
+> **实现现状**：**没有** `resources/progress/<ver>.json` 这种版本化正则配置——正则直接写在
+> `app/jobprobe.py` 里。`done n/m` 完成行**刻意不解析**（它按「分窗口」计数，不是最终进度）。
+> 下面的 JSON 只是当时的设计示意，仓库里不存在这个文件。
 
 ```json
 {
@@ -955,11 +1047,19 @@ assign_to_job_object(proc)        # 失败仅告警，降级为 taskkill
 
 #### 6.8.5 资源采样
 
-- 每 1s 执行 `nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw --format=csv,noheader,nounits --id=<idx>`。
-- 采样序列存入任务指标（SQLite），完成后在详情页绘制 uPlot 折线；保留峰值。
-- 采样失败（驱动异常）→ 降级为仅显示"不可用"，不阻塞任务。
+> **未实现**：runner **不**采样显存。没有 nvidia-smi 轮询、没有指标曲线、没有峰值显存落库。
+> 显存只有开跑前由 `app/estimate.py` 给出的**预估**。
+
+- 设计目标：每 1s `nvidia-smi --query-gpu=memory.used,...`，采样序列入 SQLite，详情页画折线，保留峰值。
+- 采样失败（驱动异常）→ 降级为"不可用"，不阻塞任务。
 
 #### 6.8.6 失败诊断映射
+
+> **实现现状**：`app/diagnose.py` 有 **11 条**规则（`JOB_OOM`、`JOB_DISK_FULL`、`JOB_PERMISSION`、
+> `JOB_VAE_MISSING`、`JOB_TEXT_ENCODER_MISSING`、`JOB_MODEL_MISSING`、`JOB_GPU_UNSUPPORTED`、
+> `JOB_DRIVER_OLD`、`JOB_FFMPEG_MISSING`、`JOB_WEIGHTS_CORRUPT`、`JOB_BAD_ARGUMENT`）。
+> 下表最后一行「退出码非 0 且无匹配」是回退行为，不是独立规则。**没有**「内置 ffmpeg 修复」这个动作
+> （ffmpeg 不内置，提示文案是「把 ffmpeg.exe / ffprobe.exe 放进系统 PATH」）。
 
 | 特征 | 诊断 | 建议动作 |
 |---|---|---|
@@ -967,7 +1067,7 @@ assign_to_job_object(proc)        # 失败仅告警，降级为 taskkill
 | `no such file` + `diffusion_models` | 模型缺失 | 打开缺失模型下载 |
 | `no kernel image is available` | 架构不支持 | 检查 GPU 与量化组合 |
 | `CUDA driver version is insufficient` | 驱动过旧 | 打开 NVIDIA 驱动下载页 |
-| `ffmpeg` / `ffprobe` not found | 编码器缺失 | 内置 ffmpeg 修复 |
+| `ffmpeg` / `ffprobe` not found | 编码器缺失 | **提示把 ffmpeg 放进 PATH**（不内置） |
 | `safetensors` / `header` / `checksum` | 权重损坏 | 重新校验/下载 |
 | `invalid value` / `unknown argument` | 参数不被当前引擎支持 | 打开能力表与命令预览 |
 | `Access is denied` / `PermissionError` | 路径权限 | 换输出目录/以当前用户目录输出 |
@@ -975,6 +1075,8 @@ assign_to_job_object(proc)        # 失败仅告警，降级为 taskkill
 | 退出码非 0 且无匹配 | 未知错误 | 展示原始末尾 50 行 + 导出诊断包 |
 
 ### 6.9 服务管理器（`tela serve`）
+
+> **未实现**：整节都是设计目标。`serve_running` 在 `app/server.py` 里恒为 `False`，服务页是 `#/soon/serve` 占位。
 
 - 启动参数：`serve --listen 127.0.0.1:<port>` + checkpoint/quant/LoRA/`--preload-codecs` + CRF/pix-fmt。
 - 启动流程：端口检测 → 拉取日志 → 轮询 `GET /health`（500ms 间隔，最长 120s）→ `ready`。
@@ -991,12 +1093,26 @@ assign_to_job_object(proc)        # 失败仅告警，降级为 taskkill
   - 解析 `realpath` 后必须位于允许根内；拒绝 `..`、符号链接逃逸、Windows 设备路径（`\\?\`、`\\.\`）。
 - 支持 `Range`（206），用于视频拖动；响应头包含 `Accept-Ranges`、`Content-Range`、`Cache-Control: private, max-age=3600`。
 - 缩略图：
-  - 图片：Pillow 生成 320px webp（质量 78）。
-  - 视频：ffmpeg 取 `min(1s, duration*0.1)` 帧 → webp；失败时用首帧或占位图。
-  - 缓存键：`sha1(path + mtime + size)`；清理策略 LRU 500 MB。
-- ffprobe 结果缓存 24h，用于分辨率、时长、帧率、音轨信息。
+  - 图片：`app/thumbs.py` 用 **GDI+（ctypes）** 生成，**不是 Pillow**（没有新增依赖）；输出 PNG 缓存，不是 webp。
+  - 视频 / 音频：**不做抽帧**，`/api/files/thumb` 返回 415，前端显示类型占位。
+  - 缓存键：`path + mtime + size`；**没有 LRU 500 MB 清理**。
+- ffprobe 结果：按需调用（`shutil.which("ffprobe")`），**没有 24h 缓存**；缺 ffprobe 时返回 `{}`。
 
 ### 6.11 数据模型（SQLite）
+
+> **实现现状（2026-12-09）**：下面是**设计草案**，实际两套 schema 是分开的两个库，
+> 且都只建了真正用到的表和列（以 `app/jobs.py` / `app/library.py` 的 `_SCHEMA` 为准）：
+>
+> - `jobs/index.sqlite3`：`jobs`（`id`、`status`、`mode`、`title`、`created_at`、`created_epoch`、
+>   `started_at`、`finished_at`、`duration_s`、`exit_code`、`pid`、`engine_version`、`output_path`、
+>   `error_json`、`spec_json`、`argv_json`）+ 索引 `jobs_status_created`。后续增量列由“打开时补列”迁移。
+>   **没有** `artifacts` / `recipes` / `downloads` / `event_seq` 表；SSE 事件序号只在内存里。
+> - `library/index.sqlite3`：`items`（`key`、`kind`、`width`、`height`、`frames`、`duration_s`、
+>   `size_bytes`、`created_at`、`seed`、`prompt`、`model`、`mode`、`spec_json`、`argv`、
+>   `favorite`、`tags`、`engine`、`elapsed_s`、`indexed_at`）+ `dismissed`（删除过的路径，避免重扫复活）。
+>   **没有** `thumb_path`（缩略图走文件缓存 + 按 path/mtime/size 命中）。
+> - 下载状态**不入库**：在内存里的 `DownloadsService`，`.part.json` 只记 URL / ETag / 字节数与时间戳。
+> - **`peak_vram_mb` 没有实现**（runner 不采样显存），所以任务与作品都没有峰值显存字段。
 
 ```sql
 -- 任务
@@ -1069,6 +1185,13 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 
 **settings.json（节选）**
 
+> **实现现状（2026-12-09）**：以下 JSON 是**设计草案**。实际 `DEFAULT_SETTINGS`（`app/config.py`）只有
+> `schema / paths{models,comfyui,cache,output} / engine{channel,keepZip} / download{mirror,proxy} /
+> ui{theme,language,checkOnStart,startPage,preventSleep} / library{sidecar} / advanced{devtools}`。
+> 没有 `network` 段（代理在 `download.proxy`）、没有 `download.connections / concurrency / limitMbps`、
+> 没有 `run` 段（阻止休眠在 `ui.preventSleep`）、没有 `paths.strictModelsRoot`、没有 `engine.autoCheck`
+> （启动检查更新在 `ui.checkOnStart`）。前端 `web/src/lib/types.ts` 的 `SettingsFile` 必须与之同步。
+
 ```json
 {
   "schema": 1,
@@ -1086,9 +1209,9 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 ```
 
 - 原子写：`settings.json.tmp` → `os.replace`；读取兼容 UTF-8 BOM。
-- 密钥：`HF_TOKEN` 使用 Windows DPAPI（`CryptProtectData`，当前用户范围）存入 `secrets.dat`；永不写入日志、导出配置时脱敏。
-- 配置导入/导出：导出为 JSON（不含密钥）；导入时校验 schema 并提示将覆盖项。
-- 环境变量面板：展示"本次生效环境"（键值表），敏感值显示为 `••••`；仅注入子进程，不修改系统环境。
+- 密钥：`HF_TOKEN` 使用 Windows DPAPI（`CryptProtectData`，当前用户范围）存入 `secrets.dat`；永不写入日志、导出配置时脱敏。**（未实现）** `app/paths.py` 已经预留了 `secrets_path()`，但没有任何读写代码，也没有 DPAPI 调用；`HF_TOKEN` 目前完全不被支持。已实现的部分是诊断包脱敏（`server.py` 的 `_redact()` 把 `token` / `secret` / `password` / `apikey` 类键名替换成 `***`）。
+- 配置导入/导出：导出为 JSON（不含密钥）；导入时校验 schema 并提示将覆盖项。**（未实现）**
+- 环境变量面板：展示"本次生效环境"（键值表），敏感值显示为 `••••`；仅注入子进程，不修改系统环境。**（部分实现）** 设置页「路径」底部的「生效环境变量」表已展示 `TELA_MODELS` / `TELA_CACHE` / `TELA_OUTPUT_DIR` / `NO_COLOR` / `COMFYUI_MODELS` / `HTTP(S)_PROXY`，但**没有 `••••` 掩码**（代理以明文显示，因为它本来就写在 `settings.json` 里）。
 
 ---
 
@@ -1123,9 +1246,15 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 
 - **最小窗口** 1280×800；默认 1440×900；记住位置但校验落在可见屏幕内。
 - 侧边栏可折叠为 56px 图标栏（tooltip + 快捷键）；折叠状态持久化。
-- 页面切换使用 `createHashRouter`（WebView2 中无地址栏，hash 最稳，且保留深链）。
+- 页面切换使用**手写 hash 路由**（`web/src/lib/router.ts`）。这里早期写的是 `createHashRouter`（React Router），**实际没有引入 React Router**：WebView2 无地址栏，自己解析 `location.hash` 最轻量，也避免多一层依赖。
 - **单一主操作**：底部右侧"开始生成"是唯一主按钮；其他页面同理（队列=暂停、服务=启动）。
 - 底部操作条始终可见，校验与运行状态不随页面滚动消失。
+
+> **实现现状（2026-12-09）**：实际外壳与上图有出入，以代码为准。
+> ① **没有独立的顶部状态条**：总览页（`#/`）用卡片展示 GPU / 驱动 / 引擎 / 模型状态，
+> 各页面顶栏只有标题与页面级操作。② **底部操作条不是全局的**：它只存在于工作台
+> （校验摘要 + 命令预览 + 开始生成）；队列详情把日志放在右侧面板。
+> ③ 侧边栏折叠与宽度记忆已实现；导航项为 总览 / 生成 / 队列 / 作品库 / 资产 / 工具(M5) / 服务(M6) / 设置。
 
 ### 7.2 设计系统
 
@@ -1216,19 +1345,27 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 
 ### 7.3 组件清单
 
+> **实现现状（2026-12-09）**：实际组件在 `web/src/components/` 下，比这份清单朴素得多。
+> **已实现**：`AppShell`、`Sidebar`、`TopBar`、`Toaster`、`Card`、`Badge`、`StatusPill`、`Button`、`IconButton`、
+> `Field`、`Input`、`Select`、`PathPicker`、`Switch`、`Tooltip`、`Dialog`、`ConfirmDialog`、`EmptyState`、
+> `Skeleton`、`IssueList`、`CommandBlock`、`LogPanel`、`MediaPreview`、`PromptEditor`（textarea）、`RefSlot`。
+> **未实现**：`TopStatusBar`、全局 `BottomActionBar`、`SplitButton`、`SegmentedControl`、`Slider`、
+> `KeyValueEditor`、`Sparkline`、`DropZone`、自定义 `VideoPlayer`、`ImageZoom`、`CompareSlider`、`Filmstrip`、
+> `MaskCanvas`、`JsonEditor`、`CommandPalette`、`DataTable` / `VirtualGrid`、`EndpointDoc`。
+> 也就是说：**拖放、遮罩画布、对比滑杆、命令面板、虚拟表格这些都不存在**。
+
 | 组 | 组件 | 关键状态 / 说明 |
 |---|---|---|
-| 外壳 | `AppShell`、`Sidebar`、`TopStatusBar`、`BottomActionBar` | 折叠、通知红点、运行态锁定 |
-| 导航 | `NavItem`、`ModePicker`（命令面板式）、`Tabs`、`Breadcrumb` | 键盘上下选择、搜索、最近使用 |
-| 基础 | `Button`（primary/secondary/ghost/danger）、`IconButton`、`SplitButton`、`Toggle`、`Checkbox`、`Radio`、`SegmentedControl` | 44px 命中区通过 padding 扩展；禁用态 40% 不透明度 + `aria-disabled` |
-| 表单 | `Field`（label + 控件 + 帮助 + 错误）、`TextField`、`NumberField`（步进/吸附）、`Select`、`Combobox`（可搜索）、`Slider`、`PathPicker`、`KeyValueEditor` | 标签始终可见；错误在字段下方；帮助文本常驻 |
-| 展示 | `Card`、`Panel`、`PropertyRow`、`Badge`、`StatusPill`、`ProgressBar`（确定/不确定）、`Sparkline`、`Tooltip`、`Kbd` | 数字等宽；进度无百分比时显示条纹动画 + 文案 |
-| 媒体 | `DropZone`、`RefTray`、`RefTile`、`MediaStage`、`VideoPlayer`、`ImageZoom`、`CompareSlider`、`Filmstrip` | 拖放高亮、类型校验、加载骨架、错误占位 |
-| 编辑器 | `PromptEditor`（CodeMirror）、`SectionEditor`（六段式）、`MaskCanvas`、`JsonEditor` | 行号、折叠、语法高亮、草稿自动保存 |
-| 反馈 | `InlineAlert`、`IssueList`、`Toast`、`ConfirmDialog`、`EmptyState`、`ErrorState`、`Skeleton` | `aria-live="polite"`；错误含恢复路径 |
-| 浮层 | `Dialog`、`Drawer`、`Popover`、`ContextMenu`、`CommandPalette`（Ctrl+K） | Radix 焦点陷阱；Esc 关闭；焦点归还触发元素 |
-| 数据 | `DataTable`（虚拟化）、`VirtualGrid`、`FilterBar`、`Pagination`（游标） | 排序 `aria-sort`；空态与加载态 |
-| 专用 | `EngineVersionCard`、`UpdatePanel`、`ModelRow`、`DownloadItem`、`JobRow`、`LogView`、`CommandPreview`、`HardwareCard`、`EndpointDoc` | 见页面规格 |
+| 外壳 | `AppShell`、`Sidebar`、`TopBar` | 折叠、运行态 |
+| 导航 | `NavItem`、模式卡片 + 下拉、`Tabs` | 键盘可达、分组 |
+| 基础 | `Button`（primary/secondary/ghost/danger）、`IconButton`、`Switch`、`Select`、`Input` | 禁用态 + `aria-disabled` |
+| 表单 | `Field`（label + 控件 + 提示 + 错误）、`PathPicker` | 标签始终可见；错误在字段下方 |
+| 展示 | `Card`、`Badge`、`StatusPill`、进度条、`Tooltip`、`Kbd` | 数字等宽；无百分比时只显示阶段文案 |
+| 媒体 | `RefSlot`、`MediaPreview` | 原生 `<video controls>`；图片直出 |
+| 编辑器 | `PromptEditor`（textarea + 六段分区） | 草稿自动保存 |
+| 反馈 | `InlineAlert`、`IssueList`、`Toast`、`ConfirmDialog`、`EmptyState`、`Skeleton` | `aria-live="polite"` |
+| 浮层 | `Dialog`、`Tooltip` | Radix 焦点陷阱；Esc 关闭 |
+| 专用 | 引擎版本卡、更新面板、下载卡、任务行、`LogPanel`、`CommandBlock` | 见页面规格 |
 
 **组件契约**
 
@@ -1271,105 +1408,113 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 
 **区域说明**
 
-1. **模式选择**
-   - 顶部显示当前模式胶囊（图标 + 名称 + 推荐徽标），点击打开 `ModePicker` 命令面板：搜索 + 分组（视频 / 图像 / 编辑）+ 每个模式的一句话说明与关键输入。
-   - 切换模式时保留兼容字段（提示词、seed、输出目录、采样），不兼容字段折叠到"未使用参数"并在底部提示"已保留 X 项，切回时恢复"。
-   - 最近使用的 3 个模式置顶。
+> **布局现状（2026-12-09）**：实际工作台是**两栏 + 底部条**（`workbench-grid`）：
+> 左栏是 模式卡片 / 素材槽 / 提示词编辑器 / 参数面板，底部是校验摘要 + 命令预览 + 开始生成。
+> **没有**独立的「预览舞台」中栏，也**没有**可拖动的三栏分隔条（宽度是固定的 CSS 栅格）；
+> 结果预览在队列详情与作品库里。
 
-2. **素材槽（RefTray）**
+1. **模式选择**
+   - 顶部一排模式卡片（按「核心 / 扩展视频 / 专业工具」分组），切换时套用推荐默认值。
+   - **未实现**：命令面板式搜索、最近使用置顶；切换模式时也不保留跨模式字段。
+2. **素材槽**
    - 一条有序列表，按 `kind` 自动编号：图片 → `Picture 1..N`，第一个视频 → `Video 1`，第一个音频 → `Audio 1`。
-   - 每项显示：缩略图/波形、文件名、尺寸或时长、尺寸修饰 chip（`0.92mp` / `512x512`）、拖拽手柄、更多菜单（替换、移除、在资源管理器显示）。
-   - 拖拽排序；从作品库或资源管理器拖入；多选拖入按文件名自然排序。
-   - 类型错误（例如把 mp4 拖进只接受图片的模式）→ 拒绝并说明原因。
-   - 视频超过 1 个 → 警告"仅第一个视频作为 guide"；音频同理。
-   - 槽位下方的"素材引用检查"实时显示提示词中的 `<Picture N>` 是否越界。
+   - 每项显示：缩略图、文件名、尺寸或时长、尺寸修饰 chip（`0.92mp` / `512x512`），以及上移/下移/移除。
+   - **未实现**：拖拽排序、从资源管理器/作品库拖入、拖拽手柄、波形显示、"在资源管理器显示"的单项菜单。
+   - 类型错误（把 mp4 放进只接受图片的模式）→ 拒绝并说明原因 ✅
+   - 视频超过 1 个 → 警告"仅第一个视频作为 guide"。**未实现**
+   - 槽位下方实时显示 `<Picture N>` 是否越界 ✅（由校验规则 `V19_PICTURE_RANGE` 承担）
 
 3. **提示词编辑器**
    - 两种视图：
-     - **分区模式（默认）**：六个折叠区，每区带标题、官方字段名、一句填写提示、字数；可一键"插入骨架"。
-     - **源码模式**：CodeMirror 6，等宽、行号、折行开关、H3 语法高亮（`subject_definitions:` 等键名、`<Picture N>`、`<Video 1>`、`<Audio 1>`、`<d>[English] …</d>`）。
+     - **分区模式（默认）**：六个折叠区，每区带标题、官方字段名、一句填写提示、字数；顶部有「插入六段骨架」按钮。
+     - **源码模式**：普通 `<textarea>`（等宽字体 + 折行），**没有 CodeMirror、没有行号、没有语法高亮**。早期设计写的是 CodeMirror 6。
    - 两视图通过解析 `key:` 行同步；无法解析时停在源码模式并提示"结构不完整，暂不能切换分区视图"，不丢内容。
-   - 顶部工具：插入引用（下拉选择已有槽位）、插入台词、字数、草稿状态（"已自动保存 12:03"）。
-   - 草稿 800ms 防抖保存到 localStorage；运行前落盘 `prompt.txt`。
-   - `Ctrl+Enter` 运行、`Ctrl+S` 保存配方；编辑器内 `Ctrl+Z` 由 CodeMirror 处理。
+   - 顶部工具：引用计数（`<Picture N>`）、台词标签计数、字符数与行数、六段完成度、草稿状态。
+   - 草稿 1.2s 防抖自动保存（存后端 `config/specs/<id>.json`，不是 localStorage）；运行前落盘 `prompt.txt`。
+   - `Ctrl+Enter` 运行；**`Ctrl+S` 未实现**。
 
 4. **预览舞台**
-   - 三个标签：**结果**（最近完成/选中的产物）、**参考**（当前素材，图片可缩放，视频可播放）、**对比**（左右同步或滑动对比，M3）。
-   - 视频播放器：原生控件 + 自定义快捷键（空格播放/暂停、←/→ 逐帧、Shift+←/→ ±1s、`F` 全屏、`L` 循环）；时间码等宽。
-   - 空态：显示"还没有结果" + 当前模式的一句话说明 + "运行示例"按钮（若有示例配方）。
+   - 现状（2026-12-09）：结果与素材预览都在工作台底部与队列/作品库详情里，**没有独立的「结果 / 参考 / 对比」三标签舞台**。
+   - 视频播放使用原生 `<video controls>`，**没有自定义快捷键**（空格 / ←→ / `F` / `L` 都未实现，全屏与倍速用浏览器原生控件）。
+   - 空态：显示"还没有结果" + 当前模式说明。
    - 生成中：显示进度、阶段、已用时间；**无结构化进度时不显示假百分比**。
-   - 完成后自动切换到"结果"并聚焦播放器（可在设置关闭）。
+   - **对比视图未实现**（M3 目标）。
 
 5. **参数检查器**
-   - 折叠分组：模型 / 采样 / 精度 / 加速 / 显存与窗口 / 音频 / 输出 / 高级。
-   - 每个分组标题右侧：`推荐` 徽标（当值等于硬件推荐）或 `自定义`（被修改）+ 恢复按钮。
-   - 每个控件：label、帮助 tooltip（含 CLI flag 名与官方文档链接）、错误文本。
-   - 顶部搜索框：输入 flag 名或中文关键词，过滤并展开匹配项（如"spark"、"窗口"）。
-   - 精度下拉按 GPU 与 checkpoint 过滤：非法项不出现（而非灰显），并附一行解释"当前为 Blackwell，仅支持 nvfp4 系列"。
-   - `cfg ≤ 1.0` 时负面提示词入口折叠并注明"cfg ≤ 1 时不生效"。
-   - 显存预估卡片：显示"预计峰值 / 当前档位 / 历史同配置实测"，超预算时给出 2–3 条具体建议（点击即应用）。
+   - 折叠分组：模型 / 采样 / 精度 / 加速 / 显存与窗口 / 音频 / 输出 / 高级。**已实现**（「专家模式」为附加 flags 文本区）。
+   - 每个分组标题右侧：`推荐` 徽标（当值等于硬件推荐）或 `自定义`（被修改）+ 恢复按钮。**部分实现**：只有「采样」卡片右上角有一个「恢复推荐」按钮（回到该模式的推荐采样参数），**没有** per-field 的 `推荐`/`自定义` 徽标。
+   - 每个控件：label、帮助 tooltip、错误文本。**部分实现**：有 label 与 `field-hint` 文案，**没有**含 CLI flag 名与官方文档链接的 tooltip。
+   - 顶部搜索框：输入 flag 名或中文关键词过滤参数。**未实现**。
+   - 精度下拉按 GPU 与 checkpoint 过滤：**未实现**（非法组合交给校验规则 `V15`/`V16` 阻断/警告，下拉本身不过滤）。
+   - `cfg ≤ 1.0` 时负面提示词折叠并注明"cfg ≤ 1 时不生效"。**已实现**（负面提示词区块显示「（cfg ≤ 1.0，不生效）」）。
+   - 显存预估卡片：显示"预计峰值 / 当前档位"，超预算时给建议。**部分实现**：有峰值预估胶囊与分级，**没有**历史同配置实测对比。
 
 6. **底部操作条与抽屉**
-   - 左：校验摘要（通过 / 警告数 / 提示数），点击展开 `IssueList`。
-   - 中：`命令预览` 与 `日志` 两个抽屉开关；抽屉高度可拖拽，命令抽屉默认 240px，日志默认 42vh。
-   - 命令预览：每行一个参数、可复制、导出 `.ps1` / `.bat`、保存为配方；顶部显示"引擎 0.4.34 · 生效环境 3 项"。
+   - **实现现状**：只有工作台底部有一条（校验摘要 + 命令预览 + 开始生成）。日志抽屉在队列任务详情右侧，不是底部可拖拽抽屉。
+   - 左：校验摘要（阻断 / 警告 / 提示数），点击展开 `IssueList`。**已实现**。
+   - 中：`命令预览` 与 `日志` 两个抽屉开关；**日志抽屉未实现**（日志在队列页）。
+   - 命令预览：每行一个参数、可复制、导出 `.ps1` / `.bat`。**已实现**；**「保存为配方」未实现**（配方管理整体未做）；顶部**不显示**"引擎 0.4.34 · 生效环境 3 项"。
    - 右：主按钮状态机
-     - `block` → "无法生成"（禁用 + 点击弹出问题列表）
-     - `warn` → "开始生成"（点击先弹确认，列出警告）
-     - `ready` → "开始生成"
-     - `running` → SplitButton："取消" + "复制为新任务"
+     - `block` → "无法生成"（禁用 + 点击弹出问题列表）**已实现**
+     - `warn` → "开始生成"（点击先弹确认，列出警告）**未实现**（警告不阻断，直接可点）
+     - `ready` → "开始生成"**已实现**
+     - `running` → SplitButton："取消" + "复制为新任务"。**部分实现**：有取消；复制为新任务在队列页的已完成任务上。
 
 7. **交互细节**
-   - 所有路径选择使用原生对话框（后端 `POST /api/fs/pick`），同时支持手输与粘贴。
-   - 输入框失焦时校验（不是每次按键），错误出现后实时更新直到修复。
-   - 长任务运行时锁定影响结果的参数（checkpoint、size、frames、quant），但允许修改"下一次"的草稿：顶部出现"正在运行：本次参数已锁定；修改将用于下一个任务"。
-   - 参数变更 250ms 防抖后触发校验与命令预览更新。
+   - 所有路径选择使用原生对话框（后端 `POST /api/fs/pick`），同时支持手输。**已实现**（粘贴行为未单独处理）。
+   - 输入框失焦时校验。**未实现**：校验由 Spec 变更 250ms 防抖触发，不是失焦。
+   - 长任务运行时锁定影响结果的参数。**未实现**：运行中可以继续改草稿，没有「本次已锁定」提示。
+   - 参数变更 250ms 防抖后触发校验与命令预览更新。**已实现**（`DEBOUNCE_MS`）。
 
 #### 7.4.2 队列（P0）
 
 | 区域 | 内容 |
 |---|---|
-| 工具栏 | 暂停队列 / 恢复 / 全部取消 / 清理已完成 / 筛选（状态、模式） |
-| 列表 | 缩略图、状态、模式、提示词摘要（2 行截断）、引擎版本、seed、进度、耗时、峰值显存、操作 |
-| 行展开 | 实时日志尾部 200 行、指标折线、命令预览、失败诊断 |
-| 批量面板（M2） | 维度选择（seed / 尺寸 / 步数 / cfg / 提示词列表 / 参考图列表）、笛卡尔积预览、总任务数、预计时长与磁盘 |
-| 空态 | "队列为空" + "去生成"按钮 + 快捷键提示 |
+| 工具栏 | **只有状态筛选 chips**（全部 / 运行中 / 已排队 / 已完成 / 失败 / 已取消）。**未实现**：暂停队列、恢复、全部取消、清理已完成、按模式筛选 |
+| 列表 | 标题、状态、模式、进度条、耗时、产物缩略图、操作（取消 / 重试 / 删除）。**未实现**：引擎版本列、峰值显存列、提示词摘要列 |
+| 详情 | 右侧面板：状态卡、运行信息（阶段 / step / 已运行 mm:ss）、日志面板、产物预览、诊断、命令 |
+| 批量面板 | **只有 seed 扫描**（入队 N 个 + seed 步进），见 §7.5.5。多维矩阵/笛卡尔积预览未实现 |
+| 空态 | "队列为空" + "去生成"按钮 |
 
-- 运行中行固定在顶部，显示阶段、step、窗口、ETA（若可解析）。
-- 取消：行内按钮 → 二次确认（"将终止进程树并删除未完成产物"）→ 3s 内变灰为"取消中"。
-- 失败行：显示错误码与一句话建议，展开可见原始末尾 50 行与"复制诊断信息"。
-- 重启后 `interrupted` 行有明确徽标与"重跑"按钮，不自动重跑。
+- 运行中行顺序按创建时间；显示阶段与 step。**未实现**：钉在顶部、ETA、指标折线。
+- 取消：行内按钮 → 二次确认 → 变灰为"取消中"。**已实现**。
+- 失败行：显示错误标题 + 建议，展开可见日志尾部。**已实现**（诊断区 + 日志面板）。
+- 重启后 `interrupted` 行有明确徽标与"重跑"按钮，不自动重跑。**已实现**。
 
 #### 7.4.3 作品库（P0）
 
 | 区域 | 内容 |
 |---|---|
-| 筛选栏 | 搜索（提示词全文）、类型（视频/图片）、模式、日期范围、模型、收藏；清除全部 |
-| 视图 | 网格（缩略图 + 时长/分辨率徽标）/ 列表（表格）；切换持久化 |
-| 网格 | 虚拟滚动、懒加载缩略图、悬停显示时长与快速操作（播放、定位、复现） |
-| 详情抽屉 | 420px，右侧滑出（非模态）：大图/播放器、参数、命令行、引用素材、耗时、峰值显存、引擎版本、路径、标签 |
-| 批量 | 多选 → 删除到回收站（确认）、复制路径、导出元数据 |
+| 筛选栏 | 搜索（名称 / 提示词）、类型、模式、收藏、排序。**未实现**：日期范围、按模型过滤 |
+| 视图 | **只有网格**（缩略图 + 时长/分辨率徽标）；没有列表视图，也没有切换 |
+| 网格 | 分页 + 「加载更多」；**没有虚拟滚动**；悬停显示快速操作（播放、定位、复现） |
+| 详情 | 右侧面板：大图/播放器、参数、命令行、引用素材、耗时、引擎版本、路径、收藏。**未实现**：峰值显存、标签编辑 |
+| 批量 | 多选 → 删除（确认）、复制路径、导出元数据 **（未实现：目前只能逐条操作）** |
 | 空态 | "还没有作品" + 输出目录路径 + "打开目录" + "去生成" |
 
-- 从作品拖到素材槽 = 作为输入；拖到"对比" = 加入对比。
-- 一键复现：加载 spec 到工作台，顶部横幅"已从作品 #id 还原；引擎 0.4.33 → 当前 0.4.34"，提供切回版本。
-- 缩略图缺失时显示类型占位 + "生成缩略图"（后台任务）。
+- 从作品拖到素材槽 = 作为输入。**未实现**（拖放整体未做，见 L02）。
+- 一键复现：加载 spec 到工作台。**已实现**；**「引擎 0.4.33 → 当前 0.4.34」的版本横幅未实现**。
+- 缩略图缺失时显示类型占位。**已实现**（视频/音频没有 ffmpeg 抽帧，显示占位而非报错）。
 
 #### 7.4.4 资产（P0）
 
-四个标签：**模型 / RefMod / 缓存 / 下载**。
+> **实现现状（2026-12-09）**：实际资产页**没有标签页**，是单页竖向分区：模型分组列表 → 推荐方案包 → 下载中心（`#/assets/downloads` 进入时自动展开并滚动到下载区）。
+> RefMod / 缓存两个设计中的标签页**不存在**；「下载」设计成了页内一个区块，而不是第四个标签。
 
 - 模型：
-  - 顶部：模型根选择、打开目录、重新扫描、严格单根开关、容量条（已用/可用）。
-  - 列表按角色分组（DiT / 文本编码器 / VAE / LoRA / RefMod），列：名称、精度、大小、架构兼容、来源根、状态、引用数。
-  - 不兼容当前 GPU 的模型显示"不适用"徽标与原因（不隐藏，便于理解）。
-  - 缺失文件置顶，附下载按钮与总体积、磁盘校验。
-  - 详情抽屉：精度、适用 sm、配套文件、推荐 quant、许可链接、SHA256 校验状态。
-- RefMod：列表（缩略图、概念、描述、大小、来源）、创建向导入口、删除/重命名、生成页挂载说明。
-- 缓存：`TELA_CACHE` 下 `w4a4 / nvfp4 / text-w4a16` 占用、清理（提示重建代价）、打开目录。
-- 下载：队列（进度、速度、剩余时间、暂停/恢复/取消）、历史失败、镜像选择、并发与限速设置入口。
+  - 顶部：重新扫描、打开模型根目录、「下载中心」开关、已配置根列表。**未实现**：严格单根开关、容量条（已用/可用）、独立的模型根选择器（改路径要去设置页）。
+  - 列表按角色分组（DiT / 文本编码器 / VAE / LoRA / RefMod），列：名称、精度/量化徽标、大小、来源根（标记「外部目录」）。**未实现**：架构兼容列、引用数列。
+  - 不兼容当前 GPU 的模型显示"不适用"徽标。**未实现**（交给校验规则拦）。
+  - 缺失文件置顶，附下载按钮与总体积。**已实现**（推荐包 + 缺失列表 + 「去下载」）。
+  - 详情抽屉。**部分实现**：下载中心可展开单个文件看目标路径 / revision / 许可 / 校验方式；资产列表本身没有详情抽屉。
+- RefMod：**未实现**（无标签页、无列表、无向导）。
+- 缓存：**未实现**（无占用统计、无清理、无打开目录按钮；只能在设置里改路径）。
+- 下载：队列（进度、速度、暂停/恢复/取消）、镜像选择、推荐包一键补齐。**已实现**。**未实现**：剩余时间、历史失败、并发与限速设置入口。
 
 #### 7.4.5 服务（P1）
+
+> **实现现状（2026-12-09）**：**整页未实现**。`#/soon/serve` 是占位页，只有一句说明与「后续里程碑」徽标。
+> 下面的线框与端点列表都是设计目标；`serve_running` 恒为 `False`，所以相关校验与互斥提示都不会触发。
 
 ```
 ┌──────────────────────────────┬──────────────────────────────────────────────┐
@@ -1404,18 +1549,20 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 
 #### 7.4.7 设置（P0）
 
-左侧子导航 + 内容区：
+左侧子导航 + 内容区（实际是顶部/左侧的 tab，key 为 `general` / `paths` / `engine` / `appearance` / `diagnostics` / `about`）：
 
 | 分区 | 内容 |
 |---|---|
-| 通用 | 语言、主题、密度、启动页、完成后行为、阻止休眠、通知 |
-| 路径 | 模型根、ComfyUI、缓存、输出、严格单根、打开目录、容量 |
-| 引擎（核心） | 当前版本卡、备份卡、检查更新、更新面板、版本切换、回滚、导入 zip、校验、磁盘占用、清理备份 |
-| 下载 | 镜像、并发/连接数、限速、代理、HF Token（DPAPI）、离线导入说明 |
-| 外观 | 主题、字体大小、日志字号、减弱动效、侧边栏折叠 |
-| 快捷键 | 可查看（首版不可改），冲突检测 |
-| 诊断 | 一键体检、doctor 原始输出（折叠）、导出诊断包、打开日志目录 |
-| 关于 | 版本、上游链接、第三方许可、无遥测声明、检查 GUI 更新（P2） |
+| 通用 | 语言（仅简体中文，英文 P2）、启动页（总览 / 上次）、启动时检查引擎更新、渲染期间阻止休眠、重跑向导、快捷键表 |
+| 路径 | 模型根、ComfyUI（只读复用）、缓存、输出、**网络代理**（`download.proxy`）、生效环境变量表、默认与检测 |
+| 引擎（核心） | 当前版本卡、备份卡、检查更新、更新面板、版本切换、回滚、导入 zip、校验、磁盘占用与可用空间、保留引擎包 |
+| 外观 | 主题（只有深色，浅色标 P2）、日志字号（11–14）、减弱动效开关、调色板与对比度展示 |
+| 诊断 | 一键体检、doctor 原始输出（折叠）、导出诊断包、打开日志目录、复制支持信息 |
+| 关于 | 版本、上游链接、第三方许可、无遥测声明 |
+
+> **未实现**：独立的「下载」分区（下载源在**资产页下载中心底部**切换）。
+> **清理备份**按钮也没做（只能看备份，不能主动丢弃）。
+> `library.sidecar` 与 `engine.channel` 后端读得到，但没有 UI。
 
 **引擎分区详细设计**
 
@@ -1443,30 +1590,34 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 
 #### 7.5.1 首次启动向导
 
+> **实现现状（2026-12-09）**：向导**只有 4 步**（`web/src/components/Onboarding.tsx` 的 `STEPS`）：
+> `hardware` → `engine` → `paths` → `done`。设计稿里的「推荐包」与「跑一个示例」两步**不存在**——
+> 推荐包在资产页的下载中心里，示例工程整体未做。
+> 「每步可跳过」与「设置 → 通用 → 重新运行向导」已实现。
+
 | 步骤 | 内容 | 行为 |
 |---|---|---|
-| 1 | 欢迎 + 硬件概览 | 显示 GPU / 显存 / 驱动 / sm 架构；不支持则进入"受限模式"说明页（可看设置与诊断，不能生成） |
-| 2 | 引擎 | 显示内置版本与校验结果；可"验证引擎"或"导入其他版本"；失败可重试或打开日志 |
-| 3 | 模型根 | 选择 `TELA_MODELS`，自动发现 ComfyUI；显示已有模型数量与容量 |
-| 4 | 推荐包 | 按显存预选极简/标准/NVFP4 包，显示体积与预计下载时间；可跳过（稍后下载） |
-| 5 | 跑一个示例 | 选择示例配方（无素材则用内置占位图？**否**——素材需用户提供，改为"打开示例配置"并提示放置素材） |
+| 1 | 硬件概览 | 显示 GPU / 显存 / 驱动 / sm 架构；不支持硬件时给提示，但仍可继续（**没有**独立的「受限模式」页） |
+| 2 | 引擎 | 显示引擎版本 / ABI / 路径，可「验证引擎」；缺失时可跳过，进入主界面后到 设置 → 引擎 安装 |
+| 3 | 路径 | 模型根 + 输出目录（原生文件夹选择框），显示检测到的默认值 |
+| 4 | 完成 | 汇总本次选择，进入总览 |
 
 - 每步可跳过、可回到上一步；完成状态写入 settings；"设置 → 通用 → 重新运行向导"可重入。
-- 下载模型时可离开向导进入主界面，下载在后台继续。
+- **未实现**：设计稿里"下载模型时可离开向导、下载在后台继续"——向导内没有下载入口。
 
 #### 7.5.2 引擎更新（重点）
 
-1. 设置 → 引擎 → "检查更新"；或启动时后台检查发现新版本 → 顶部铃铛红点 + 设置项徽标。
+1. 设置 → 引擎 → "检查更新"；或启动时后台检查发现新版本 → **设置项徽标 + 应用内 toast**（没有顶部铃铛）。
 2. 点击"查看说明"：右侧抽屉展示 release notes（消毒后的 Markdown）、版本号、发布日期、包大小、校验方式。
 3. 点击"更新"：
-   - 前置检查（无任务、无 serve、磁盘充足）→ 不满足则说明并给出解决入口。
-   - 阶段 1 下载：进度、速度、剩余时间、暂停/取消。
-   - 阶段 2 校验：SHA256，显示期望与实际前缀；失败 → "重试 / 换镜像 / 取消"。
-   - 阶段 3 解压 + 冒烟：显示子步骤（解压、`--version`、`--help`）。
+   - 前置检查（无任务运行、磁盘充足）→ 不满足则说明并给出解决入口（**serve 未实现，没有该项检查**）。
+   - 阶段 1 下载：进度、速度、暂停/取消。**未实现**：剩余时间。
+   - 阶段 2 校验：SHA256，显示期望与实际前缀；失败 → "重试 / 取消"（**换镜像未实现**）。
+   - 阶段 3 解压 + 冒烟：显示子步骤（解压、`--version`）。
    - 阶段 4 切换：毫秒级；成功 toast"已切换到 0.4.35，旧版 0.4.34 已保留为备份"。
 4. 失败处理：任何阶段失败都保持旧版可用；错误面板含原因、日志片段、重试。
 5. 回滚：设置 → 备份卡 → "回滚到此版本" → 确认（说明互换语义）→ 成功 toast。
-6. 更新后首次生成：若 spec 中显式指定旧版本，提示是否切换；若使用 active，则直接使用新版并在 `job.json` 记录。
+6. 更新后首次生成：若 spec 中显式指定旧版本，提示是否切换；若使用 active，则直接使用新版并在 `job.json` 记录。**未实现**（没有版本提示）。
 
 #### 7.5.3 生成主流程
 
@@ -1479,27 +1630,31 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
    → 复现：从结果或作品库还原
 ```
 
-- 若模型缺失：开始按钮变为"下载所需模型（12.4 GB）"，点击进入下载并显示进度；下载完成后自动回到就绪。
-- 若显存预估超预算：底部出现琥珀色提示条，提供"应用建议"（降分辨率 / 开 spark / 切 8gb 档）。
-- 若 serve 正在运行：对话框三选一（停止 serve / 改用 API / 取消）。
+- 若模型缺失：校验给出「去下载」入口，跳到资产页下载中心。**未实现**：把开始按钮直接变成"下载所需模型（12.4 GB）"并原地显示进度。
+- 若显存预估超预算：底部出现琥珀色提示条并给建议。**部分实现**：有预估胶囊与分级，**没有**一键"应用建议"。
+- 若 serve 正在运行：对话框三选一。**未实现**（serve 未接入，`serve_running` 恒为 `False`）。
 
 #### 7.5.4 取消
 
-- 点击取消 → 按钮进入"取消中…"（禁用重复点击）→ 后端终止进程树 → SSE `job.cancelled` → 行状态变灰 → toast"已取消，显存已释放"（或"显存可能未释放"警告）。
-- 若 5s 未完成 → 显示"仍在停止，可强制结束"，点击调用 force 分支（taskkill /F）。
+- 点击取消 → 按钮进入"取消中…"（禁用重复点击）→ 后端终止进程树 → SSE `job.cancelled` → 行状态变灰 → toast"已取消"。
+- **未实现**：5s 未完成时出现"仍在停止，可强制结束"的强杀按钮（后端有 `taskkill /T /F` 兜底，但没有前端入口）；显存释放与否的提示也没有（不采样显存）。
 
-#### 7.5.5 批量（M2）
+#### 7.5.5 批量
 
-- 队列 → "批量" → 选择基准 spec → 勾选维度 → 输入值列表 → 预览笛卡尔积（前 20 条 + 总数）→ 命名模板 → 生成任务。
-- 去重：相同 spec 哈希的任务自动跳过并提示。
-- 估算：总时长 = 单任务历史均值 × 数量（无历史则显示"未知"），磁盘 = 单产物均值 × 数量。
-- 失败策略：继续 / 暂停 / 重试 N 次；结束时汇总表可导出 CSV。
+> **实现现状**：只有 **seed 扫描**一种批量——工作台「批量」按钮 → 弹窗设「入队 N 个」「seed 步进 M」→
+> `POST /api/jobs/batch`（上限 50，整批共用一次校验，任一条阻断则整批拒绝）。
+> 下表的**多维笛卡尔积、去重、命名模板、失败策略、CSV 导出全部未实现**。
+
+- 目标形态：队列 → "批量" → 选择基准 spec → 勾选维度 → 输入值列表 → 预览笛卡尔积（前 20 条 + 总数）→ 命名模板 → 生成任务。
+- 去重：相同 spec 哈希的任务自动跳过并提示。**未实现**
+- 估算：总时长与磁盘。**未实现**
+- 失败策略：继续 / 暂停 / 重试 N 次；汇总表导出 CSV。**未实现**
 
 #### 7.5.6 断网与镜像
 
-- 引擎检查更新失败：不打扰，仅状态条显示"离线"；手动检查时给出网络诊断（DNS/代理/证书）。
-- 模型下载失败：保留 `.part`，列表显示"已暂停（网络）"，提供"重试 / 切换镜像"。
-- 镜像切换只影响后续请求，不重置已完成区间（若 ETag 一致）。
+- 引擎检查更新失败：不打扰，启动检查静默失败。**未实现**：状态条"离线"标记与手动检查时的网络诊断（DNS/代理/证书）。
+- 模型下载失败：保留 `.part`，可"重试 / 切换镜像"。**已实现**（失败按 2s / 4s 退避重试 3 次；列表显示错误原因）。
+- 镜像切换只影响后续请求，不重置已完成区间（若 ETag 一致）。**已实现**（有测试覆盖）。
 
 ### 7.6 前端状态与数据流
 
@@ -1510,28 +1665,38 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
                     └─────────────────────────────┘
    SSE ─────────────▶┌─────────────────────────────┐
    job.log/progress  │  live store（Zustand）       │──▶ 日志/进度组件（隔离渲染）
-                     │  Map<jobId, ring buffer>    │
+                     │  jobEvents / 进度 patch      │
+                     └─────────────────────────────┘
+   REST（草稿） ────▶┌─────────────────────────────┐
+   1.2s 防抖保存     │  后端 config/specs/<id>.json│──▶ 工作台草稿
                      └─────────────────────────────┘
    localStorage ────▶┌─────────────────────────────┐
-   草稿/布局/偏好     │  ui store（Zustand persist） │──▶ 外壳/表单
+   布局偏好 + 上次页 │  ui store（Zustand persist） │──▶ 外壳
                      └─────────────────────────────┘
 ```
 
+> **注意**：草稿**不在** localStorage，而是 1.2s 防抖写到后端 `config/specs/<id>.json`；
+> localStorage 只存 `uiStore` 的偏好（`tela-ui`）与 `ui.startPage="last"` 时的页面 hash。
+
+> **实现现状（2026-12-09）**：草图大体成立，但有出入——见下表。
+
 | 状态 | 归属 | 说明 |
 |---|---|---|
-| 服务端实体 | TanStack Query | `staleTime`：bootstrap 30s、models 5min、jobs 2s（运行中） |
-| 实时事件 | Zustand `liveStore` | 日志按 jobId 分片，最多 5000 行；进度只保留最新 |
-| 草稿 Spec | Zustand `draftStore` + persist | 带 `version` 迁移；切换模式保留兼容字段 |
-| UI 布局 | Zustand `uiStore` | 侧栏/面板宽度、抽屉高度、主题、最近模式 |
-| 表单校验 | 派生状态 | 防抖 250ms；不进入全局 store 以避免全树重渲染 |
-| 选中项 | 路由参数或局部 state | 作品详情用 `#/library?id=`，可深链 |
+| 服务端实体 | TanStack Query | `lib/queries.ts`；`useBootstrap` / `useSettings` / `useJobs` / `useJob` / `useJobLogs` / `useValidation` / `useCommandPreview` 等 |
+| 实时事件 | Zustand `liveStore` | `useServerEvents()` 把 SSE 映射到 store 与 Query 失效；`job.progress` 用 `setQueryData` 局部 patch，不整树刷新 |
+| 工作台 Spec | Zustand `workbenchStore` | **草稿不放 localStorage**，而是 1.2s 防抖 `PUT /api/specs/<id>`（后端 `config/specs/<id>.json`）；`ui.startPage="last"` 才用 localStorage 记页面 hash |
+| UI 状态 | Zustand `uiStore`（`persist`，key `tela-ui`，version 1） | 侧边栏折叠、`reduceMotion`、日志字号、向导是否已关闭。**未持久化**：面板宽度、抽屉高度、主题（主题只有深色） |
+| 表单校验 | 派生状态 | 防抖 **250ms** 后才打 `/api/validate`；不进入全局 store |
+| 选中项 | 路由参数 | 作品用 `#/library/<id>`，任务用 `#/queue/<jobId>`，可深链（不是 `?id=` 查询串） |
+
+> **未实现**：`draftStore` 的 `version` 迁移机制（工作台草稿走后端，不做本地迁移）、日志按 jobId 分片最多 5000 行的环形上限（当前是后端分页 + 前端增量拼接）。
 
 **渲染性能约定**
 
-- 日志组件订阅 `jobId` 切片，不订阅整个 live store；新行通过 ref 直接追加 DOM 或使用虚拟列表，避免每行触发 React 树更新。
-- 进度环只订阅 `progress[jobId]`。
-- 大列表一律虚拟化（作品库 > 200 项、日志 > 500 行、队列 > 100 项）。
-- 图片 `loading="lazy"` + 固定宽高比占位，避免布局位移。
+- 日志组件按 `jobId` 取数据，不订阅整个 live store；新行增量追加。
+- 进度只按 `jobId` 更新对应查询缓存。
+- 大列表一律虚拟化。**未实现**：作品库是分页 + 「加载更多」、日志是后端分页、队列直接全量渲染（都没有虚拟化）。
+- 图片 `loading="lazy"` + 固定宽高比占位。
 - 禁止在渲染路径中做路径解析、日期格式化（预计算或 memo）。
 
 ### 7.7 可访问性
@@ -1540,27 +1705,29 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 |---|---|
 | 对比度 | 正文 ≥ 4.5:1（实测见 §7.2.1）；大字 ≥ 3:1；非文本控件边界 ≥ 3:1（聚焦态） |
 | 键盘 | 全部功能可键盘到达；Tab 顺序与视觉一致；焦点环 2px `--focus` + 2px offset |
-| 焦点管理 | 对话框打开聚焦首个可操作项；关闭归还触发元素；校验失败聚焦第一个错误字段 |
-| 表单 | 每个输入有可见 `<label>`；错误 `aria-describedby`；必填标记；帮助文本常驻 |
-| 状态播报 | 任务开始/完成/失败用 `aria-live="polite"`；错误摘要用 `role="alert"` |
+| 焦点管理 | 对话框打开聚焦首个可操作项；关闭归还触发元素。**未实现**：校验失败自动聚焦第一个错误字段 |
+| 表单 | 每个输入有可见 `<label>`；错误 `aria-describedby`；帮助文本常驻 |
+| 状态播报 | 任务开始/完成/失败用 `aria-live="polite"`（Toast 容器）；错误摘要用 `role="alert"` |
 | 颜色 | 状态三重编码（图标 + 文案 + 颜色） |
-| 动效 | 尊重 `prefers-reduced-motion`；应用内开关；旋转 loading 在减弱模式下改为静态文字 |
-| 缩放 | 125% / 150% / 200% 无横向滚动（表格允许自身横向滚动） |
+| 动效 | 尊重 `prefers-reduced-motion`；应用内 `reduceMotion` 开关 |
+| 缩放 | 125% / 150% / 200% 无横向滚动。**未在真机验证过 200%**（人工目测项） |
 | 触控/指针 | 命中区 ≥ 32px（桌面），图标按钮扩展至 32×32 以上 |
-| 快捷键 | 不与系统快捷键冲突；`Ctrl+Enter` 等提供菜单等价入口 |
+| 快捷键 | 不与系统快捷键冲突。**未实现**：为 `Ctrl+Enter` 等提供菜单等价入口（只有提示文案） |
 
 ### 7.8 性能预算
 
-| 指标 | 预算 | 测量方式 |
-|---|---|---|
-| 首屏可交互 | ≤ 2.5s | 启动到 SSE 连接建立 |
-| 路由切换 | ≤ 120ms | 页面骨架出现 |
-| 表单输入响应 | ≤ 50ms | 按键到字符显示（13px 文本，CodeMirror 除外） |
-| 校验 + 命令预览 | ≤ 100ms | 250ms 防抖后 |
-| 日志吞吐 | 2000 行/秒不卡顿 | 虚拟列表 + 批量 100ms |
-| 作品库滚动 | 55fps+ | 5000 项虚拟网格 |
-| 内存 | 空闲 ≤ 350MB | 不含 tela 子进程 |
-| 前端包体 | ≤ 4MB（gzip） | 不含字体 |
+| 指标 | 预算 | 测量方式 | 现状 |
+|---|---|---|---|
+| 首屏可交互 | ≤ 2.5s | 启动到 SSE 连接建立 | 未实测 |
+| 路由切换 | ≤ 120ms | 页面骨架出现 | 未实测 |
+| 表单输入响应 | ≤ 50ms | 按键到字符显示 | 未实测 |
+| 校验 + 命令预览 | ≤ 100ms | 250ms 防抖后 | 未实测 |
+| 日志吞吐 | 2000 行/秒不卡顿 | 批量 100ms | 未实测；**没有虚拟列表** |
+| 作品库滚动 | 55fps+ | 5000 项虚拟网格 | **不适用**（分页加载，无虚拟网格） |
+| 内存 | 空闲 ≤ 350MB | 不含 tela 子进程 | 未实测 |
+| 前端包体 | ≤ 4MB（gzip） | 不含字体 | ✅ 实际 **157.79 kB gzip**（JS 523.43 kB + CSS 69.60 kB 未压缩） |
+
+> 以上预算**没有任何自动化测量**；除包体外都是设计目标。
 
 ---
 
@@ -1568,16 +1735,22 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 
 ### 8.1 构建流水线（`build.ps1`）
 
+> **实现现状（2026-12-09）**：以 `build.ps1` 为准。与下表的关键差异：
+> **没有阶段 3（ffmpeg）**——ffmpeg 不内置；阶段 2 的引擎是**可选**的（`-EngineDir` / `TELA_ENGINE_SOURCE`，
+> 也可复用 `build/payload/engines` 缓存），**不会自动下载**；阶段 7 不生成 SHA256 与 release notes，
+> 只把安装包同步到 `F:\TelaStudio-发布`（可用 `TELASTUDIO_RELEASE_DIR` 覆盖）。
+> 另有 `-SkipWeb` / `-SkipApp` / `-NoInstaller` / `-Clean` 开关。
+
 | 阶段 | 内容 | 失败处理 |
 |---|---|---|
-| 0 | 参数解析、清理、检查工具链（Node/pnpm/Python/PyInstaller/NSIS） | 明确缺失项与安装提示 |
-| 1 | 前端：`pnpm install --frozen-lockfile` → `pnpm build` → `web/dist` | 中止，保留日志 |
-| 2 | 引擎：读取 `payload/engines` 缓存或下载指定版本 → 校验 SHA256 → 解压 | 中止；不生成半成品安装包 |
-| 3 | ffmpeg：复制 LGPL 构建的 `ffmpeg.exe` / `ffprobe.exe` + LICENSE | 中止 |
-| 4 | PyInstaller：onedir、`--windowed`、图标、版本信息、datas（web/dist、resources、engines、ffmpeg） | 中止 |
+| 0 | 参数解析、清理、检查工具链（Node/pnpm/Python/PyInstaller/NSIS）、校验版本号一处一致 | 明确缺失项与安装提示 |
+| 1 | 前端：`pnpm install --reporter=append-only` → `pnpm build`（内含 `tsc --noEmit`）→ `web/dist` | 中止，保留日志 |
+| 2 | 引擎（**可选**）：`-EngineDir` 指定的目录用 `robocopy` 复制到 `build\payload\engines\tela\versions\<ver>`；未指定则**不内置**（首次启动可在应用内下载） | 中止；不生成半成品安装包 |
+| ~~3~~ | ~~ffmpeg~~ | **不存在**（ffmpeg 不内置） |
+| 4 | PyInstaller：onedir、`--windowed`、图标、版本信息、datas（`web/dist`、`resources/models/manifest.json`） | 中止 |
 | 5 | 冒烟：启动构建产物 `--smoke-test`（起后端、跑 `/api/health`、退出） | 中止 |
 | 6 | NSIS：`makensis`（UTF-8 BOM 脚本、外部 TEMP） | 中止 |
-| 7 | 发布：复制安装包到工作区外目录、生成 SHA256、写 release notes | — |
+| 7 | 发布：复制安装包到工作区外目录 | — |
 
 **继承自基座的硬约束**
 
@@ -1589,60 +1762,65 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 
 ### 8.2 PyInstaller 要点
 
+> **实现现状（2026-12-09）**：以 `TelaDesktop.spec` 为准。主要差异：
+> ① 产物名是 **`TelaDesktop`**（不是 `TelaStudio`），`APP_ID`/安装目录才是 `TelaStudio`；
+> ② 图标是 `installer/icon.ico`（不是 `resources/icons/app.ico`）；
+> ③ `--add-data` 只有 `web/dist` 与 `resources/models/manifest.json` 两项；
+> ④ **没有** `payload/engines` 与 `payload/ffmpeg`（内置引擎由 NSIS 侧可选打包，ffmpeg 不内置）；
+> ⑤ 用 `collect_all("webview")` 收 webview 的数据与动态库，并显式 hidden-import
+> `clr` / `clr_loader` / `pythonnet` 与若干 uvicorn 子模块。
+
 ```
---name TelaStudio
+--name TelaDesktop
 --onedir
 --windowed
---icon resources/icons/app.ico
+--icon installer/icon.ico
 --add-data "web/dist;web/dist"
---add-data "resources;resources"
---add-data "payload/engines;payload/engines"
---add-data "payload/ffmpeg;payload/ffmpeg"
---hidden-import uvicorn.logging
---hidden-import uvicorn.loops.auto
---hidden-import uvicorn.protocols.http.auto
---hidden-import webview.platforms.edgechromium
---collect-submodules webview
---exclude-module tkinter
---exclude-module pytest
+--add-data "resources/models/manifest.json;resources/models"
+--hidden-import uvicorn.* (logging / loops.auto / protocols.http.auto / protocols.websockets.auto / lifespan.on)
+--hidden-import webview.platforms.edgechromium / winforms, clr, clr_loader, pythonnet
+--collect-submodules uvicorn
+--collect_all webview
+--exclude-module tkinter / matplotlib / pytest
 ```
 
 - 保留 `pythonnet`/`clr` 相关程序集；pywebview 的 PyInstaller hook 需验证。
 - `sys._MEIPASS` 与 onedir 路径统一由 `paths.py` 解析；资源只读，用户数据写 `%LOCALAPPDATA%`。
-- 版本信息写入 exe（FileVersion / ProductVersion），与 `package.json`、NSIS `APP_VERSION` 三处一致，构建时断言。
+- 版本信息写入 exe（FileVersion / ProductVersion），模板 `installer/version_info.txt` → `build/version_info.txt`，与 `app/__init__.py`、`package.json`、NSIS `APP_VERSION` 一致，`build.ps1` 构建时断言前两者。
 
 ### 8.3 NSIS 安装器
 
 | 项 | 设计 |
 |---|---|
-| 安装范围 | 当前用户（`$LOCALAPPDATA`），无需管理员；可选"为所有用户安装"（P2，需提权） |
-| 组件 | 核心文件（必需）、内置引擎（默认选中，可取消以做轻量包）、ffmpeg（默认选中）、桌面快捷方式、开始菜单 |
-| WebView2 | 安装前检测；缺失则提供"安装 WebView2 Runtime（推荐）"，调用离线安装包（静默），失败/拒绝则提示将以浏览器模式运行 |
-| 磁盘检查 | 安装前计算所需空间（应用 + 引擎 + ffmpeg + 余量），不足则阻断 |
-| 卸载 | 询问是否保留配置/任务/作品索引/日志；引擎与 webview 数据默认删除；模型/输出/缓存不动 |
+| 安装范围 | 当前用户（`$LOCALAPPDATA`），无需管理员；可选"为所有用户安装"（P2，需提权）。**当前只做按用户安装** |
+| 组件 | 核心文件（必需）、内置引擎（可选，仅当 `build\payload\engines\tela` 存在时编译；提供轻量包）、桌面快捷方式、开始菜单。**没有 ffmpeg 组件**（ffmpeg 不内置） |
+| WebView2 | 安装前检测；缺失则调用离线安装包 `installer\assets\MicrosoftEdgeWebView2Setup.exe`（静默），失败/拒绝则提示将以浏览器模式运行。**该离线包默认不在仓库里** |
+| 磁盘检查 | 安装前计算所需空间，不足则阻断。**未实现** |
+| 卸载 | 询问是否保留配置/任务/作品索引/日志；静默卸载（`/S`）默认保留；引擎与 webview 数据默认删除；模型/输出/缓存不动 |
 | 快捷方式 | 开始菜单 + 可选桌面；卸载项写入 HKCU Uninstall |
 | 语言 | 简体中文默认，英文可选（安装器语言文件） |
-| 签名 | 安装包与主 exe 使用同一 Authenticode 证书签名（EV 优先，减少 SmartScreen 拦截） |
+| 签名 | 安装包与主 exe 使用同一 Authenticode 证书签名。**未实现**（当前产物未签名，SmartScreen 可能拦截） |
 
 **体积估算**
 
 | 组成 | 压缩后 | 安装后 |
 |---|---|---|
 | Python 运行时 + 依赖 + 应用 | 45–70 MB | 120–180 MB |
-| 前端静态资源 | 1.5–3 MB | 3–5 MB |
+| 前端静态资源 | ~0.6 MB | ~0.7 MB（`index-Bnh91zx1.js` 523 KB + CSS 70 KB） |
 | tela 引擎（单版本） | ≈ 595 MB | ≈ 0.8–1.5 GB |
-| ffmpeg + ffprobe | ≈ 45 MB | ≈ 80 MB |
-| **合计** | **≈ 700–900 MB** | **≈ 1.1–2.0 GB** |
-| 双版本（含备份） | — | **≈ 2.0–3.5 GB** |
+| ffmpeg + ffprobe | —（不内置） | — |
+| **合计** | **≈ 650–750 MB** | **≈ 1.0–1.9 GB** |
+| 双版本（含备份） | — | **≈ 1.9–3.4 GB** |
 
-> 以上为估算，构建后以实测为准；安装器必须在欢迎页与磁盘检查中使用实测值。
+> 以上为估算，构建后以实测为准。**注意**：ffmpeg 不随安装包分发，所以实际体积比早期估算少约 80 MB。
 
 ### 8.4 发布与版本
 
 - 应用版本遵循 SemVer；引擎版本独立记录。
-- 发布产物：`TelaDesktop-Setup-<ver>.exe`、`TelaStudio-Portable-<ver>.zip`、`SHA256SUMS.txt`。
+- 发布产物：`TelaDesktop-Setup-<ver>.exe`（并同步一份到 `F:\TelaStudio-发布`）、`dist\TelaDesktop\`（免安装目录版）。
+  **未实现**：便携 zip、`SHA256SUMS.txt`。
 - Release notes 包含：应用变更、内置引擎版本、已知问题、升级注意事项（是否需要重下模型）。
-- 自动更新（GUI 自身）为 P2；首版仅提示"有新版本"并打开下载页。
+- 自动更新（GUI 自身）为 P2，**未实现**；当前也不会提示"有新版本"。
 
 ---
 
@@ -1659,24 +1837,24 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 | 恶意 zip | 引擎包包含 `..` 或绝对路径 | 解压前逐条校验，拒绝符号链接与越界路径 |
 | 恶意媒体 | 构造的 mp4/png 触发解码器漏洞 | 媒体解析使用 ffprobe 子进程；预览限制在 WebView2 沙箱；不自动执行 |
 | 供应链 | 下载源被篡改 | SHA256（优先 GitHub asset digest）+ 版本号与 `--version` 双重校验；仅允许 github.com / huggingface.co 及其镜像 |
-| 令牌泄露 | HF token 出现在日志/导出 | DPAPI 存储；日志脱敏；导出配置剔除 |
-| 远程内容 | release notes 注入脚本 | Markdown 渲染后消毒（禁 script/iframe/on*），CSP 兜底 |
+| 令牌泄露 | HF token 出现在日志/导出 | DPAPI 存储；日志脱敏；导出配置剔除。**未实现**：没有 HF token，也没有 DPAPI；已实现的是诊断包 `_redact()`（按 `token`/`secret`/`password`/`apikey` 键名替换为 `***`） |
+| 远程内容 | release notes 注入脚本 | Markdown 渲染后消毒（禁 script/iframe/on*），CSP 兜底。**未实现**：release notes 以纯文本展示，没有 Markdown 渲染 |
 
 ### 9.2 WebView2 加固
 
-- 发布模式禁用 DevTools（`--dev` 才开启）；禁用右键"检查"。
-- 禁止外部导航：`NavigationStarting` 只允许应用 origin；外链用系统浏览器打开（后端 `webbrowser.open`，需用户确认）。
-- 拦截 `window.open` 与下载：媒体"另存为"走应用内保存对话框。
-- 权限请求（摄像头/麦克风/地理位置/通知）默认拒绝；仅剪贴板读写允许。
+> **实现现状（2026-12-09）**：已实现 CSP、`--dev` 才开 DevTools、Origin 白名单、外部链接走系统浏览器（`/api/system/open-external`）、WebView2 用户数据目录固定在 `<数据目录>\webview`。**未实现**：右键"检查"禁用、`window.open`/下载拦截、媒体另存为走应用内对话框、权限请求默认拒绝、诊断页的"清除 WebView 数据"按钮。
+
+- 发布模式禁用 DevTools（`--dev` 才开启）。
+- 禁止外部导航：只允许应用 origin；外链用系统浏览器打开。
 - CSP：`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'`。
-- WebView2 用户数据目录固定在 `%LOCALAPPDATA%\TelaStudio\webview`，退出时不清除（保留会话与缓存）；提供"清除 WebView 数据"按钮（诊断页）。
+- WebView2 用户数据目录固定在 `<数据目录>\webview`，退出时不清除。
 
 ### 9.3 隐私
 
 - **无遥测、无统计上报、无账号体系**。
-- 网络请求仅发生在：检查更新、下载引擎/模型、用户配置的镜像/代理、serve 的本地端口。
-- 日志不记录提示词全文（只在 `job.json` 中，属于用户本地数据）；诊断包默认剔除提示词与绝对路径中的用户名（可选包含）。
-- 许可证与来源：模型权重不随应用分发；每个模型详情页展示 Hugging Face 链接与许可提示。
+- 网络请求仅发生在：检查/下载引擎、下载模型（Hugging Face 或其镜像，可走代理）。**serve、GUI 自更新都不存在**。
+- 日志不记录提示词全文（提示词只落在 `job.json` / `assets\prompt.txt`，属于用户本地数据）；诊断包 `_redact()` 脱敏会话令牌。**未实现**：剔除路径中的用户名、可选包含提示词的开关。
+- 许可证与来源：模型权重不随应用分发。**未实现**：模型详情页的 Hugging Face 链接与许可提示（没有详情页）。
 
 ---
 
@@ -1686,44 +1864,45 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 
 | 类型 | 位置 | 格式 | 轮转 |
 |---|---|---|---|
-| 应用日志 | `logs/app-YYYY-MM-DD.log` | JSONL（ts、level、event、fields） | 10 MB × 5 |
+| 应用日志 | `logs/app-YYYY-MM-DD.log` | 纯文本（时间、级别、logger、消息） | **10 MB × 4** |
 | 任务日志 | `jobs/<id>/run.log` | 纯文本（时间戳 + stream + 行） | 单任务不轮转 |
-| serve 日志 | `jobs/serve-<timestamp>.log` | 纯文本 | 10 MB × 3 |
-| 崩溃日志 | `logs/crash-<ts>.log` | 异常栈 + 环境摘要 | 保留 5 份 |
+| serve 日志 | —— | **未实现**（没有 serve） | — |
+| 崩溃日志 | `%TEMP%\TelaDesktop-crash.log` | 异常栈 | 单文件覆盖写 |
 
-- 应用日志级别可在设置切换（info/debug）；debug 会记录 argv（路径脱敏可选）。
-- 日志查看器支持过滤（级别/关键字）、暂停滚动、复制、打开文件。
+- 应用日志级别**不可在设置切换**（`--dev` 时更啰嗦）；**没有** JSONL 格式。
+- 日志查看器支持读尾部、打开日志目录、过滤（全部 / 错误 / 警告）、搜索、暂停滚动、复制。**未实现**：按行级别着色、把日志导出成文件（导出的是 `.ps1`/`.bat` 命令脚本，不是日志）。
 
 ### 10.2 诊断包
 
-`POST /api/system/diagnostics` 生成 zip：
+`POST /api/system/diagnostics` 生成 zip，落在 `<数据目录>\diagnostics\`：
 
 ```
 tela-diagnostics-20261206-1032.zip
-├─ meta.json            # 应用/引擎/OS/GPU/驱动/内存/磁盘
-├─ doctor.json          # tela doctor --json（若可用）
-├─ settings.redacted.json
-├─ app.log (最近 2 天)
-├─ jobs-summary.json    # 最近 20 个任务的 argv 与状态（提示词可选脱敏）
-├─ crash/               # 最近崩溃
-└─ README.txt           # 如何提交
+├─ meta.json              # app(version/pid/port)、platform、paths、settings(已脱敏)、engine、createdAt
+├─ settings.redacted.json # 仅当 includeSettings（默认包含）
+├─ doctor.json            # tela doctor --json（不可用时给 {"available": false, "error": …}）
+├─ logs/app-*.log         # 最近 2 天的应用日志，仅当 includeLogs
+└─ README.txt             # 说明包含/不包含什么
 ```
 
-- 生成前展示"将包含哪些内容"，允许取消勾选提示词与路径。
-- 诊断包不自动上传。
+> **未实现**：`jobs-summary.json`（最近 20 个任务的 argv 与状态）、`crash/` 子目录、
+> 生成前的「将包含哪些内容」勾选界面。**已实现**：`_redact()` 脱敏、诊断包不自动上传。
 
 ### 10.3 支持信息面板
 
 设置 → 诊断顶部固定展示可一键复制的支持块：
 
 ```
-Tela Desktop 1.0.0 (build 2026.12.06)
-Engine 0.4.34 (stable, bundled)
-Windows 11 26100.2314 · RTX 5090 32GB · Driver 621.47 · CUDA ceiling 13.4
-Models root: C:\Users\***\.tela\models (82.1 GB)
-ffmpeg: bundled 7.0.2
-Last error: none
+Tela Desktop 0.3.3
+Engine 0.4.27 (linked)  /  未安装
+Windows 11 · RTX 5090 32GB · 驱动 13.0.15 · CUDA ceiling …
+Models root: F:\Workspace\tela-models
+ffmpeg: PATH（或「未找到」）
 ```
+
+> **实现现状**：格式与上面接近但**没有** build 号（只有 `Tela Desktop <ver>`）；
+> `ffmpeg:` 一行取自 `doctor` 的 `media.version`（**不是**"bundled 7.0.2"，ffmpeg 不内置，读不到时显示 `unknown`）。
+> 支持信息卡片有「复制支持信息」按钮。
 
 ---
 
@@ -1734,24 +1913,32 @@ Last error: none
 | 层 | 工具 | 覆盖 |
 |---|---|---|
 | 单元（后端） | pytest | Spec→argv 黄金用例、27 条校验规则、引擎状态机、下载区间合并、路径安全、SQLite 迁移、进度正则 |
-| 单元（前端） | Vitest | store reducer、格式化（时长/字节/帧）、校验结果映射、i18n 缺失键 |
-| 集成 | pytest + 本地 HTTP 服务 | 下载器断点续传/校验/取消；SSE 重连与补发；文件 Range |
-| 端到端 | Playwright（Chromium 访问本地服务） | 首次启动、生成（fake 引擎）、取消、更新引擎（本地假 release）、作品库复现、校验修复 |
-| 视觉 | Playwright 截图（可选） | 1440×900、1280×800、200% 缩放；深色主题 |
-| 安装 | 手工 + 脚本 | 干净 Win10/Win11、无 WebView2、无 ffmpeg、无 GPU、卸载保留数据 |
-| 硬件 | 手工 | RTX 3060 12G / 4090 24G / 5090 32G 各跑一次 Ref2VA 与 16MP 静图 |
+| 单元（前端） | **未建立**（设计为 Vitest） | 目前前端**没有任何单元测试框架**，也没有 ESLint / Prettier 配置。不要声称这些检查通过 |
+| 集成 | pytest + 本地 HTTP 服务 | 下载器断点续传/校验/取消；SSE 重连与补发；文件 Range。`tests/hub_server.py` 提供本地假 Hub（Range / 206 / ETag / 404 / 断流） |
+| 端到端 | **未建立**（设计为 Playwright） | 当前端到端由 pytest 在 Python 侧直接驱动 `AppContext` + `JobRunner` 完成（成功 / OOM / 取消 / 重试 / 中断恢复 / 复现），不经过浏览器 |
+| 视觉 | **未建立** | 没有截图对比。`.tmp/real-e2e/` 下的真实出片脚本是手工验证用的生成物，不入库 |
+| 安装 | 手工 + 脚本 | 干净 Win10/Win11、无 WebView2、无 ffmpeg、无 GPU、卸载保留数据（已验：静默安装 / 静默卸载保留用户数据） |
+| 硬件 | 手工 | RTX 3060 12G / 4090 24G / 5090 32G 各跑一次 Ref2VA 与 16MP 静图（**只有 5090 跑过**） |
 
-### 11.2 假引擎（`tests/fixtures/fake_tela.py`）
+### 11.2 假引擎
 
-- 实现 `--version`、`--help`、`doctor --json`；
-- `render`：解析 argv，输出模拟日志（load/step/window/decode），按 `--frames` 和 `--size` 生成占位 mp4/png（用 ffmpeg 或预置小文件）；
-- 支持 `--fail oom` / `--fail missing-model` 等注入；
-- 支持 `--delay` 与 SIGTERM/Ctrl 行为，用于取消测试；
-- `serve`：实现 `/health`、`/free`、`/v1/videos` 的最小假实现。
+> **实现现状（2026-12-09）**：**没有** `tests/fixtures/fake_tela.py`。假引擎是两套：
+> ① `tests/conftest.py` 的 `make_engine_zip()` —— 造一个 release 形状的 zip（内含内容就是版本号的假 `tela.exe`），
+> 配合 `fake_probe` fixture monkeypatch `run_capture`，让 `--version` / `doctor` 返回可信结果（用于引擎安装/回滚测试）；
+> ② `tests/test_runner.py` 里的 `FAKE_ENGINE` —— 一个临时写出的 Python 脚本，通过 `exePath=sys.executable` +
+> `prefixArgs=[script]` 冒充引擎，支持成功、OOM、参数错、HUD 进度、取消等分支（用于 JobRunner 测试）。
+> 两者都**不依赖 GPU、真实引擎或网络**，但也没有 `--fail oom` 这种命令行注入开关。
 
-这样 E2E 不依赖 GPU 与 600 MB 引擎，可在 CI 运行。
+- 目标形态：实现 `--version`、`--help`、`doctor --json`；`render` 解析 argv 输出模拟日志并按 `--frames`/`--size` 生成占位产物；支持 `--fail` 注入与 `--delay`；`serve` 提供 `/health`、`/free`、`/v1/videos` 最小实现。
+- 假 Hub 已实现：`tests/hub_server.py` 提供本地 HTTP 服务（Range / 206 / ETag / 404 / 断流），下载测试用它而不是访问外网。
 
 ### 11.3 关键测试用例
+
+> **现状**：1–7、9、10 都有对应的自动化测试（`test_validate.py`、`test_engine.py`、
+> `test_jobs.py`、`test_runner.py`、`test_downloader.py`、`test_media.py`/`test_server.py`）。
+> 8（进程树消失）在 `test_runner.py` 的 `test_cancel_running` 里测了状态与取消路径，但没有断言 ffmpeg 子进程；
+> 11（SSE 断线重连）在 `test_events.py` 里测了重放，没有真的断线 10 秒；
+> 12（200% 缩放）**没有自动化**，是人工目测项。
 
 1. `frames=74` → 自动吸附 73 或 90，并产生 info；`frames=5` 合法。
 2. 首帧 + `--ref` 图片 → block，field 指向 `refs.0`。
@@ -1768,76 +1955,88 @@ Last error: none
 
 ### 11.4 质量门（合并前）
 
-- 后端 pytest 全绿；前端 Vitest 全绿；E2E 冒烟全绿。
-- TypeScript `strict` 无错误；ESLint 无 error；Python `ruff` 无 error。
-- 新增 flag 必须同时更新 `flags.json`、命令构建器测试、校验规则（如适用）。
-- 修改安装器必须在干净 VM 上完整安装→运行→卸载。
+> **实际执行的口径（2026-12-09）**：只有下面标注 ✅ 的三条是真正的门；其余是设计目标，
+> 对应工具在仓库里**并不存在**，别把它们当成会拦住你的检查。
+
+- ✅ 后端 `python -m pytest -q` 全绿（当前 437 passed）。
+- ✅ `pnpm exec tsc --noEmit` 无错误（`strict` + `noUnusedLocals` + `noUnusedParameters`）。
+- ✅ `pnpm build` 通过（它会先跑 `tsc --noEmit` 再跑 Vite）。
+- ❌ 前端 Vitest —— **未配置**。
+- ❌ E2E 冒烟（Playwright）—— **未配置**。
+- ❌ ESLint / Prettier —— **未配置**。
+- ❌ Python `ruff` —— **未配置**（`requirements-dev.txt` 里只有 pytest）。
+- ✅ 新增 flag 必须同时更新命令构建器测试与校验规则（如适用）。**注意**：仓库里**没有** `flags.json`（见 §6.4.7），别去找它。
+- ✅ 修改安装器必须在干净 VM 上完整安装→运行→卸载。
 
 ---
 
 ## 12. 里程碑与工作分解
 
 > 人力假设：1 名全栈 + 1 名前端（可并行）。周为估算，含自测。
+>
+> **交付现状（2026-12-09，应用 `0.3.3`）：M0 / M1 / M2 / M3 已交付；M4 / M5 / M6 未开始。**
+> 「已交付」里仍有缺口，逐条列在下面各节；版本记录与提交信息里的「M3」指**本节的 M3（模型资产 / 下载中心）**，
+> 与 [features.md](./features.md) §11 的 M3（创作增强）不是一回事。
 
-### M0 · 外壳与引擎（3 周）
+### M0 · 外壳与引擎（✅ 已交付）
 
-| 任务 | 产出 |
-|---|---|
-| 仓库骨架、构建脚本、PyInstaller + NSIS 跑通 | 可安装的空壳（WebView2 显示欢迎页） |
-| 本地 API 骨架、SSE、单实例、日志 | `/api/health`、事件流、日志落盘 |
-| 引擎目录、state.json、能力探测 | 读取内置版本并展示 |
-| 设置页 + 引擎分区（检查更新/安装/切换/回滚/导入） | **完整引擎运维闭环**（重点） |
-| GPU/驱动/sm 判定、doctor 解析 | 环境页与阻断逻辑 |
+| 任务 | 产出 | 状态 |
+|---|---|---|
+| 仓库骨架、构建脚本、PyInstaller + NSIS 跑通 | 可安装的空壳（WebView2 显示欢迎页） | ✅ |
+| 本地 API 骨架、SSE、单实例、日志 | `/api/health`、事件流、日志落盘 | ✅ |
+| 引擎目录、state.json、能力探测 | 读取内置/受管版本并展示 | ✅ |
+| 设置页 + 引擎分区（检查更新/安装/切换/回滚/导入） | **完整引擎运维闭环**（重点） | ✅ |
+| GPU/驱动/sm 判定、doctor 解析 | 总览页与阻断逻辑 | ✅ |
 
-**出口**：干净机器安装后能看到硬件与引擎状态；能从 0.4.34 更新到假 release 并回滚。
+**出口**：干净机器安装后能看到硬件与引擎状态；能更新到假 release 并回滚。（已达成）
 
-### M1 · 建模与校验（2 周）
+### M1 · 建模与校验（✅ 已交付）
 
-| 任务 | 产出 |
-|---|---|
-| Spec 数据模型、JSON Schema、草稿持久化 | 类型与迁移 |
-| 命令构建器 + 黄金测试 | 与 CLI 一致的 argv |
-| 27 条规则 + 双端一致性测试 | 校验 API 与前端内联提示 |
-| 素材槽、六段式编辑器、参数检查器 | 工作台可用（不含运行） |
+| 任务 | 产出 | 状态 |
+|---|---|---|
+| Spec 数据模型、JSON Schema、草稿持久化 | 类型与迁移 | ✅（草稿是后端 JSON，无版本迁移） |
+| 命令构建器 + 黄金测试 | 与 CLI 一致的 argv | ✅ |
+| 27 条规则 + 双端一致性测试 | 校验 API 与前端内联提示 | ✅ |
+| 素材槽、六段式编辑器、参数检查器 | 工作台可用（不含运行） | ✅ |
 
-**出口**：任意配置都能生成正确命令并通过校验。
+**出口**：任意配置都能生成正确命令并通过校验。（已达成）
 
-### M2 · 运行与结果（3 周）
+### M2 · 运行与结果（✅ 已交付）
 
-| 任务 | 产出 |
-|---|---|
-| JobRunner、队列、取消、进程树、进度、显存采样 | 可跑 fake 与真实引擎 |
-| 日志面板、命令预览、失败诊断 | 排障体验 |
-| 结果预览（视频/图片）、作品库索引、一键复现 | 闭环 |
-| 队列持久化、崩溃恢复、通知 | 长任务可靠 |
+| 任务 | 产出 | 状态 |
+|---|---|---|
+| JobRunner、队列、取消、进程树、进度 | 可跑 fake 与真实引擎 | ✅（**显存采样未做**） |
+| 日志面板、命令预览、失败诊断 | 排障体验 | ✅ |
+| 结果预览（视频/图片）、作品库索引、一键复现 | 闭环 | ✅ |
+| 队列持久化、崩溃恢复、通知 | 长任务可靠 | ✅（通知仅应用内 toast） |
 
-**出口**：features.md §12 的场景 1、3、4、5、7、10 通过。
+**出口**：features.md §12 的场景 1、3、4、5、7、10 通过。（1、4、5、7、10 已过；3 因无显存曲线未完整验证）
 
-### M3 · 模型资产（2 周）
+### M3 · 模型资产（✅ 已交付，含缺口）
 
-| 任务 | 产出 |
-|---|---|
-| 模型扫描、缺失检测、推荐包 | 首次可用 |
-| 下载器（Range/校验/暂停/镜像/代理） | 30 GB 级下载可靠 |
-| ComfyUI 复用、离线导入、缓存管理 | 资产页完整 |
+| 任务 | 产出 | 状态 |
+|---|---|---|
+| 模型扫描、缺失检测、推荐包 | 首次可用 | ✅（推荐包只有 minimal / standard / nvfp4） |
+| 下载器（Range/校验/暂停/镜像/代理） | 30 GB 级下载可靠 | ✅（单连接、并发 2、无限速、无 ETA） |
+| ComfyUI 复用、离线导入、缓存管理 | 资产页完整 | ⚠️ 只做了 ComfyUI 复用；**离线导入、缓存管理未做** |
 
-### M4 · 全模式与批量（3 周）
+### M4 · 全模式与批量（⏳ 未开始）
 
-- FL2VA / T2V / 首尾帧 / pi-H3 / Viggle Remake / 长视频窗口
-- 批量矩阵、命名模板、失败策略、队列导入导出
-- 显存/耗时预估、配方库、示例
+- FL2VA / T2V / 首尾帧 / pi-H3 / Viggle Remake / 长视频窗口 —— **Spec 与 argv 已支持**（工作台同一套表单），但还没有各自的专用界面
+- 批量矩阵、命名模板、失败策略、队列导入导出 —— 只做了 seed 扫描
+- 显存/耗时预估 ✅、配方库 ❌、示例 ❌
 
-### M5 · 创作增强（3 周）
+### M5 · 创作增强（⏳ 未开始）
 
-- RefMod 向导、故事板编辑器
-- 局部重绘（遮罩导入/微调/绘制）、FaceFix
-- 对比视图、标签收藏
+- RefMod 向导、故事板编辑器 —— 未做（`#/soon/tools` 占位）
+- 局部重绘（遮罩导入/微调/绘制）、FaceFix —— 未做（只有参数）
+- 对比视图、标签收藏 —— 收藏 ✅，对比视图与标签编辑 ❌
 
-### M6 · 平台化（2 周）
+### M6 · 平台化（⏳ 未开始）
 
-- serve 控制台 + 在线试调
-- quantize 向导
-- 诊断包、快捷键、i18n、便携模式、性能打磨
+- serve 控制台 + 在线试调 —— 未做（`#/soon/serve` 占位）
+- quantize 向导 —— 未做
+- 诊断包 ✅、快捷键（3 条 ✅，其余 ❌）、i18n ❌、便携模式 ❌、性能打磨 —— 部分
 
 ---
 
@@ -1847,45 +2046,48 @@ Last error: none
 |---|---|---|---|---|
 | R1 | 用户机器缺少 WebView2 Runtime | 无法启动窗口 | 中 | 安装器检测 + 离线安装包；`--browser` 兜底 |
 | R2 | pywebview 与 PyInstaller/WebView2 版本兼容问题 | 打包失败/白屏 | 中 | M0 先做打包验证；锁定版本；保留原生窗口备选方案 |
-| R3 | tela 更新引入不兼容 flag | 功能失效 | 中 | 能力探测 + flag 门控 + 基线锁定；更新前提示版本差异 |
-| R4 | 安装包过大（≈800 MB） | 下载转化低 | 高 | 提供"轻量包"（不含引擎，首次启动下载）；清晰标注体积 |
-| R5 | 双版本占用 3 GB+ | 磁盘不足 | 中 | 安装前检查；清理备份入口；显示占用 |
-| R6 | 下载服务不稳定 / 镜像不可用 | 模型装不上 | 高 | 断点续传、重试、镜像切换、离线导入、错误可行动 |
-| R7 | 无结构化进度 | 用户焦虑 | 高 | 阶段 + 已用时间 + 最近活动 + 日志；不伪造百分比；向上游提 `--json` 事件 |
-| R8 | 取消后临时文件/显存残留 | 后续 OOM | 中 | Job Object + 清理 + 显存检查 + 提示 |
-| R9 | 600 MB 未签名 exe 触发 SmartScreen/杀软 | 安装受阻 | 高 | 代码签名（EV）；提交误报；提供 SHA256 |
-| R10 | ffmpeg 许可与分发 | 合规风险 | 低 | 使用 LGPL 构建，附 LICENSE 与源码链接；不使用 GPL 组件 |
-| R11 | 模型许可不明 | 合规风险 | 中 | 详情页展示来源与许可；不内置权重；用户自行下载 |
-| R12 | WebView2 视频编解码差异 | 部分 mp4 不能播 | 低 | tela 固定输出 H.264 yuv420p；异常时提供"用系统播放器打开" |
-| R13 | 用户误删引擎/模型 | 无法运行 | 中 | 删除到回收站；引擎校验与重装入口；模型可重新下载 |
-| R14 | 端口被占用 / 防火墙弹窗 | 后端起不来 | 低 | 随机端口 + 重试；仅绑定 127.0.0.1 不触发防火墙 |
-| R15 | 长任务期间系统休眠 | 任务中断 | 中 | 默认阻止休眠（可关）；任务中断可恢复 |
+| R3 | tela 更新引入不兼容 flag | 功能失效 | 中 | 能力探测 + 规则 27 阻断 + 基线锁定。**未实现**：更新前提示版本差异 |
+| R4 | 安装包过大（≈650–750 MB） | 下载转化低 | 高 | 提供"轻量包"（不含引擎，首次启动下载）；清晰标注体积。**已实现**（`-EngineDir` 可选内置） |
+| R5 | 双版本占用 3 GB+ | 磁盘不足 | 中 | 显示占用 ✅；**安装前检查与清理备份入口未实现** |
+| R6 | 下载服务不稳定 / 镜像不可用 | 模型装不上 | 高 | 断点续传 ✅、重试 ✅、镜像切换 ✅、错误可行动 ✅；**离线导入 ❌** |
+| R7 | 无结构化进度 | 用户焦虑 | 高 | 阶段 + 已用时间 + 最近活动 + 日志；不伪造百分比 ✅；向上游提 `--json` 事件（未提） |
+| R8 | 取消后临时文件/显存残留 | 后续 OOM | 中 | Job Object + `taskkill /T /F` + 清理 ✅；**显存检查与提示未实现** |
+| R9 | 600 MB 未签名 exe 触发 SmartScreen/杀软 | 安装受阻 | 高 | **未解决**：目前产物未签名，`build.ps1` 也不生成校验清单；正式发布需 Authenticode + `SHA256SUMS.txt` |
+| R10 | ffmpeg 许可与分发 | 合规风险 | 低 | **不适用**：ffmpeg 不随应用分发，由用户自行安装 |
+| R11 | 模型许可不明 | 合规风险 | 中 | 不内置权重 ✅、用户自行下载 ✅；**详情页展示来源与许可 ❌** |
+| R12 | WebView2 视频编解码差异 | 部分 mp4 不能播 | 低 | tela 固定输出 H.264 yuv420p；异常时提供"用系统播放器打开" ✅ |
+| R13 | 用户误删引擎/模型 | 无法运行 | 中 | 引擎校验与重装入口 ✅；模型可重新下载。**删除目前是 `unlink`，不进回收站**（未实现） |
+| R14 | 端口被占用 / 防火墙弹窗 | 后端起不来 | 低 | 随机端口（默认 0 = 自动）+ 仅绑定 127.0.0.1 ✅；**没有端口重试循环** |
+| R15 | 长任务期间系统休眠 | 任务中断 | 中 | `ES_SYSTEM_REQUIRED` 阻止休眠（默认**关**，需用户在设置里打开）；任务中断可恢复 ✅ |
 
 ---
 
 ## 14. 附录
 
-### 附录 A · `job.json` 示例
+### 附录 A · job.json 示例
+
+> **实现现状**：实际字段见 `app/jobs.py` 的 `snapshot`：`schema` / `id` / `status` / `mode` / `title` /
+> `createdAt` / `createdEpoch` / `startedAt` / `finishedAt` / `durationS` / `exitCode` / `pid` /
+> `engineVersion` / `outputPath` / `spec` / `argv` / `display` / `artifacts` / `error` / `progress`。
+> **没有** `peakVramMb`（不采样显存）、没有 `environment.gpu/vramMb/driver/os/env` 嵌套块
+> （环境变量不落快照）、也没有 `engine.sha256`。
 
 ```json
 {
   "schema": 1,
-  "id": "9f2c6a1e-4a7b-4c2e-9b31-3f0d2a8c1b44",
-  "createdAt": "2026-12-06T10:31:12Z",
-  "type": "render",
+  "id": "9f2c…",
+  "status": "succeeded",
   "mode": "ref2va-swap",
-  "engine": {
-    "version": "0.4.34",
-    "path": "C:\\Users\\me\\AppData\\Local\\TelaStudio\\engines\\tela\\versions\\0.4.34\\tela.exe",
-    "sha256": "…"
-  },
-  "environment": {
-    "gpu": "NVIDIA GeForce RTX 4090",
-    "vramMb": 24564,
-    "driver": "621.47",
-    "os": "Windows 11 26100.2314",
-    "env": { "TELA_MODELS": "C:\\Users\\me\\.tela\\models", "NO_COLOR": "1" }
-  },
+  "title": "dama crush",
+  "createdAt": "2026-12-06T10:31:12Z",
+  "createdEpoch": 1796543472.0,
+  "startedAt": "2026-12-06T10:31:14Z",
+  "finishedAt": "2026-12-06T10:33:02Z",
+  "durationS": 108.4,
+  "exitCode": 0,
+  "pid": 23144,
+  "engineVersion": "0.4.27",
+  "outputPath": "D:\\out\\dama_crush_s42.mp4",
   "spec": { "…": "完整 Spec，见 §6.6.1" },
   "argv": [
     "tela", "render",
@@ -1897,28 +2099,30 @@ Last error: none
     "--sampler", "lcm", "--steps", "6", "--cfg", "1", "--shift", "12/3",
     "--size", "0.92mp", "--frames", "73", "--seed", "42",
     "--quant", "dit=w4a8",
+    "--preview", "on",
     "-o", "D:\\out\\dama_crush_s42.mp4"
   ],
-  "status": "succeeded",
-  "startedAt": "2026-12-06T10:31:14Z",
-  "finishedAt": "2026-12-06T10:33:02Z",
-  "durationS": 108.4,
-  "peakVramMb": 12420,
+  "display": "tela render …",
   "artifacts": [
     { "id": "art_…", "path": "D:\\out\\dama_crush_s42.mp4", "kind": "video",
       "width": 1280, "height": 704, "frames": 73, "durationS": 3.04, "sizeBytes": 4212331 }
   ],
-  "error": null
+  "error": null,
+  "progress": { "phase": "saving", "pct": 100.0 }
 }
 ```
 
 ### 附录 B · SSE 事件示例
 
+> **实现现状**：`job.progress` 实际字段是 `jobId` / `phase` / `pct` / `step` / `total` / `message` / `ts`
+> （**没有** `fps` / `etaS` / `window`）；`job.finished` 带 `jobId` / `status` / `durationS`，
+> **没有** `peakVramMb`。`job.log` 字段与示例一致。
+
 ```
 retry: 2000
 id: 10431
 event: job.progress
-data: {"jobId":"9f2c…","phase":"denoise","step":4,"total":6,"pct":66.7,"fps":1.82,"etaS":9.2,"window":[1,1]}
+data: {"jobId":"9f2c…","phase":"denoise","step":4,"total":6,"pct":66.7,"message":"step 4/6","ts":"2026-12-06T10:32:58.120Z"}
 
 id: 10432
 event: job.log
@@ -1926,28 +2130,32 @@ data: {"jobId":"9f2c…","seq":812,"stream":"stdout","level":"info","line":"[ste
 
 id: 10433
 event: job.finished
-data: {"jobId":"9f2c…","status":"succeeded","durationS":108.4,"peakVramMb":12420,"artifacts":["art_…"]}
+data: {"jobId":"9f2c…","status":"succeeded","durationS":108.4}
 ```
 
 ### 附录 C · 快捷键
 
-| 快捷键 | 作用 | 范围 |
-|---|---|---|
-| `Ctrl+Enter` | 开始生成 | 全局（无阻断时） |
-| `Esc` | 取消当前运行（需确认） | 全局 |
-| `Ctrl+K` | 命令面板（切页、找参数、找作品） | 全局 |
-| `Ctrl+S` | 保存当前配方 | 工作台 |
-| `Ctrl+O` | 添加素材 | 工作台 |
-| `Ctrl+Shift+O` | 打开输出目录 | 全局 |
-| `Ctrl+L` | 清空日志视图 | 日志焦点 |
-| `Ctrl+Shift+L` | 展开/收起日志抽屉 | 全局 |
-| `Ctrl+1..7` | 切换一级页面 | 全局 |
-| `F5` | 刷新当前视图 | 全局 |
-| `F1` | 帮助（当前页） | 全局 |
-| `Space` | 播放/暂停 | 播放器焦点 |
-| `←` / `→` | 上一帧/下一帧 | 播放器焦点 |
-| `Shift+←` / `Shift+→` | ±1 秒 | 播放器焦点 |
-| `Delete` | 删除选中（需确认） | 列表焦点 |
+> **实现现状（2026-12-09）**：只有下表中标 ✅ 的三条真的接了 handler。
+> 其余是设计目标，设置页的快捷键表里标着「后续」并置灰，**不要当成已实现**。
+
+| 快捷键 | 作用 | 范围 | 状态 |
+|---|---|---|---|
+| `Ctrl+Enter` | 开始生成 | 工作台 | ✅ `Generate.tsx` |
+| `Ctrl+,` | 打开设置 | 全局 | ✅ `App.tsx` |
+| `F5` | 刷新当前数据（`invalidateQueries`，不重载界面、不丢草稿） | 全局 | ✅ `App.tsx` |
+| `Esc` | 取消当前运行（需确认） | 全局 | 🚧 |
+| `Ctrl+K` | 命令面板（切页、找参数、找作品） | 全局 | 🚧 |
+| `Ctrl+S` | 保存当前配方 | 工作台 | 🚧 |
+| `Ctrl+O` | 添加素材 | 工作台 | 🚧 |
+| `Ctrl+Shift+O` | 打开输出目录 | 全局 | 🚧 |
+| `Ctrl+L` | 清空日志视图 | 日志焦点 | 🚧 |
+| `Ctrl+Shift+L` | 展开/收起日志抽屉 | 全局 | 🚧 |
+| `Ctrl+1..7` | 切换一级页面 | 全局 | 🚧 |
+| `F1` | 帮助（当前页） | 全局 | 🚧 |
+| `Space` | 播放/暂停 | 播放器焦点 | 🚧（用原生 `<video>` 控件） |
+| `←` / `→` | 上一帧/下一帧 | 播放器焦点 | 🚧 |
+| `Shift+←` / `Shift+→` | ±1 秒 | 播放器焦点 | 🚧 |
+| `Delete` | 删除选中（需确认） | 列表焦点 | 🚧 |
 
 ### 附录 D · 概念与术语
 
@@ -2018,16 +2226,18 @@ data: {"jobId":"9f2c…","status":"succeeded","durationS":108.4,"peakVramMb":124
 
 ### 附录 F · 待确认问题（剩余）
 
-| # | 问题 | 建议 |
-|---|---|---|
-| 1 | 品牌名与图标 | `Tela Desktop` 需确认上游商标与品牌使用许可 |
-| 2 | 代码签名证书 | 是否有 EV 证书；无则先发布并说明 SmartScreen 提示 |
-| 3 | 是否提供"轻量包" | 建议提供，引擎首次启动下载；与完整包共用安装器组件 |
-| 4 | 英文 UI 的优先级 | 首版中文，`en-US` 资源同步维护但可不翻译全部错误文案 |
-| 5 | 默认输出目录 | 建议 `~/tela-output`（与 CLI 一致），首次向导可改 |
-| 6 | 是否内置示例素材 | 涉及肖像/版权，建议不内置，仅提供配方与占位说明 |
-| 7 | serve 的局域网监听是否首版开放 | 建议仅高级+显式确认，默认关闭 |
-| 8 | GUI 自动更新 | 建议 P2；首版仅提示新版本 |
+> **已定项**：品牌名 `Tela Desktop`（安装标识 `TelaStudio`）、默认输出 `~/tela-output`、不内置示例素材、serve 局域网监听默认关闭（但 serve 本身未实现）。其余仍待定。
+
+| # | 问题 | 建议 | 现状 |
+|---|---|---|---|
+| 1 | 品牌名与图标 | `Tela Desktop` 需确认上游商标与品牌使用许可 | 已用；许可未确认 |
+| 2 | 代码签名证书 | 是否有 EV 证书；无则先发布并说明 SmartScreen 提示 | **未签** |
+| 3 | 是否提供"轻量包" | 建议提供，引擎首次启动下载；与完整包共用安装器组件 | ✅ 已实现（`-EngineDir` 可选内置） |
+| 4 | 英文 UI 的优先级 | 首版中文，`en-US` 资源同步维护但可不翻译全部错误文案 | 仅有中文；`en-US` 置灰 P2 |
+| 5 | 默认输出目录 | 建议 `~/tela-output`（与 CLI 一致），首次向导可改 | ✅ |
+| 6 | 是否内置示例素材 | 涉及肖像/版权，建议不内置，仅提供配方与占位说明 | ✅ 不内置（也没有示例工程） |
+| 7 | serve 的局域网监听是否首版开放 | 建议仅高级+显式确认，默认关闭 | serve 未实现 |
+| 8 | GUI 自动更新 | 建议 P2；首版仅提示新版本 | 未实现（连提示都没有） |
 
 ---
 
