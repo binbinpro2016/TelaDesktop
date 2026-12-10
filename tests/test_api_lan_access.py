@@ -117,3 +117,20 @@ def test_query_secret_is_page_only(tmp_path, monkeypatch):
         wrong = client.get("/api/settings", headers={"X-Tela-Access": "nope", "X-Tela-Token": TOKEN})
         assert wrong.status_code == 401
         assert wrong.json()["error"]["code"] == "ACCESS_DENIED"
+
+
+def test_repeated_failures_get_locked(tmp_path, monkeypatch):
+    monkeypatch.setenv("TELA_SHARED_SECRET", "let-me-in")
+    monkeypatch.setenv("TELA_ACCESS_MAX_FAILURES", "3")
+    monkeypatch.setenv("TELA_ACCESS_LOCKOUT", "60")
+    monkeypatch.setenv("TELA_ACCESS_DELAY", "0")
+    with _client(tmp_path) as client:
+        for _ in range(3):
+            assert client.get("/?k=wrong").status_code == 401
+        locked = client.get("/?k=wrong")
+        assert locked.status_code == 429
+        assert locked.json()["error"]["code"] == "ACCESS_LOCKED"
+        assert int(locked.headers["retry-after"]) >= 1
+        # 锁定期间正确口令也不行，但探活不参与锁定
+        assert client.get("/?k=let-me-in").status_code == 429
+        assert client.get("/api/health").status_code == 200

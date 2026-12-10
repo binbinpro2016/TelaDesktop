@@ -222,6 +222,11 @@ http://<本机IP>:8800/?k=<口令>
 curl.exe -H "X-Tela-Access: <口令>" -H "X-Tela-Token: <会话令牌>" http://192.168.1.6:8800/api/bootstrap
 ```
 
+猜错是有代价的：同一来源连续错 5 次锁定 60 秒（`429 ACCESS_LOCKED`，带 `Retry-After`），
+每次猜错还会固定延迟 0.35 秒。三个值分别可用 `TELA_ACCESS_MAX_FAILURES` /
+`TELA_ACCESS_LOCKOUT` / `TELA_ACCESS_DELAY` 调整。计数只在进程内，重启即清空；
+这只是把在线爆破从线路速度压到每秒几次，不替代防火墙与 TLS。
+
 ## 已知限制
 
 - 安装包与 exe 尚未签名，Windows SmartScreen 可能提示；正式发布需 Authenticode。

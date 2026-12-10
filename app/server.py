@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -215,6 +216,10 @@ def _error_payload(code: str, message: str, detail: str = "", actions: list[dict
 def _status_for(code: str) -> int:
     if code in {"ENGINE_BUSY", "JOB_NOT_CANCELLABLE", "JOB_ALREADY_RUNNING", "JOB_ACTIVE", "LIBRARY_NO_SPEC"}:
         return 409
+    if code in {"ACCESS_DENIED"}:
+        return 401
+    if code in {"ACCESS_LOCKED"}:
+        return 429
     if code in {"MODEL_IDS_EMPTY", "JOB_BATCH_TOO_LARGE", "JOB_BATCH_INVALID", "ENGINE_GPU_UNSUPPORTED"}:
         return 400
     if code in {"MODEL_EXISTS"}:
@@ -657,6 +662,23 @@ PAGE_CSP = (
     "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 )
 
+# 局域网口令是那个模式下唯一的缓解手段（端口无 TLS，能连上即等于完整控制权），
+# 所以猜错必须有代价：连续失败到阈值后短暂锁定，每次失败再加固定延迟。
+ACCESS_MAX_FAILURES = 5
+ACCESS_LOCKOUT_SECONDS = 60.0
+ACCESS_FAILURE_DELAY = 0.35
+
+
+def _env_number(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        log.warning("ignoring invalid %s=%r, using %s", name, raw, default)
+        return default
+
 
 def _apply_security_headers(response: Response, path: str, *, html: bool = False) -> Response:
     """补上安全响应头；每个 return 都要经过这里。
@@ -678,6 +700,55 @@ def _apply_security_headers(response: Response, path: str, *, html: bool = False
     elif path.startswith("/assets/"):
         response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
     return response
+
+
+class AccessThrottle:
+    """按来源记录口令失败次数：超限短暂锁定，每次失败再加固定延迟。
+
+    状态只放进程内：重启等于清空，锁定的目的也只是把在线爆破从「线路速度」
+    压到「每分钟几次」，不替代防火墙、TLS 或反向代理。
+    """
+
+    def __init__(
+        self,
+        max_failures: float = ACCESS_MAX_FAILURES,
+        lockout: float = ACCESS_LOCKOUT_SECONDS,
+        delay: float = ACCESS_FAILURE_DELAY,
+    ) -> None:
+        self.max_failures = max(1, int(max_failures))
+        self.lockout = max(0.0, lockout)
+        self.delay = max(0.0, delay)
+        self._state: dict[str, list[float]] = {}  # 来源 -> [连续失败次数, 锁定截止时间]
+
+    def locked_for(self, key: str) -> float:
+        """剩余锁定秒数；0 表示未锁定。"""
+        _failures, locked_until = self._state.get(key, [0.0, 0.0])
+        remaining = locked_until - time.monotonic()
+        if remaining > 0:
+            return remaining
+        if locked_until:
+            self._state.pop(key, None)  # 锁已过期，计数归零
+        return 0.0
+
+    def record_failure(self, key: str) -> None:
+        failures, _locked_until = self._state.get(key, [0.0, 0.0])
+        failures += 1
+        locked_until = 0.0
+        if failures >= self.max_failures:
+            locked_until = time.monotonic() + self.lockout
+            failures = 0.0  # 解锁后重新计数，避免一次手滑被永久惩罚
+        self._state[key] = [failures, locked_until]
+        self._prune()
+
+    def reset(self, key: str) -> None:
+        self._state.pop(key, None)
+
+    def _prune(self) -> None:
+        if len(self._state) <= 512:
+            return
+        now = time.monotonic()
+        for key in [k for k, (_f, until) in self._state.items() if until and until < now]:
+            self._state.pop(key, None)
 
 
 def create_app(ctx: AppContext) -> FastAPI:
@@ -703,6 +774,11 @@ def create_app(ctx: AppContext) -> FastAPI:
     shared_secret = os.environ.get("TELA_SHARED_SECRET", "").strip()
     access_cookie = "tela_access"
     access_digest = hashlib.sha256(shared_secret.encode("utf-8")).hexdigest() if shared_secret else ""
+    throttle = AccessThrottle(
+        max_failures=_env_number("TELA_ACCESS_MAX_FAILURES", ACCESS_MAX_FAILURES),
+        lockout=_env_number("TELA_ACCESS_LOCKOUT", ACCESS_LOCKOUT_SECONDS),
+        delay=_env_number("TELA_ACCESS_DELAY", ACCESS_FAILURE_DELAY),
+    )
 
     @app.on_event("startup")
     async def _bind_event_loop() -> None:
@@ -744,6 +820,25 @@ def create_app(ctx: AppContext) -> FastAPI:
 
         granted_by_query = False
         if shared_secret:
+            client_key = request.client.host if request.client else ""
+            # 探活接口不参与锁定：它不校验口令，被同一个来源的失败尝试连坐会让
+            # 外部监控误判「服务挂了」。
+            locked = throttle.locked_for(client_key) if path != "/api/health" else 0.0
+            if locked > 0:
+                retry_after = str(int(locked) + 1)
+                return _apply_security_headers(
+                    JSONResponse(
+                        _error_payload(
+                            "ACCESS_LOCKED",
+                            "口令尝试过于频繁，请稍后再试",
+                            f"{retry_after}s 后重试",
+                        ),
+                        status_code=429,
+                        headers={"Retry-After": retry_after},
+                    ),
+                    path,
+                )
+
             # ?k= 只对页面生效：API 路径上的 query 会进访问日志、代理日志和
             # Referer，而且只有页面会把它换成 cookie，放在 API 上只会得到一次性、
             # 与其他客户端不一致的授权。脚本用 X-Tela-Access 头，浏览器用 cookie。
@@ -757,7 +852,12 @@ def create_app(ctx: AppContext) -> FastAPI:
             )
             cookie_granted = request.cookies.get(access_cookie) == access_digest
             if not (granted_by_query or granted_by_header or cookie_granted):
-                if path.startswith("/api") and path != "/api/health":
+                # 只有真的递了口令才算一次尝试：空手打开页面不该计入失败。
+                if given or access_header:
+                    throttle.record_failure(client_key)
+                    if throttle.delay:
+                        await asyncio.sleep(throttle.delay)
+                if is_api and path != "/api/health":
                     return _apply_security_headers(
                         JSONResponse(
                             _error_payload(
@@ -773,6 +873,8 @@ def create_app(ctx: AppContext) -> FastAPI:
                     return _apply_security_headers(
                         HTMLResponse(_access_page(), status_code=401), path, html=True
                     )
+            elif given or access_header:
+                throttle.reset(client_key)
 
         if origin and origin not in allowed_origins:
             if not (ctx.dev and origin.startswith("http://localhost:")):
@@ -781,7 +883,7 @@ def create_app(ctx: AppContext) -> FastAPI:
                     path,
                 )
 
-        if not ctx.dev and is_api and path != "/api/health":
+        if not ctx.dev and path.startswith("/api") and path != "/api/health":
             cookie = request.cookies.get(COOKIE_NAME)
             header = request.headers.get("x-tela-token")
             if cookie != ctx.token and header != ctx.token:

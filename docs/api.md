@@ -50,6 +50,12 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 | API 带 `?k=<口令>` | **不接受**：query 会进访问日志、代理日志和 `Referer`，API 侧只认 cookie 或请求头 |
 | API 带 `X-Tela-Access: <口令>` | 校验通过，给脚本/curl 用（仍需 `X-Tela-Token` 或 `tela_session`） |
 | 未授权 | 页面 `401` + 口令提示页；API `401 ACCESS_DENIED` |
+| 连续猜错 | 同一来源达到 `TELA_ACCESS_MAX_FAILURES`（默认 5）后锁定 `TELA_ACCESS_LOCKOUT` 秒（默认 60），期间 `429 ACCESS_LOCKED` 并带 `Retry-After` |
+
+每次猜错还会固定延迟 `TELA_ACCESS_DELAY` 秒（默认 0.35），把在线爆破从线路速度压到每秒几次。
+计数只在进程内，重启即清空；口令是那个模式下唯一的缓解手段，但仍不替代防火墙、TLS 与反向代理。
+锁定按 `request.client`（直连来源 IP）计，不读 `X-Forwarded-For`：放在反向代理后面时所有客户端
+共用代理这一个计数桶，此时应把限速交给代理层，或把三个阈值调宽。
 
 ### 1.3 错误信封
 
@@ -77,8 +83,16 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 | 422 | `VALIDATION`（请求体不合法） |
 | 400 | 其他业务错误，含 `ENGINE_LINKED`、`ENGINE_IN_USE`、`ENGINE_HASH_MISMATCH`、`ENGINE_GPU_UNSUPPORTED` |
 
-业务错误之外还有 `HTTP_ERROR`（框架级 4xx/5xx 包装）、`CSRF_ORIGIN`、`AUTH_REQUIRED`、
-`INTERNAL`（未捕获异常，HTTP 500）。
+鉴权与网关层另有一套（中间件直接返回，状态码也登记在 `_status_for()` 里便于统一查询）：
+
+| 状态 | code | 触发条件 |
+| --- | --- | --- |
+| 401 | `ACCESS_DENIED` | 设了 `TELA_SHARED_SECRET` 但请求没带有效口令 |
+| 429 | `ACCESS_LOCKED` | 同一来源连续猜错达到阈值，响应带 `Retry-After` |
+| 403 | `CSRF_ORIGIN` | `Origin` 不在白名单（局域网来源没登记也是这个） |
+| 403 | `AUTH_REQUIRED` | 缺 `tela_session` / `X-Tela-Token` |
+| 500 | `INTERNAL` | 未捕获异常 |
+| 4xx/5xx | `HTTP_ERROR` | 框架级错误的包装 |
 
 批量、队列导入与配方的业务错误码：
 
@@ -116,6 +130,19 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 | `{ "assets": … }` / `{ "asset": … }` | 素材探测 |
 
 新增端点请沿用同样的形状，前端 `web/src/lib/api.ts` 与 `web/src/lib/types.ts` 要同步。
+
+### 1.5 局域网相关环境变量
+
+全部 opt-in：不设任何一项时行为与单机模式完全一致。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `TELA_BIND` | `127.0.0.1` | `--host` 的默认值；非回环地址只在 `--no-window` / `--browser` 下被接受 |
+| `TELA_ALLOW_ORIGINS` | 空 | 追加允许的 `Origin`，逗号分隔（`http://192.168.1.6:8800`），自动去掉首尾空格与结尾斜杠 |
+| `TELA_SHARED_SECRET` | 空 | 访问口令；设置后页面必须带一次 `?k=`，API 走 cookie 或 `X-Tela-Access` 头 |
+| `TELA_ACCESS_MAX_FAILURES` | `5` | 同一来源连续猜错多少次后锁定 |
+| `TELA_ACCESS_LOCKOUT` | `60` | 锁定秒数 |
+| `TELA_ACCESS_DELAY` | `0.35` | 每次猜错的固定延迟（秒） |
 
 ---
 

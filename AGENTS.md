@@ -197,9 +197,17 @@ pnpm build
 
 ### 5.2 本地安全边界
 
-- 只绑定 `127.0.0.1`；**不要**改成 `0.0.0.0`。
+- 默认只绑定 `127.0.0.1`。`--host`（或 `TELA_BIND`）是显式 opt-in 的局域网模式，**只能**与
+  `--no-window` / `--browser` 搭配：窗口模式始终加载 `http://127.0.0.1:<port>/`，在那里绑定
+  内网地址会被拒绝（退出码 2）。不要让窗口模式静默地对外开放端口。
 - 除 `/api/health` 外，`/api` 请求必须经过 `tela_session` HttpOnly Cookie 或 `X-Tela-Token` 校验。
-- `Origin` 只允许当前端口；开发模式额外允许 `http://localhost:*`。不要加 `Access-Control-Allow-Origin: *`。
+- `Origin` 只允许当前端口；开发模式额外允许 `http://localhost:*`。局域网来源必须显式登记在
+  `TELA_ALLOW_ORIGINS`（fail-closed）。不要加 `Access-Control-Allow-Origin: *`。
+- 安全响应头必须在**每一个** return 上补齐，走 `_apply_security_headers()`：401 口令页与 303
+  跳转曾经在 early return 上绕过它，结果口令页可以被 iframe 嵌套。
+- 访问口令（`TELA_SHARED_SECRET`）只在页面路径接受 `?k=`；API 侧走 `tela_access` cookie 或
+  `X-Tela-Access` 头，别让口令进 URL、访问日志和 `Referer`。
+- 口令猜错必须有限速（`AccessThrottle` 的失败计数 + 固定延迟），不要只留一个 `compare_digest`。
 - 不要把会话 token 写进日志、诊断包或前端错误信息；诊断包通过 `_redact()` 脱敏。
 - 新增 API 时保持同源 SPA + Cookie 模型，不要另起端口或嵌入式 HTTP 服务。
 - 新增 HTML 页面时注意 CSP；当前只允许 `self`、`data:`、`blob:` 等有限来源。
