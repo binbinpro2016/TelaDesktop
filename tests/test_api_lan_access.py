@@ -68,3 +68,14 @@ def test_shared_secret_gates_every_entry(tmp_path, monkeypatch):
 def test_without_secret_nothing_changes(tmp_path):
     with _client(tmp_path) as client:
         assert client.get("/").status_code == 200
+
+
+def test_denied_payload_keeps_detail_a_string(tmp_path, monkeypatch):
+    monkeypatch.setenv("TELA_SHARED_SECRET", "let-me-in")
+    with _client(tmp_path) as client:
+        denied = client.get("/api/settings")
+        assert denied.status_code == 401
+        body = denied.json()["error"]
+        assert body["code"] == "ACCESS_DENIED"
+        # 信封契约（AGENTS.md §6.1）：detail 永远是字符串，前端按 "" 兜底
+        assert isinstance(body["detail"], str)

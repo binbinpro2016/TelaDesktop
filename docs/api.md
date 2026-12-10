@@ -43,6 +43,8 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 }
 ```
 
+`detail` 永远是字符串（没有细节时是 `""`，不是 `null`），前端按 `error?.detail || ""` 兜底。
+
 `code` 与 HTTP 状态的对应关系（`app/server.py` 的 `_status_for()`）：
 
 | 状态 | code |

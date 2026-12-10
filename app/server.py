@@ -722,7 +722,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             if not granted_by_query and not cookie_granted:
                 if path.startswith("/api") and path != "/api/health":
                     return JSONResponse(
-                        _error_payload("ACCESS_DENIED", "缺少局域网访问口令", None), status_code=401
+                        _error_payload("ACCESS_DENIED", "缺少局域网访问口令", ""), status_code=401
                     )
                 if not path.startswith("/api"):
                     return HTMLResponse(_access_page(), status_code=401)
