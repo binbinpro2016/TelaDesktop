@@ -200,6 +200,18 @@
 - 本机的网络若被 Windows 识别为「公用」，防火墙规则的 `profile` 要覆盖 `public`，
   否则规则不生效。
 
+### 可选：再加一道访问口令
+
+设置 `TELA_SHARED_SECRET` 后，未带口令的请求连首页都打不开（API 返回 `401 ACCESS_DENIED`）。
+首次访问带上口令即可，之后凭 cookie 访问：
+
+```
+http://<本机IP>:8800/?k=<口令>
+```
+
+验证通过会写入 `tela_access` cookie 并 303 跳回干净地址，口令不会留在地址栏历史里。
+不设置该变量时行为与未打补丁前完全一致，属于纯 opt-in。
+
 ## 已知限制
 
 - 安装包与 exe 尚未签名，Windows SmartScreen 可能提示；正式发布需 Authenticode。
