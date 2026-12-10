@@ -651,6 +651,35 @@ class AppContext:
         }
 
 
+PAGE_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; "
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+)
+
+
+def _apply_security_headers(response: Response, path: str, *, html: bool = False) -> Response:
+    """补上安全响应头；每个 return 都要经过这里。
+
+    401 口令页与 303 跳转以前在 early return 上直接返回，于是两者都绕过了
+    这个代码块：口令页既没有 CSP 也没有 ``X-Frame-Options: DENY``——而它正是
+    诱导用户「把口令拼进 URL」的页面，最该防点击劫持；303 存在的意义是让
+    ``?k=`` 不进历史记录，缺 ``Referrer-Policy: no-referrer`` 就漏了另一半。
+    """
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault(
+        "Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()"
+    )
+    if html or path == "/" or path.endswith(".html"):
+        response.headers.setdefault("Content-Security-Policy", PAGE_CSP)
+        response.headers.setdefault("Cache-Control", "no-store")
+    elif path.startswith("/assets/"):
+        response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+    return response
+
+
 def create_app(ctx: AppContext) -> FastAPI:
     app = FastAPI(
         title="Tela Desktop Local API",
@@ -710,7 +739,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         path = request.url.path
         origin = request.headers.get("origin")
         if request.method == "OPTIONS":
-            return Response(status_code=204)
+            return _apply_security_headers(Response(status_code=204), path)
 
         granted_by_query = False
         if shared_secret:
@@ -721,23 +750,35 @@ def create_app(ctx: AppContext) -> FastAPI:
             cookie_granted = request.cookies.get(access_cookie) == access_digest
             if not granted_by_query and not cookie_granted:
                 if path.startswith("/api") and path != "/api/health":
-                    return JSONResponse(
-                        _error_payload("ACCESS_DENIED", "缺少局域网访问口令", ""), status_code=401
+                    return _apply_security_headers(
+                        JSONResponse(
+                            _error_payload("ACCESS_DENIED", "缺少局域网访问口令", ""),
+                            status_code=401,
+                        ),
+                        path,
                     )
                 if not path.startswith("/api"):
-                    return HTMLResponse(_access_page(), status_code=401)
+                    return _apply_security_headers(
+                        HTMLResponse(_access_page(), status_code=401), path, html=True
+                    )
 
         if origin and origin not in allowed_origins:
             if not (ctx.dev and origin.startswith("http://localhost:")):
-                return JSONResponse(_error_payload("CSRF_ORIGIN", "请求来源不被允许", origin), status_code=403)
+                return _apply_security_headers(
+                    JSONResponse(_error_payload("CSRF_ORIGIN", "请求来源不被允许", origin), status_code=403),
+                    path,
+                )
 
         if not ctx.dev and path.startswith("/api") and path != "/api/health":
             cookie = request.cookies.get(COOKIE_NAME)
             header = request.headers.get("x-tela-token")
             if cookie != ctx.token and header != ctx.token:
-                return JSONResponse(
-                    _error_payload("AUTH_REQUIRED", "缺少会话凭证，请从应用内访问"),
-                    status_code=403,
+                return _apply_security_headers(
+                    JSONResponse(
+                        _error_payload("AUTH_REQUIRED", "缺少会话凭证，请从应用内访问"),
+                        status_code=403,
+                    ),
+                    path,
                 )
 
         response = await call_next(request)
@@ -750,7 +791,7 @@ def create_app(ctx: AppContext) -> FastAPI:
                 redirect.set_cookie(access_cookie, access_digest, httponly=True, samesite="lax", path="/")
                 if not ctx.dev:
                     redirect.set_cookie(COOKIE_NAME, ctx.token, httponly=True, samesite="strict", path="/")
-                return redirect
+                return _apply_security_headers(redirect, path, html=True)
 
         if not path.startswith("/api") or path in {"/", "/index.html"}:
             response.set_cookie(
@@ -760,23 +801,7 @@ def create_app(ctx: AppContext) -> FastAPI:
                 samesite="strict",
                 path="/",
             )
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault(
-            "Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()"
-        )
-        if path == "/" or path.endswith(".html"):
-            response.headers.setdefault(
-                "Content-Security-Policy",
-                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                "img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; "
-                "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-            )
-            response.headers.setdefault("Cache-Control", "no-store")
-        elif path.startswith("/assets/"):
-            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
-        return response
+        return _apply_security_headers(response, path)
 
     @app.exception_handler(EngineError)
     async def engine_error_handler(_request: Request, exc: EngineError):

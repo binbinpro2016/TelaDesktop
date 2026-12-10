@@ -27,7 +27,10 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 开发模式额外放行任意 `http://localhost:*`；其他来源返回 `403 CSRF_ORIGIN`。
 
 响应默认带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
-`Permissions-Policy`；HTML 页面额外带 CSP。
+`Permissions-Policy`；HTML 页面额外带 CSP 与 `Cache-Control: no-store`。
+这些头对 `401` 口令页与 `303` 跳转同样生效——口令页是一个完整 HTML 文档，
+没有 CSP 与 `X-Frame-Options: DENY` 就能被 iframe 嵌套，而那正是诱导用户
+「把口令拼进 URL」的页面。
 
 ### 1.3 错误信封
 

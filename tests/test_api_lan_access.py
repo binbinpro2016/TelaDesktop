@@ -79,3 +79,25 @@ def test_denied_payload_keeps_detail_a_string(tmp_path, monkeypatch):
         assert body["code"] == "ACCESS_DENIED"
         # 信封契约（AGENTS.md §6.1）：detail 永远是字符串，前端按 "" 兜底
         assert isinstance(body["detail"], str)
+
+
+def test_gate_page_and_redirect_carry_security_headers(tmp_path, monkeypatch):
+    secret = "let-me-in"
+    monkeypatch.setenv("TELA_SHARED_SECRET", secret)
+    with _client(tmp_path) as client:
+        page = client.get("/")
+        assert page.status_code == 401
+        # 口令页是一个完整 HTML 文档，必须自己挡住 iframe 嵌套与脚本
+        assert page.headers["x-frame-options"] == "DENY"
+        assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+        assert page.headers["referrer-policy"] == "no-referrer"
+        assert page.headers["x-content-type-options"] == "nosniff"
+        assert page.headers["cache-control"] == "no-store"
+        assert page.headers["permissions-policy"].startswith("camera=()")
+
+        redirect = client.get(f"/?k={secret}", follow_redirects=False)
+        assert redirect.status_code == 303
+        # 303 的存在意义就是让 ?k= 不进历史记录，别再让它从 Referer 漏出去
+        assert redirect.headers["referrer-policy"] == "no-referrer"
+        assert redirect.headers["x-frame-options"] == "DENY"
+        assert redirect.headers["cache-control"] == "no-store"
