@@ -59,7 +59,7 @@
 | # | 目标 | 可衡量标准 | 现状 |
 |---|---|---|---|
 | G1 | 零命令行完成一次生成 | 新用户 10 分钟内跑出第一个 mp4 | ✅ 真机跑通（t2v 73 帧） |
-| G2 | 运行前拦截硬约束 | features.md §6 的 28 条规则 100% 有 UI 反馈，阻断项不进入子进程 | ✅ |
+| G2 | 运行前拦截硬约束 | features.md §6 的 29 条规则 100% 有 UI 反馈，阻断项不进入子进程 | ✅ |
 | G3 | 产物可复现 | 每个产物可由 `job.json` 还原为一条可直接执行的命令 | ✅ |
 | G4 | 长任务可控 | 取消 3 秒内结束进程树；崩溃后队列状态可恢复且不误判完成 | ✅（显存检查未做） |
 | G5 | 引擎可运维 | 内置即用；检查更新 → 校验 → 原子切换 → 一键回滚，全程不碰命令行 | ✅ |
@@ -106,9 +106,9 @@
 
 ### 2.2 迭代增量
 
-> 编号对应 §12：M2 已交付、M3 已交付（含缺口）、M4/M5/M6 未开始。
+> 编号对应 §12：M2 已交付、M3 已交付（含缺口）、M4 已交付、M5/M6 未开始。
 
-- **M4**：FL2VA / T2V / 首尾帧 / pi-H3 / Viggle Remake、批量矩阵、配方库（Spec 层已支持这些模式，缺专用界面）
+- **M4**：FL2VA / T2V / 首尾帧 / pi-H3 / Viggle Remake 全模式（按模式引导 + 一键载入示例）、批量矩阵、命名模板、失败策略、队列导入导出、配方库 —— **已交付**
 - **M5**：RefMod、故事板、长视频窗口、局部重绘 / FaceFix、对比视图
 - **M6**：`serve` 控制台、`quantize`、i18n、便携模式（诊断包与 3 条快捷键已做）
 
@@ -281,7 +281,7 @@
 |---|---|
 | CLI 唯一事实来源 | 所有推理参数由 `Spec → argv` 单向生成；不存在第二套逻辑 ✅ |
 | 可复现 | `job.json` 固化 argv、spec、引擎版本、seed、耗时 ✅。**未固化**：GPU/驱动、峰值显存（不采样） |
-| 校验先行 | 后端权威校验（28 条规则）✅。**未实现**：前端没有独立的「即时校验」，而是 250ms 防抖后调后端 |
+| 校验先行 | 后端权威校验（29 条规则）✅。**未实现**：前端没有独立的「即时校验」，而是 250ms 防抖后调后端 |
 | 硬件自适应 | `sm_arch` 判定 + 档位推荐 ✅。**未实现**：UI 没有 per-field 的「推荐值」徽标（只有模式切换套用推荐默认值） |
 | 长任务友好 | 进程树可控 ✅、日志落盘 ✅、进度不伪造 ✅、崩溃可恢复 ✅ |
 | 离线友好 | 引擎支持内置/本地 zip ✅；**ffmpeg 不内置**，模型**没有**离线导入；镜像切换 ✅ |
@@ -312,7 +312,7 @@ tela-gui/
 │  ├─ models.py                 # 模型清单、扫描、缺失、推荐包
 │  ├─ spec.py                   # 生成规格 dataclass + JSON Schema
 │  ├─ command.py                # Spec → argv
-│  ├─ validate.py               # 28 条规则
+│  ├─ validate.py               # 29 条规则
 │  ├─ runner.py                 # 子进程、Job Object、日志、进度、显存
 │  ├─ jobs.py                   # 队列、持久化、恢复
 │  ├─ serve_manager.py          # tela serve 生命周期
@@ -922,7 +922,7 @@ type Spec = {
 
 #### 6.7.1 双端共享
 
-> **实现现状（2026-12-09）**：**不是**双端共享。规则只在后端 `app/validate.py` 实现（28 条），
+> **实现现状（2026-12-09）**：**不是**双端共享。规则只在后端 `app/validate.py` 实现（29 条），
 > 前端没有 `resources/validation/rules.json`，也**没有 TS 侧规则**（`web/src/lib/spec.ts` 只有输入时的
 > 吸附预览 `nearestGrid` / `nearest32`，不参与判定）。前端 250ms 防抖调 `/api/validate` 拿权威结果；
 > `/api/jobs` 入队前再校验一次，命中阻断即拒绝（`JOB_BLOCKED`）。
@@ -2011,7 +2011,7 @@ ffmpeg: PATH（或「未找到」）
 
 > 人力假设：1 名全栈 + 1 名前端（可并行）。周为估算，含自测。
 >
-> **交付现状（2026-12-09，应用 `0.3.4`）：M0 / M1 / M2 / M3 已交付；M4 / M5 / M6 未开始。**
+> **交付现状（2026-12-10，应用 `0.4.0`）：M0 / M1 / M2 / M3 / M4 已交付；M5 / M6 未开始。**
 > 「已交付」里仍有缺口，逐条列在下面各节；版本记录与提交信息里的「M3」指**本节的 M3（模型资产 / 下载中心）**，
 > 与 [features.md](./features.md) §11 的 M3（创作增强）不是一回事。
 
@@ -2033,7 +2033,7 @@ ffmpeg: PATH（或「未找到」）
 |---|---|---|
 | Spec 数据模型、JSON Schema、草稿持久化 | 类型与迁移 | ✅（草稿是后端 JSON，无版本迁移） |
 | 命令构建器 + 黄金测试 | 与 CLI 一致的 argv | ✅ |
-| 28 条规则 + 双端一致性测试 | 校验 API 与前端内联提示 | ✅ |
+| 29 条规则 + 双端一致性测试 | 校验 API 与前端内联提示 | ✅ |
 | 素材槽、六段式编辑器、参数检查器 | 工作台可用（不含运行） | ✅ |
 
 **出口**：任意配置都能生成正确命令并通过校验。（已达成）
@@ -2057,11 +2057,26 @@ ffmpeg: PATH（或「未找到」）
 | 下载器（Range/校验/暂停/镜像/代理） | 30 GB 级下载可靠 | ✅（单连接、并发 2；多连接 / 限速 / ETA 已移出计划） |
 | ComfyUI 复用、手动导入、删除/移动、缓存管理 | 资产页完整 | ✅ 2026-12-10：ComfyUI 只读复用 + 按角色导入（文件头校验）+ 回收站删除 + 同根移动 + 缓存统计/清理 + 磁盘用量。**离线 zip 导入未做** |
 
-### M4 · 全模式与批量（⏳ 未开始）
+### M4 · 全模式与批量（✅ 已交付）
 
-- FL2VA / T2V / 首尾帧 / pi-H3 / Viggle Remake / 长视频窗口 —— **Spec 与 argv 已支持**（工作台同一套表单），但还没有各自的专用界面
-- 批量矩阵、命名模板、失败策略、队列导入导出 —— 只做了 seed 扫描
-- 显存/耗时预估 ✅、配方库 ❌、示例 ❌
+- FL2VA / T2V / 首尾帧 / pi-H3 / Viggle Remake / 长视频 —— **Spec 与 argv 早已支持**；M4 补的是
+  **按模式的空素材引导 + 一键载入该模式的示例配方**。界面**仍然共用同一套工作台表单**，
+  **没有**拆成 14 个页面；模式差异靠 `MODE_META[mode].inputs` 控制素材槽与默认值体现。
+- 批量矩阵、命名模板、失败策略、队列导入导出 —— 已交付：
+  - 命名模板：`app/substitute.py` 的 `substitute()` / `safe_output_name()` / `DEFAULT_NAME_TEMPLATE = "{mode}_{seed}"`；
+    `default_output_path()` 优先 `output.name`，否则渲染 `output.nameTemplate`。占位符 `{mode}` `{seed}`
+    `{steps}` `{frames}` `{size}` `{sampler}`；`{size}` 在 `prepare_spec` 丢弃 `output.size` 后回退成 `{width}x{height}`；
+    非法模板返回 `None` 并被规则 29 `V29_OUTPUT_NAME_INVALID`（block）阻断。规则总数 **28 → 29**。
+  - 失败策略：`JobRunner.submit(..., failure_policy="continue"|"stop")`，**逐 job** 存在 `_policies`，
+    不是逐批次——一条批量的失败不会取消用户手动开始的任务；`stop` 只取消同样 `stop` 的排队任务。未知值 → `JOB_POLICY_INVALID`。
+  - 批量矩阵：`app/batchplan.py` 的 `expand_matrix()`，seed × 步数 × 采样器 × 尺寸 × CFG 笛卡尔积，
+    **seed-major**，上限 **50**；超限 → `JOB_BATCH_TOO_LARGE`，某轴值解析不了 → `JOB_BATCH_INVALID`。
+  - 队列导入导出：`app/queueio.py`，`GET /api/queue/export` 只保留 `title` / `mode` / `spec`；
+    `POST /api/queue/import`（schema 1、上限 50、单条坏 spec 跳过并回报 `skipped`）；
+    空队列 → `QUEUE_EMPTY`（404），格式错 → `QUEUE_IMPORT_INVALID`（400）。
+  - 前端：批量弹窗三标签（矩阵 / 命名 / 失败策略）；工作台加「配方」菜单；新增 `#/presets` 页。
+- 显存/耗时预估 ✅（M2-D）、配方库 ✅（`app/presets.py`：`config/presets/<id>.json` + 5 个只读内置示例
+  `example:t2v` / `example:i2v` / `example:fl2va` / `example:long-video` / `example:image`）、示例 ✅（内置示例，非独立「示例工程」）
 
 ### M5 · 创作增强（⏳ 未开始）
 
