@@ -62,7 +62,10 @@ export function ParamsPanel({
   onRestoreRecommended: () => void;
 }) {
   const modelsQuery = useQuery({ queryKey: ["models"], queryFn: api.models, staleTime: 10_000 });
-  const [showAccel, setShowAccel] = useState(false);
+  // "加速与显存" starts expanded: it holds the knobs users reach for first
+  // (vram-budget, cuda-graph, ref-cache) plus audio and long-video window
+  // settings. "专家模式" stays collapsed — it is raw key=value overrides.
+  const [showAccel, setShowAccel] = useState(true);
   const [showExpert, setShowExpert] = useState(false);
 
   const diffusion = modelsQuery.data?.models.roles.diffusion ?? [];
