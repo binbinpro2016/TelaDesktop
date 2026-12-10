@@ -719,3 +719,23 @@ def test_low_disk_space_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     )
     issue = _issue(validate_spec(spec), "V23_OUTPUT_DIR")
     assert issue["level"] == "warn"
+
+
+def test_invalid_name_template_blocks(tmp_path: Path) -> None:
+    spec = _spec({"mode": "i2v", "output": {"dir": str(tmp_path), "nameTemplate": "../escape"}})
+    issues = validate_spec(spec)
+    found = [issue for issue in issues if issue["code"] == "V29_OUTPUT_NAME_INVALID"]
+    assert found, [issue["code"] for issue in issues]
+    assert found[0]["level"] == "block"
+    assert found[0]["field"] == "output.nameTemplate"
+
+
+def test_safe_name_template_is_accepted(tmp_path: Path) -> None:
+    spec = _spec(
+        {
+            "mode": "i2v",
+            "output": {"dir": str(tmp_path), "nameTemplate": "{mode}_{seed}_s{steps}"},
+        }
+    )
+    issues = validate_spec(spec)
+    assert not [issue for issue in issues if issue["code"] == "V29_OUTPUT_NAME_INVALID"]

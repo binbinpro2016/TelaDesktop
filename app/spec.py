@@ -465,6 +465,7 @@ def _base_spec() -> dict[str, Any]:
         "output": {
             "dir": "",
             "name": "",
+            "nameTemplate": "",
             "aspect": "16:9",
             "megapixels": 0.92,
             "durationS": 3,
@@ -811,6 +812,7 @@ def prepare_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
     out["dir"] = _as_str(out.get("dir"), _as_str(default_out.get("dir"), ""))
     out["name"] = _as_str(out.get("name"), _as_str(default_out.get("name"), ""))
+    out["nameTemplate"] = _as_str(out.get("nameTemplate"), "")[:120]
     seed = _as_int(out.get("seed"), _as_int(default_out.get("seed"), -1))
     out["seed"] = min(max(seed, -MAX_SEED), MAX_SEED)
     crf = _as_int(out.get("crf"), _as_int(default_out.get("crf"), 16))

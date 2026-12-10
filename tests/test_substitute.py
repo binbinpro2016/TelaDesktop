@@ -39,3 +39,15 @@ def test_safe_output_name_appends_suffix() -> None:
     assert safe_output_name("shot_42") == "shot_42.mp4"
     assert safe_output_name("shot_42.png") == "shot_42.png"
     assert safe_output_name("still", ".png") == "still.png"
+
+
+def test_blank_token_does_not_leave_a_dangling_separator() -> None:
+    # {size} renders empty for most specs; "i2v_42_" would be an ugly file name.
+    assert safe_output_name("i2v_42_") == "i2v_42.mp4"
+    assert safe_output_name("i2v__42") == "i2v_42.mp4"
+    assert safe_output_name("_lead") == "lead.mp4"
+    assert safe_output_name("trail_") == "trail.mp4"
+
+
+def test_underscore_inside_a_token_value_survives() -> None:
+    assert safe_output_name("ref2va_swap_7") == "ref2va_swap_7.mp4"

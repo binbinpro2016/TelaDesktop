@@ -27,6 +27,8 @@ _RESERVED = {
 
 _INVALID_CHARS = set('<>:"/\\|?*')
 
+_SEPARATOR_RUN_RE = re.compile(r"[\s_\-]{2,}")
+
 
 def substitute(template: str, values: Mapping[str, Any], *, default: str = "") -> str:
     """Replace ``{token}`` occurrences; unknown or non-scalar values stay as-is."""
@@ -54,6 +56,9 @@ def safe_output_name(name: str, suffix: str = ".mp4") -> str:
     ``None`` path and rule 29 names the offending template.
     """
     text = str(name or "").strip()
+    # Collapse the separators a blank token leaves behind: ``i2v_{seed}`` with no
+    # seed renders as ``i2v_``.
+    text = _SEPARATOR_RUN_RE.sub("_", text).strip(" _-.")
     if not text:
         raise ValueError("文件名模板渲染为空")
     if any(char in _INVALID_CHARS for char in text):

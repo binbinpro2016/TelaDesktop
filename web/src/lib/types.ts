@@ -291,6 +291,14 @@ export interface Spec {
     seed: number;
     crf: number;
     pixFmt: string;
+    /**
+     * Output file name template; `{mode}` / `{seed}` / `{steps}` / `{frames}` /
+     * `{size}` / `{sampler}` are substituted by `app.substitute`. Empty falls back
+     * to `DEFAULT_NAME_TEMPLATE` (`{mode}_{seed}`). An explicit `name` wins over it.
+     */
+    nameTemplate?: string;
+    /** Batch matrix axes (M4); mirrors the keys the runner expands. */
+    axes?: Record<string, string | number>;
   };
   sampling: { sampler: string; steps: number; cfg: number; shift: string; knots: string };
   quant: Record<string, string>;

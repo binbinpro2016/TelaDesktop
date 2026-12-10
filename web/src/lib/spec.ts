@@ -7,6 +7,12 @@ import type { Spec, SpecIssue } from "./types";
  */
 export const DEFAULT_MODE = "ref2va-multi";
 
+/** Must match DEFAULT_NAME_TEMPLATE in app/substitute.py. */
+export const DEFAULT_NAME_TEMPLATE = "{mode}_{seed}";
+
+/** Available <Field> values for the output name template (labels are UI only). */
+export const NAME_TEMPLATE_FIELDS = ["mode", "seed", "steps", "frames", "size", "sampler"] as const;
+
 export const SIX_SECTIONS = [
   "subject_definitions",
   "summary",
