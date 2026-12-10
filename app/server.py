@@ -738,26 +738,38 @@ def create_app(ctx: AppContext) -> FastAPI:
     async def guard(request: Request, call_next):
         path = request.url.path
         origin = request.headers.get("origin")
+        is_api = path.startswith("/api")
         if request.method == "OPTIONS":
             return _apply_security_headers(Response(status_code=204), path)
 
         granted_by_query = False
         if shared_secret:
-            given = request.query_params.get("k", "")
+            # ?k= 只对页面生效：API 路径上的 query 会进访问日志、代理日志和
+            # Referer，而且只有页面会把它换成 cookie，放在 API 上只会得到一次性、
+            # 与其他客户端不一致的授权。脚本用 X-Tela-Access 头，浏览器用 cookie。
+            given = "" if is_api else request.query_params.get("k", "")
+            access_header = request.headers.get("x-tela-access", "") if is_api else ""
             granted_by_query = bool(given) and hmac.compare_digest(
                 given.encode("utf-8"), shared_secret.encode("utf-8")
             )
+            granted_by_header = bool(access_header) and hmac.compare_digest(
+                access_header.encode("utf-8"), shared_secret.encode("utf-8")
+            )
             cookie_granted = request.cookies.get(access_cookie) == access_digest
-            if not granted_by_query and not cookie_granted:
+            if not (granted_by_query or granted_by_header or cookie_granted):
                 if path.startswith("/api") and path != "/api/health":
                     return _apply_security_headers(
                         JSONResponse(
-                            _error_payload("ACCESS_DENIED", "缺少局域网访问口令", ""),
+                            _error_payload(
+                                "ACCESS_DENIED",
+                                "缺少局域网访问口令",
+                                "API 不接受 ?k=：请先访问首页换取 cookie，或带 X-Tela-Access 头",
+                            ),
                             status_code=401,
                         ),
                         path,
                     )
-                if not path.startswith("/api"):
+                if not is_api:
                     return _apply_security_headers(
                         HTMLResponse(_access_page(), status_code=401), path, html=True
                     )
@@ -769,7 +781,7 @@ def create_app(ctx: AppContext) -> FastAPI:
                     path,
                 )
 
-        if not ctx.dev and path.startswith("/api") and path != "/api/health":
+        if not ctx.dev and is_api and path != "/api/health":
             cookie = request.cookies.get(COOKIE_NAME)
             header = request.headers.get("x-tela-token")
             if cookie != ctx.token and header != ctx.token:
@@ -793,7 +805,7 @@ def create_app(ctx: AppContext) -> FastAPI:
                     redirect.set_cookie(COOKIE_NAME, ctx.token, httponly=True, samesite="strict", path="/")
                 return _apply_security_headers(redirect, path, html=True)
 
-        if not path.startswith("/api") or path in {"/", "/index.html"}:
+        if not is_api or path in {"/", "/index.html"}:
             response.set_cookie(
                 COOKIE_NAME,
                 ctx.token,

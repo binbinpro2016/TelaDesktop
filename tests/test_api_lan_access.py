@@ -101,3 +101,19 @@ def test_gate_page_and_redirect_carry_security_headers(tmp_path, monkeypatch):
         assert redirect.headers["referrer-policy"] == "no-referrer"
         assert redirect.headers["x-frame-options"] == "DENY"
         assert redirect.headers["cache-control"] == "no-store"
+
+
+def test_query_secret_is_page_only(tmp_path, monkeypatch):
+    secret = "let-me-in"
+    monkeypatch.setenv("TELA_SHARED_SECRET", secret)
+    with _client(tmp_path) as client:
+        # API 路径上的 ?k= 不授权：否则口令会进访问日志、代理日志和 Referer
+        assert client.get(f"/api/settings?k={secret}").status_code == 401
+        # 脚本走请求头；会话校验照旧生效
+        allowed = client.get(
+            "/api/settings", headers={"X-Tela-Access": secret, "X-Tela-Token": TOKEN}
+        )
+        assert allowed.status_code == 200
+        wrong = client.get("/api/settings", headers={"X-Tela-Access": "nope", "X-Tela-Token": TOKEN})
+        assert wrong.status_code == 401
+        assert wrong.json()["error"]["code"] == "ACCESS_DENIED"

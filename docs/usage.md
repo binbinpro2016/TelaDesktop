@@ -215,6 +215,13 @@ http://<本机IP>:8800/?k=<口令>
 验证通过会写入 `tela_access` cookie 并 303 跳回干净地址，口令不会留在地址栏历史里。
 不设置该变量时行为与未打补丁前完全一致，属于纯 opt-in。
 
+口令只在页面路径上接受 `?k=`。脚本/curl 调 API 时用请求头，口令就不会落进
+访问日志、代理日志和 `Referer`：
+
+```powershell
+curl.exe -H "X-Tela-Access: <口令>" -H "X-Tela-Token: <会话令牌>" http://192.168.1.6:8800/api/bootstrap
+```
+
 ## 已知限制
 
 - 安装包与 exe 尚未签名，Windows SmartScreen 可能提示；正式发布需 Authenticode。

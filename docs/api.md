@@ -7,7 +7,10 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 
 ### 1.1 绑定与同源
 
-- 服务只监听 `127.0.0.1` 的随机端口（开发模式可固定 `--port 8765`），**不对外暴露**。
+- 默认只监听 `127.0.0.1` 的随机端口（开发模式可固定 `--port 8765`），**不对外暴露**。
+- 局域网模式是显式 opt-in：`--host 0.0.0.0`（或环境变量 `TELA_BIND`）把端口开到网卡上，
+  且只能和 `--no-window` / `--browser` 搭配——窗口模式始终加载 `http://127.0.0.1:<port>/`，
+  在那里绑定内网地址会被拒绝并退出（退出码 2），避免「端口已对外开放但界面无提示」。
 - SPA 与 API 同源：FastAPI 直接托管 `web/dist`，没有独立的前端服务器。
   开发时 Vite 把 `/api` 代理到后端。
 - 所有响应都是 JSON；文件流与 SSE 例外，见 §4、§5。
@@ -26,11 +29,27 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 `Origin` 头必须等于当前端口（`http://127.0.0.1:<port>` 或 `http://localhost:<port>`），
 开发模式额外放行任意 `http://localhost:*`；其他来源返回 `403 CSRF_ORIGIN`。
 
+局域网模式下浏览器发出的 `Origin` 是内网地址，必须用 `TELA_ALLOW_ORIGINS` 登记
+（逗号分隔，容忍首尾空格与结尾斜杠），例如 `TELA_ALLOW_ORIGINS=http://192.168.1.6:8800`。
+没登记就一律 `403 CSRF_ORIGIN`：这是有意的 fail-closed，报错文案不区分「来源没登记」
+与「来源不对」，避免给探测者更多信息。
+
 响应默认带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
 `Permissions-Policy`；HTML 页面额外带 CSP 与 `Cache-Control: no-store`。
 这些头对 `401` 口令页与 `303` 跳转同样生效——口令页是一个完整 HTML 文档，
 没有 CSP 与 `X-Frame-Options: DENY` 就能被 iframe 嵌套，而那正是诱导用户
 「把口令拼进 URL」的页面。
+
+#### 局域网访问口令（`TELA_SHARED_SECRET`）
+
+设置后未授权的请求连首页都打不开，`/api/health` 例外（保留给外部探活）。
+
+| 场景 | 行为 |
+| --- | --- |
+| 页面（非 `/api`）带 `?k=<口令>` | 校验通过 → 下发 `tela_access`（口令的 SHA-256，HttpOnly、`SameSite=Lax`）→ 首页 `303` 跳回干净地址 |
+| API 带 `?k=<口令>` | **不接受**：query 会进访问日志、代理日志和 `Referer`，API 侧只认 cookie 或请求头 |
+| API 带 `X-Tela-Access: <口令>` | 校验通过，给脚本/curl 用（仍需 `X-Tela-Token` 或 `tela_session`） |
+| 未授权 | 页面 `401` + 口令提示页；API `401 ACCESS_DENIED` |
 
 ### 1.3 错误信封
 
