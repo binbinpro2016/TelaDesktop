@@ -66,9 +66,15 @@ python -m app.main --engine-dir "F:\Workspace\tela-windows-x86_64"
 ```powershell
 python -m app.main --browser        # 默认浏览器模式
 python -m app.main --no-window      # 只跑 API
+python -m app.main --no-window --host 0.0.0.0 --port 8800   # 局域网访问（仅可信内网）
 python -m app.main --smoke-test     # 启动、健康检查、退出
 python -m app.main --smoke-test --smoke-out build\smoke.json
 ```
+
+默认只监听 `127.0.0.1`。传 `--host 0.0.0.0`（或设 `TELA_BIND`）会让 UI 暴露到内网，
+此时还需用 `TELA_ALLOW_ORIGINS` 登记浏览器实际使用的来源（如 `http://192.168.1.6:8800`），
+否则写操作会被 CSRF 校验拒绝。**仅限可信内网**：接口不带 TLS，任何能连上该端口的设备
+访问首页即获得会话凭证；请用防火墙把来源限制在固定网段。详见 `docs/usage.md`。
 
 源码模式的数据目录是仓库下的 `.devdata/`，可用 `TELA_DATA_DIR` 覆盖。
 

@@ -178,6 +178,28 @@
 - 以 `TelaDesktop.exe --no-window --dev` 运行可看到控制台输出；`--browser` 可绕过 WebView2。
 - 若提示 WebView2 不可用，安装 WebView2 Runtime 或使用 `--browser` 模式。
 
+## 局域网访问（可选）
+
+默认只监听回环地址，只有本机能用。要让另一台电脑在同一内网用浏览器打开同一套界面：
+
+1. 绑定到内网网卡：`TelaDesktop.exe --no-window --host 0.0.0.0 --port 8800`
+   （端口请固定，`--port 0` 自动选端口对远端没有意义；也可用 `TELA_BIND` 指定）。
+2. 登记浏览器来源：`TELA_ALLOW_ORIGINS=http://<本机IP>:8800`。浏览器发出的 `Origin`
+   必须在这个白名单里，否则写操作返回 `403 CSRF_ORIGIN`；多个来源用逗号分隔
+   （常见组合是内网 IP + `localhost`）。
+3. 只对可信网段放行端口，例如：
+   ```
+   netsh advfirewall firewall add rule name="TelaDesktop Web 8800" dir=in action=allow protocol=TCP localport=8800 remoteip=192.168.1.0/24 profile=any
+   ```
+
+**安全前提**：该模式只适合可信内网。
+
+- 接口没有 TLS，凭证是明文传输；能连上该端口的设备访问 `GET /` 就会拿到会话 cookie，
+  等同于完整控制权（可改路径、删引擎、触发下载）。
+- 不要把端口映射到公网；需要远程访问请走反向代理 + HTTPS + 访问控制。
+- 本机的网络若被 Windows 识别为「公用」，防火墙规则的 `profile` 要覆盖 `public`，
+  否则规则不生效。
+
 ## 已知限制
 
 - 安装包与 exe 尚未签名，Windows SmartScreen 可能提示；正式发布需 Authenticode。

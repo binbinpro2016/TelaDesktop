@@ -661,6 +661,11 @@ def create_app(ctx: AppContext) -> FastAPI:
         f"http://127.0.0.1:{ctx.port}",
         f"http://localhost:{ctx.port}",
     }
+    # 局域网部署：额外放行显式配置的来源（逗号分隔，如 http://192.168.1.6:8800）
+    for _origin in os.environ.get("TELA_ALLOW_ORIGINS", "").split(","):
+        _origin = _origin.strip().rstrip("/")
+        if _origin:
+            allowed_origins.add(_origin)
 
     @app.on_event("startup")
     async def _bind_event_loop() -> None:
@@ -698,6 +703,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         origin = request.headers.get("origin")
         if request.method == "OPTIONS":
             return Response(status_code=204)
+
         if origin and origin not in allowed_origins:
             if not (ctx.dev and origin.startswith("http://localhost:")):
                 return JSONResponse(_error_payload("CSRF_ORIGIN", "请求来源不被允许", origin), status_code=403)
