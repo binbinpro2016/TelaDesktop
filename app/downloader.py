@@ -490,8 +490,8 @@ class ModelDownloader:
         if expected_sha:
             digest = sha256_file(part)
             if digest != expected_sha:
+                self._discard_meta(meta_path)
                 part.unlink(missing_ok=True)
-                meta_path.unlink(missing_ok=True)
                 raise DownloadError(
                     "MODEL_HASH_MISMATCH",
                     "SHA256 校验失败，已删除下载内容",
@@ -504,8 +504,8 @@ class ModelDownloader:
                 for chunk in iter(lambda: handle.read(CHUNK), b""):
                     digest.update(chunk)
             if digest.hexdigest() != etag_md5:
+                self._discard_meta(meta_path)
                 part.unlink(missing_ok=True)
-                meta_path.unlink(missing_ok=True)
                 raise DownloadError(
                     "MODEL_HASH_MISMATCH",
                     "MD5（ETag）校验失败，已删除下载内容",
@@ -515,7 +515,13 @@ class ModelDownloader:
 
         self._checkpoint()
         os.replace(part, target)
-        meta_path.unlink(missing_ok=True)
+        # The metadata file is only resume bookkeeping. Another thread (a
+        # ``status()`` poll, or the next attempt's ``_reset_partial``) may still
+        # hold it open, and Windows then refuses the unlink with ``PermissionError``
+        # — which used to escape ``_transfer`` entirely and mark a *successful*
+        # download as crashed. Failing to remove it is harmless: the target file
+        # already exists, so ``status()`` reports "complete" regardless.
+        self._discard_meta(meta_path)
         elapsed = max(time.time() - started, 0.001)
         speed = int((size - base_done) / elapsed) if size > base_done else 0
         state = {
@@ -553,6 +559,17 @@ class ModelDownloader:
         return DownloadError("MODEL_DOWNLOAD_HTTP", f"下载失败（HTTP {status}）")
 
     # -- bookkeeping -----------------------------------------------------
+    def _discard_meta(self, meta_path: Path) -> None:
+        """Best-effort removal of the resume metadata.
+
+        Never raises: on Windows the file can still be open in another thread, and
+        a failed cleanup must not turn a finished download into a failure.
+        """
+        try:
+            meta_path.unlink(missing_ok=True)
+        except OSError:
+            log.debug("could not remove download metadata %s", meta_path)
+
     def _discard(self, part: Path, meta_path: Path) -> None:
         for path in (part, meta_path):
             try:

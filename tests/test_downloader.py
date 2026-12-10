@@ -321,3 +321,59 @@ def test_unwritable_target_reports_error(tmp_path: Path) -> None:
     assert info.value.code == "MODEL_TARGET_NOT_WRITABLE"
     # Fail before spending any bandwidth.
     assert count == 0
+
+
+def test_locked_metadata_does_not_fail_a_completed_download(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A ``.part.json`` that cannot be unlinked must not sink the download.
+
+    Windows refuses to delete a file another thread still has open, and the
+    ``status()`` poll does read that sidecar. The unlink used to raise
+    ``PermissionError`` out of ``_transfer``, so ``downloads._run`` caught it in
+    its generic handler and marked a *completed* download as crashed
+    (``MODEL_DOWNLOAD_INTERNAL``) — an intermittent failure with no user-facing
+    cause.
+    """
+    payload = b"y" * 4000
+    with FakeHub() as hub:
+        hub.add("/owner/repo/resolve/main/dit/a.safetensors", payload)
+        downloader = _downloader(tmp_path, hub, emit=lambda name, data: None)
+
+        real_unlink = Path.unlink
+
+        def deny_meta_unlink(self, *args, **kwargs):
+            if self.name.endswith(".part.json"):
+                raise PermissionError(32, "in use by another process", str(self))
+            return real_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", deny_meta_unlink, raising=True)
+        result = downloader.run(_entry(hub))
+
+    assert result["state"] == "complete"
+    target = tmp_path / "models" / "diffusion_models" / "a.safetensors"
+    assert target.read_bytes() == payload
+
+
+def test_locked_metadata_does_not_mask_a_hash_mismatch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The real diagnosis must survive a locked sidecar."""
+    with FakeHub() as hub:
+        hub.add("/owner/repo/resolve/main/dit/a.safetensors", b"z" * 300)
+        entry = _entry(hub, revision="main")
+        entry["sha256"] = "0" * 64
+        downloader = _downloader(tmp_path, hub)
+
+        real_unlink = Path.unlink
+
+        def deny_meta_unlink(self, *args, **kwargs):
+            if self.name.endswith(".part.json"):
+                raise PermissionError(32, "in use by another process", str(self))
+            return real_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", deny_meta_unlink, raising=True)
+        with pytest.raises(DownloadError) as info:
+            downloader.run(entry)
+
+    assert info.value.code == "MODEL_HASH_MISMATCH"
