@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, instance, notify, paths, taskbar
+from .batchplan import BatchPlanError, batch_title, expand_matrix
 from .command import build_args, default_output_path, format_bat, format_ps1, preview_command
 from .config import SettingsStore
 from .dialogs import pick as pick_dialog
@@ -155,6 +156,12 @@ class BatchPayload(BaseModel):
     count: int = 1
     seed: int | None = None
     seedStep: int = 1
+    steps: list[int] | None = None
+    samplers: list[str] | None = None
+    sizes: list[str] | None = None
+    cfgs: list[float] | None = None
+    failurePolicy: str = "continue"
+    nameTemplate: str = ""
 
 
 class LibraryPatch(BaseModel):
@@ -198,7 +205,7 @@ def _error_payload(code: str, message: str, detail: str = "", actions: list[dict
 def _status_for(code: str) -> int:
     if code in {"ENGINE_BUSY", "JOB_NOT_CANCELLABLE", "JOB_ALREADY_RUNNING", "JOB_ACTIVE", "LIBRARY_NO_SPEC"}:
         return 409
-    if code in {"MODEL_IDS_EMPTY"}:
+    if code in {"MODEL_IDS_EMPTY", "JOB_BATCH_TOO_LARGE", "JOB_BATCH_INVALID"}:
         return 400
     if code in {"MODEL_EXISTS"}:
         return 409
@@ -1365,32 +1372,45 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.post("/api/jobs/batch")
     async def jobs_batch(payload: BatchPayload) -> dict[str, Any]:
-        """Enqueue the same spec with a run of seeds (batch seed sweep)."""
+        """Enqueue a seed sweep, or the cartesian product of the request's axes."""
         if not payload.spec:
             raise HTTPException(status_code=400, detail="缺少 spec")
-        count = max(1, min(int(payload.count or 1), 50))
-        prepared, _issues = await run_in_threadpool(prepare_spec, payload.spec)
-        base_seed = prepared.get("output", {}).get("seed", -1)
+        if payload.failurePolicy not in JobRunner.FAILURE_POLICIES:
+            raise JobError("未知的失败策略：{}".format(payload.failurePolicy), "JOB_POLICY_INVALID")
+        spec = dict(payload.spec)
+        out = dict(spec.get("output") or {})
         if payload.seed is not None:
-            base_seed = int(payload.seed)
-        step = int(payload.seedStep or 1) or 1
-        if base_seed is None or int(base_seed) < 0:
-            # A random/-1 seed cannot be swept; fall back to sequential indexes.
-            base_seed = 0
-        jobs: list[dict[str, Any]] = []
-        for index in range(count):
-            candidate = dict(prepared)
-            candidate["output"] = dict(prepared.get("output") or {})
-            candidate["output"]["seed"] = int(base_seed) + index * step
-            title = payload.title or ""
-            if count > 1:
-                title = f"{title or '批量'} · #{index + 1}"
-            jobs.append(
-                await run_in_threadpool(
-                    lambda spec=candidate, name=title: ctx.runner.submit(spec, title=name, extra_args=None)
+            out["seed"] = int(payload.seed)
+        if payload.nameTemplate.strip():
+            out["nameTemplate"] = payload.nameTemplate.strip()
+        spec["output"] = out
+        try:
+            rows = await run_in_threadpool(
+                lambda: expand_matrix(
+                    spec,
+                    seed_count=payload.count,
+                    seed_step=payload.seedStep,
+                    steps=payload.steps,
+                    samplers=payload.samplers,
+                    sizes=payload.sizes,
+                    cfgs=payload.cfgs,
                 )
             )
-        return {"jobs": jobs, "count": len(jobs)}
+        except BatchPlanError as exc:
+            raise JobError(exc.message, exc.code) from exc
+        base_title = payload.title or "批量"
+        jobs: list[dict[str, Any]] = []
+        for index, row in enumerate(rows):
+            axes = row["output"].get("axes") or {}
+            name = batch_title(base_title, index, axes) if len(rows) > 1 else base_title
+            jobs.append(
+                await run_in_threadpool(
+                    lambda spec=row, name=name: ctx.runner.submit(
+                        spec, title=name, extra_args=None, failure_policy=payload.failurePolicy
+                    )
+                )
+            )
+        return {"jobs": jobs, "count": len(jobs), "policy": payload.failurePolicy}
 
     @app.get("/api/jobs/{job_id}")
     async def jobs_get(job_id: str) -> dict[str, Any]:

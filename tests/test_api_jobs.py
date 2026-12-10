@@ -285,3 +285,45 @@ def test_batch_requires_spec(client_env) -> None:
     client, ctx, tmp_path = client_env
     response = client.post("/api/jobs/batch", json={"count": 2})
     assert response.status_code == 400
+
+
+def test_batch_matrix_enqueues_cross_product(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    spec = _runnable_spec(tmp_path)
+    spec["output"]["seed"] = 10
+    response = client.post(
+        "/api/jobs/batch",
+        json={"spec": spec, "count": 2, "seedStep": 1, "steps": [10, 25], "failurePolicy": "stop"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["count"] == 4
+    assert body["policy"] == "stop"
+    assert [(job["spec"]["output"]["seed"], job["spec"]["sampling"]["steps"]) for job in body["jobs"]] == [
+        (10, 10), (10, 25), (11, 10), (11, 25),
+    ]
+
+
+def test_batch_matrix_rejects_oversized_plan(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    spec = _runnable_spec(tmp_path)
+    response = client.post(
+        "/api/jobs/batch",
+        json={
+            "spec": spec,
+            "count": 50,
+            "steps": [1, 2, 3, 4],
+            "samplers": ["euler", "lcm"],
+            "sizes": ["0.32mp", "0.92mp"],
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "JOB_BATCH_TOO_LARGE"
+
+
+def test_batch_rejects_unknown_failure_policy(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    spec = _runnable_spec(tmp_path)
+    response = client.post("/api/jobs/batch", json={"spec": spec, "count": 1, "failurePolicy": "nope"})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "JOB_POLICY_INVALID"
