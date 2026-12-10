@@ -24,6 +24,22 @@ const VIDEO_FILTERS = [{ label: "视频", pattern: "*.mp4;*.mov;*.mkv;*.webm;*.a
 const AUDIO_FILTERS = [{ label: "音频", pattern: "*.wav;*.mp3;*.flac;*.m4a;*.aac;*.ogg;*.opus" }];
 const ANY_MEDIA = [...IMAGE_FILTERS, ...VIDEO_FILTERS, ...AUDIO_FILTERS];
 
+/**
+ * What each mode expects in its slots, shown only when the slots are empty.
+ * Prompt-only modes (`inputs: []`) are absent on purpose: their card is not
+ * rendered at all, so a hint there would never appear.
+ */
+const MODE_EMPTY_HINT: Record<string, string> = {
+  "ref2va-swap": "放入 guide 视频与被替换人物的参考图；动作与音频取自视频。",
+  "ref2va-multi": "人物、道具、场景各一张，顺序即 <Picture N> 的编号顺序。",
+  i2v: "只需要一张首帧图；尾帧留空即自由生成。",
+  "fl2va-keyframes": "首帧与尾帧都要给；中间过程由引擎插值。",
+  "viggle-remake": "放入源视频与 sheet / RefMod，重制时保留动作节奏。",
+  "long-video": "参考图可选；长视频的分镜靠提示词按窗口分段。",
+  "image-16mp": "参考图可选；高分辨率静图渲染更久、更容易 OOM。",
+  "image-4-8mp": "参考图可选；适合快速迭代构图。",
+};
+
 function kindOf(path: string): "image" | "video" | "audio" {
   const suffix = path.split(".").pop()?.toLowerCase() ?? "";
   if (["mp4", "mov", "mkv", "webm", "avi", "m4v"].includes(suffix)) return "video";
@@ -302,6 +318,10 @@ export function AssetSlots({
                   ? "还没有参考素材。也可以只填首帧 / 尾帧。"
                   : "还没有素材。这个模式需要至少 1 个参考图 / 视频。"}
               </span>
+              {/* Mode-specific guidance lives inside the empty state, not next
+                  to the filled list: it explains what to drop in, so it is
+                  noise once there is something to look at. */}
+              {MODE_EMPTY_HINT[spec.mode] && <span className="muted small">{MODE_EMPTY_HINT[spec.mode]}</span>}
             </div>
           ) : (
             <ol className="asset-list">

@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Command, Layers, ListChecks, Play, TriangleAlert } from "lucide-react";
+import { Command, FlaskConical, Layers, ListChecks, Play, TriangleAlert } from "lucide-react";
 import { api, ApiError } from "../lib/api";
-import type { Bootstrap, Spec, SpecIssue } from "../lib/types";
-import { useCommandPreview, useModes, useValidation } from "../lib/queries";
-import { DEFAULT_MODE, applyFix, isAutoFixable, isNormalizationOf, mergeServerFixes, specKey } from "../lib/spec";
+import type { BatchRequest, Bootstrap, Spec, SpecIssue } from "../lib/types";
+import { useCommandPreview, useModes, usePresets, useValidation } from "../lib/queries";
+import {
+  DEFAULT_MODE,
+  MODE_EXAMPLE_ID,
+  applyFix,
+  isAutoFixable,
+  isNormalizationOf,
+  mergeServerFixes,
+  specKey,
+} from "../lib/spec";
 import { queueHash } from "../lib/router";
 import { useWorkbench } from "../stores/workbench";
 import { toast } from "../stores/toasts";
-import { Badge, Button, Card, CardBody, Input, Modal, Spinner, Tooltip, usePageMeta } from "../components/ui";
+import { Badge, Button, Card, CardBody, Spinner, Tooltip, usePageMeta } from "../components/ui";
 import { ModePicker } from "../components/workbench/ModePicker";
 import { AssetSlots } from "../components/workbench/AssetSlots";
 import { PromptEditor } from "../components/workbench/PromptEditor";
@@ -17,6 +25,8 @@ import { ParamsPanel } from "../components/workbench/ParamsPanel";
 import { CommandModal, IssueModal, IssueSummary } from "../components/workbench/IssueList";
 import { CommandPreviewPanel } from "../components/workbench/CommandPreview";
 import { DraftBar } from "../components/workbench/DraftBar";
+import { BatchModal } from "../components/workbench/BatchModal";
+import { PresetMenu } from "../components/workbench/PresetMenu";
 
 const DEBOUNCE_MS = 350;
 
@@ -270,37 +280,40 @@ export function GeneratePage({
 
   // -- batch seed sweep ------------------------------------------------
   const [batchOpen, setBatchOpen] = useState(false);
-  const [batchCount, setBatchCount] = useState(4);
-  const [batchStep, setBatchStep] = useState(1);
   const batchPending = useRef(false);
 
-  const runBatch = useCallback(async () => {
-    if (!spec || batchPending.current) return;
-    if ((effectiveSummary?.block ?? 0) > 0) {
-      setIssueOpen(true);
-      toast.warn("还有阻断项", "修掉阻断项后才能批量生成");
-      return;
-    }
-    batchPending.current = true;
-    try {
-      const seed = spec.output.seed;
-      const result = await api.batchJobs({
-        spec,
-        title: title || "批量",
-        count: Math.max(1, Math.min(50, batchCount)),
-        seed: seed >= 0 ? seed : undefined,
-        seedStep: batchStep,
-      });
-      setBatchOpen(false);
-      toast.success(`已入队 ${result.count} 个任务`, `seed 步进 ${batchStep}`);
-      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      onNavigate(queueHash(result.jobs[0]?.id ?? ""));
-    } catch (error) {
-      toast.error("批量入队失败", error instanceof ApiError ? error.message : String(error));
-    } finally {
-      batchPending.current = false;
-    }
-  }, [batchCount, batchStep, effectiveSummary, onNavigate, queryClient, spec, title]);
+  const runBatch = useCallback(
+    async (payload: Omit<BatchRequest, "spec">) => {
+      if (!spec || batchPending.current) return;
+      if ((effectiveSummary?.block ?? 0) > 0) {
+        setIssueOpen(true);
+        toast.warn("还有阻断项", "修掉阻断项后才能批量生成");
+        return;
+      }
+      batchPending.current = true;
+      try {
+        const seed = spec.output.seed;
+        const result = await api.batchJobs({
+          spec,
+          title: title || "批量",
+          ...payload,
+          seed: seed >= 0 ? seed : undefined,
+        });
+        setBatchOpen(false);
+        toast.success(
+          `已入队 ${result.count} 个任务`,
+          payload.failurePolicy === "stop" ? "失败即停" : "失败继续",
+        );
+        void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+        onNavigate(queueHash(result.jobs[0]?.id ?? ""));
+      } catch (error) {
+        toast.error("批量入队失败", error instanceof ApiError ? error.message : String(error));
+      } finally {
+        batchPending.current = false;
+      }
+    },
+    [effectiveSummary, onNavigate, queryClient, spec, title],
+  );
 
   // -- Ctrl+Enter starts the render ------------------------------------
   useEffect(() => {
@@ -367,10 +380,13 @@ export function GeneratePage({
           <Badge tone="accent">{spec.mode}</Badge>
           <Badge tone="neutral">{modeMeta?.output ?? "mp4"}</Badge>
           {bootstrap.app.dev && <Badge tone="warn">DEV</Badge>}
+          <ExampleButton mode={spec.mode} onLoad={setSpec} />
         </div>
       </div>
 
       <DraftBar spec={spec} onLoad={(id) => void loadById(id)} onNew={() => void newDraft()} />
+
+      <PresetMenu spec={spec} title={title} />
 
       <div className="workbench-grid">
         <div className="workbench-col">
@@ -467,54 +483,51 @@ export function GeneratePage({
         「开始生成」会用当前 Spec 入队并跳到队列页；取消、日志与失败诊断在队列页查看。
       </p>
 
-      <Modal
-        open={batchOpen}
-        onOpenChange={setBatchOpen}
-        title="批量生成"
-        description="同一个 Spec 用递增 seed 连续入队；串行执行，不会并发占显存。"
-        size="sm"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setBatchOpen(false)}>
-              取消
-            </Button>
-            <Button variant="primary" onClick={() => void runBatch()}>
-              入队 {batchCount} 个
-            </Button>
-          </>
-        }
-      >
-        <div className="form-grid-2">
-          <label className="field">
-            <span className="field-label">任务数</span>
-            <Input
-              type="number"
-              min={1}
-              max={50}
-              value={batchCount}
-              onChange={(event) => setBatchCount(Math.max(1, Math.min(50, Number(event.target.value) || 1)))}
-            />
-          </label>
-          <label className="field">
-            <span className="field-label">seed 步进</span>
-            <Input
-              type="number"
-              min={1}
-              value={batchStep}
-              onChange={(event) => setBatchStep(Math.max(1, Number(event.target.value) || 1))}
-            />
-          </label>
-        </div>
-        <p className="muted small">
-          起始 seed：{spec && spec.output.seed >= 0 ? spec.output.seed : "随机（-1）时按 0 起算"}
-        </p>
-      </Modal>
+      <BatchModal open={batchOpen} onOpenChange={setBatchOpen} spec={spec} onRun={runBatch} pending={batchPending.current} />
 
       <IssueModal open={issueOpen} onOpenChange={setIssueOpen} issues={issues} onFix={fixIssue} onNavigate={onNavigate} />
       <CommandModal open={commandOpen} onOpenChange={setCommandOpen}>
         <CommandPreviewPanel result={preview.data} loading={preview.isFetching} spec={spec ?? undefined} />
       </CommandModal>
     </div>
+  );
+}
+
+/**
+ * "载入示例" next to the mode title: restores the mode's built-in example preset.
+ * The preset is looked up by `MODE_EXAMPLE_ID[mode]` from the same `usePresets()`
+ * cache the recipe menu uses. It is disabled rather than hidden while the list
+ * is loading or failing, so the affordance does not pop into place mid-session.
+ * Only the spec is replaced (never the mode) — the current mode already matches.
+ */
+function ExampleButton({ mode, onLoad }: { mode: string; onLoad: (spec: Spec) => void }) {
+  const presetsQuery = usePresets();
+  const exampleId = MODE_EXAMPLE_ID[mode];
+  if (!exampleId) return null;
+  const preset = (presetsQuery.data ?? []).find((item) => item.id === exampleId);
+  const reason = presetsQuery.isError
+    ? "配方读取失败，无法载入示例"
+    : !preset
+      ? "示例尚未读取完成"
+      : `载入「${preset.title}」，会覆盖当前参数`;
+  return (
+    <Tooltip content={reason}>
+      <span>
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={<FlaskConical size={13} />}
+          disabled={!preset}
+          onClick={() => {
+            if (!preset) return;
+            onLoad(preset.spec);
+            toast.info("已载入示例参数", preset.title);
+          }}
+        >
+          载入示例
+        </Button>
+      </span>
+    </Tooltip>
   );
 }
 

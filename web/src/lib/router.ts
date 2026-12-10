@@ -7,6 +7,8 @@ export type Route =
   | { name: "library"; itemId: string }
   /** Assets page; `key === "downloads"` opens with the download centre focused. */
   | { name: "assets"; key: string }
+  /** Saved specs (presets): built-in examples plus user presets. */
+  | { name: "presets" }
   | { name: "settings"; tab: string }
   | { name: "soon"; key: string }
   | { name: "notfound"; hash: string };
@@ -19,6 +21,7 @@ export function parseHash(hash: string): Route {
   if (parts[0] === "queue") return { name: "queue", jobId: parts[1] || "" };
   if (parts[0] === "library") return { name: "library", itemId: parts[1] || "" };
   if (parts[0] === "assets") return { name: "assets", key: parts[1] || "" };
+  if (parts[0] === "presets") return { name: "presets" };
   if (parts[0] === "settings") return { name: "settings", tab: parts[1] || "general" };
   if (parts[0] === "soon") return { name: "soon", key: parts[1] || "generate" };
   return { name: "notfound", hash: clean };
@@ -56,7 +59,7 @@ export function settingsHash(tab: string): string {
 export const ASSETS_DOWNLOADS_HASH = "#/assets/downloads";
 
 /**
- * Ctrl+1 … Ctrl+7 page order. Keep this next to the route parser: the numbers
+ * Ctrl+1 … Ctrl+8 page order. Keep this next to the route parser: the numbers
  * are a UI affordance for the same destinations, not a second routing table.
  */
 export const NUMBERED_PAGES: { key: string; label: string; hash: string }[] = [
@@ -65,9 +68,13 @@ export const NUMBERED_PAGES: { key: string; label: string; hash: string }[] = [
   { key: "queue", label: "队列", hash: "#/queue" },
   { key: "library", label: "作品库", hash: "#/library" },
   { key: "assets", label: "资产", hash: "#/assets" },
+  { key: "presets", label: "配方", hash: "#/presets" },
   { key: "tools", label: "工具", hash: "#/soon/tools" },
   { key: "settings", label: "设置", hash: settingsHash("general") },
 ];
+
+/** Highest Ctrl+N index in `NUMBERED_PAGES` (the number shown in the UI hint). */
+export const NUMBERED_PAGE_MAX = NUMBERED_PAGES.length;
 
 /* ------------------------------------------------------------------ */
 /* last visited page (ui.startPage === "last")                        */
@@ -89,6 +96,8 @@ export function rememberableHash(route: Route): string | null {
       return "#/library";
     case "assets":
       return "#/assets";
+    case "presets":
+      return "#/presets";
     case "settings":
       return settingsHash(route.tab || "general");
     default:

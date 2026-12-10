@@ -666,6 +666,57 @@ export interface JobLogs {
 }
 
 /* ------------------------------------------------------------------ */
+/* batch / queue transfer / presets (M4)                              */
+/* ------------------------------------------------------------------ */
+
+/** What a batch does when one of its jobs fails. */
+export type FailurePolicy = "continue" | "stop";
+
+/** `POST /api/jobs/batch`: one spec expanded over seed / steps / sampler / size / cfg axes. */
+export interface BatchRequest {
+  spec: Spec;
+  title?: string;
+  count: number;
+  seed?: number;
+  seedStep?: number;
+  steps?: number[];
+  samplers?: string[];
+  sizes?: string[];
+  cfgs?: number[];
+  failurePolicy?: FailurePolicy;
+  nameTemplate?: string;
+}
+
+export interface BatchResult {
+  jobs: Job[];
+  count: number;
+  policy: FailurePolicy;
+}
+
+/** Portable queue document (`GET /api/queue/export` and `POST /api/queue/import`). */
+export interface QueueExport {
+  schema: number;
+  jobs: { title: string; mode: string; spec: Spec }[];
+}
+
+export interface QueueImportResult {
+  jobs: Job[];
+  count: number;
+  skipped: { index: number; title: string; code: string; message: string }[];
+}
+
+export interface Preset {
+  id: string;
+  title: string;
+  description: string;
+  mode: string;
+  spec: Spec;
+  builtin: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/* ------------------------------------------------------------------ */
 /* library                                                             */
 /* ------------------------------------------------------------------ */
 
