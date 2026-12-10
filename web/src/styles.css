@@ -1911,16 +1911,42 @@ ul {
 }
 
 .checklist-desc {
-  font-size: 10.5px;
-  color: var(--text-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 11.5px;
+  /* --text-faint (#6f7c90) only reaches ~3.4:1 on --surface-1, below the 4.5:1
+     body-text bar, and it is what made the preset descriptions unreadable.
+     --muted is the existing middle tier (~5.2:1) and keeps descriptions
+     subordinate to the titles without falling under the contrast floor. */
+  color: var(--muted);
+  line-height: 1.45;
   max-width: 100%;
 }
 
 .checklist-action {
   flex: none;
+}
+
+/* Preset rows are real <button>s. Without this the UA paints its own grey
+   background, which sat behind the description and killed what little contrast
+   it had. */
+button.checklist-item {
+  appearance: none;
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.checklist-item:hover {
+  border-color: var(--border-soft);
+  background: var(--surface-2);
+}
+
+button.checklist-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .path-table {
