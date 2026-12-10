@@ -71,6 +71,35 @@ def _message_box(text: str, title: str = "Tela Desktop") -> None:
         print(text, file=sys.stderr)
 
 
+# Loopback spellings that keep the API unreachable from other hosts.
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"}
+
+
+def is_loopback(host: str) -> bool:
+    """True when ``host`` binds only the local machine."""
+    return (host or "").strip().lower() in LOOPBACK_HOSTS
+
+
+def lan_host_error(args: argparse.Namespace) -> str:
+    """Explain why a non-loopback ``--host`` is refused, or "" when it is fine.
+
+    A LAN bind is only honoured for the headless entry points. The WebView2
+    shell always loads ``http://127.0.0.1:<port>/``, so accepting ``--host``
+    there would expose the port to the network while the operator sees an
+    ordinary local window - the one combination that must never be silent.
+    """
+    if is_loopback(args.host):
+        return ""
+    if args.no_window or args.browser or args.smoke_test:
+        return ""
+    return (
+        f"--host {args.host} 会让界面暴露到局域网，但窗口模式始终加载本机地址，"
+        "界面上看不到这个变化。\n\n"
+        "请改用 --no-window（只跑 API）或 --browser（用浏览器打开）再绑定内网地址，"
+        "或去掉 --host 只在本机使用。"
+    )
+
+
 def _ensure_std_streams() -> None:
     """Windowed builds have no console; keep stray print()/logging calls safe."""
     if sys.stdout is None:
@@ -147,6 +176,17 @@ def main(argv: list[str] | None = None) -> int:
     log_path = logging_setup.configure(paths.logs_dir(), level="DEBUG" if args.dev else "INFO", console=args.dev)
     log.info("Tela Desktop %s starting (pid %s, frozen=%s)", __version__, os.getpid(), paths.is_frozen())
     log.info("data root: %s", paths.data_root())
+
+    # Refuse before picking a port or starting the server: the combination is
+    # rejected outright, so nothing has been bound yet. Logging is configured
+    # first so the refusal lands in the log file, not only on stderr.
+    lan_error = lan_host_error(args)
+    if lan_error:
+        log.error("refusing LAN bind in window mode: --host %s", args.host)
+        print(f"Tela Desktop: {lan_error}", file=sys.stderr)
+        if not args.dev:
+            _message_box(lan_error, "Tela Desktop · 绑定地址不可用")
+        return 2
 
     if not args.smoke_test:
         running = instance.find_running()
