@@ -46,6 +46,7 @@ from .modelfiles import (
     import_models,
     move_model,
 )
+from .queueio import export_jobs, plan_import
 from .runner import JobRunner
 from .services import EngineService
 from .thumbs import cached_thumb
@@ -224,6 +225,8 @@ def _status_for(code: str) -> int:
         "DRAFT_NOT_FOUND",
         "JOB_NOT_FOUND",
         "LIBRARY_NOT_FOUND",
+        # An empty queue is a "nothing there" answer, not a malformed request.
+        "QUEUE_EMPTY",
     }:
         return 404
     if code in {
@@ -1411,6 +1414,52 @@ def create_app(ctx: AppContext) -> FastAPI:
                 )
             )
         return {"jobs": jobs, "count": len(jobs), "policy": payload.failurePolicy}
+
+    @app.get("/api/queue/export")
+    async def queue_export(includeFinished: bool = True, limit: int = 200) -> dict[str, Any]:
+        status = None if includeFinished else "queued"
+        jobs = await run_in_threadpool(ctx.jobs.list, status, max(1, min(int(limit), 500)))
+        # ``JobStore.list`` omits the spec on purpose; read it back per job so the
+        # export stays self-contained without widening the list payload.
+        with_specs: list[dict[str, Any]] = []
+        for item in jobs:
+            try:
+                with_specs.append(await run_in_threadpool(ctx.jobs.get, item["id"]))
+            except JobError:
+                # A job deleted between the two reads is simply not exported.
+                continue
+        try:
+            queue = await run_in_threadpool(export_jobs, with_specs)
+        except ValueError as exc:
+            raise JobError(str(exc), "QUEUE_EMPTY") from exc
+        return {"queue": queue, "count": len(queue["jobs"])}
+
+    @app.post("/api/queue/import")
+    async def queue_import(payload: dict[str, Any]) -> dict[str, Any]:
+        """Enqueue every spec in an exported queue. One bad spec is skipped, not fatal."""
+        try:
+            planned = await run_in_threadpool(plan_import, payload.get("queue"))
+        except ValueError as exc:
+            raise JobError(str(exc), "QUEUE_IMPORT_INVALID") from exc
+        policy = str(payload.get("failurePolicy") or "continue")
+        if policy not in JobRunner.FAILURE_POLICIES:
+            raise JobError(f"未知的失败策略：{policy}", "JOB_POLICY_INVALID")
+        jobs: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        for index, entry in enumerate(planned, start=1):
+            name = entry["title"] or f"导入 · #{index}"
+            try:
+                job = await run_in_threadpool(
+                    lambda entry=entry, name=name: ctx.runner.submit(
+                        entry["spec"], title=name, extra_args=None, failure_policy=policy
+                    )
+                )
+            except JobError as exc:
+                # One bad spec must not throw away the rest of the file.
+                skipped.append({"index": index, "title": name, "code": exc.code, "message": exc.message})
+                continue
+            jobs.append(job)
+        return {"jobs": jobs, "count": len(jobs), "skipped": skipped}
 
     @app.get("/api/jobs/{job_id}")
     async def jobs_get(job_id: str) -> dict[str, Any]:
