@@ -82,7 +82,7 @@
 |---|---|---|
 | AI 视频创作者 | 出片速度、参考一致性、批量 seed | 工作台要快，参数有推荐值，队列要稳 |
 | 技术型用户 / Agent 开发者 | 命令可复制、参数完整、API 可调 | 命令预览 ✅、配方导出 ❌、serve 控制台 ❌ |
-| 小型工作室 | 多项目、素材复用、团队交接 | 作品库 ✅、标签 ❌、`job.json` 可移植 ✅ |
+| 小型工作室 | 多项目、素材复用、团队交接 | 作品库 ✅、标签（编辑 ✅ / 过滤 ❌）、`job.json` 可移植 ✅ |
 | 排障者 | 为什么失败、显存够不够 | 分级诊断 ✅、显存曲线 ❌（只有预估）、日志与诊断包 ✅ |
 
 ---
@@ -739,12 +739,14 @@ install(versionOrZip):
 
 #### 6.5.3 下载器
 
-> **实现现状（2026-12-09）**：见 `app/downloader.py` / `app/downloads.py`。
+> **实现现状（2026-12-10）**：见 `app/downloader.py` / `app/downloads.py`。
 > 与下表不一致处：**每文件只用单连接整文件 `Range` 续传**（不是 4 连接分段）；
 > 全局并发固定 **2**（不可配）；**没有限速**；镜像走自己的 `download.mirror` → endpoint 映射
 > （**不用 `HF_ENDPOINT`**）；`.part` / `.part.json` 放在数据目录 `downloads/` 而**不是**目标目录内，
 > 完成后才落到 `<模型根>/<角色目录>/`；`.part.json` 记录 URL / ETag / 已下载字节与时间戳；
 > 403 提示许可或令牌，404 提示镜像 / revision；失败按 2 s / 4 s 退避重试 3 次。
+> **多连接 / 限速 / ETA / 并发可调已于 2026-12-10 移出计划**（不做）：单连接 + 并发 2 + 不限速是一个
+> 有意的取舍，`download` 段只有 `mirror` / `proxy` 两个键；下表相应行保留为设计存档。
 
 | 能力 | 设计 |
 |---|---|
@@ -754,7 +756,7 @@ install(versionOrZip):
 | 断点 | `.part` + `.part.json`（URL、ETag、已完成区间、时间戳），放在数据目录 `downloads/` |
 | 恢复 | 启动时读 `downloads/<id>.part.json` 恢复字节数与 URL 上下文；源（repo / revision）变了就丢弃重下，同源则继续 Range |
 | 并发 | 全局 2 个文件并发；每文件单连接；可暂停/恢复/取消 |
-| 限速 | 可选（默认不限），令牌桶实现 **（未实现）** |
+| 限速 | 可选（默认不限），令牌桶实现 **（不做，2026-12-10 移出计划）** |
 | 代理 | 读取 `download.proxy`，注入下载器与 tela 子进程（`HTTP_PROXY` / `HTTPS_PROXY`） |
 | 失败 | 退避重试 3 次（2 s / 4 s）；403 提示许可或令牌；404 提示镜像或 revision |
 | 落盘 | `.part` 在数据目录 `downloads/`，完成后落到 `<模型根>/<角色目录>/`；同盘用 `os.replace`，跨盘退回复制 |
@@ -1185,12 +1187,13 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 
 **settings.json（节选）**
 
-> **实现现状（2026-12-09）**：以下 JSON 是**设计草案**。实际 `DEFAULT_SETTINGS`（`app/config.py`）只有
-> `schema / paths{models,comfyui,cache,output} / engine{channel,keepZip} / download{mirror,proxy} /
-> ui{theme,language,checkOnStart,startPage,preventSleep} / library{sidecar} / advanced{devtools}`。
-> 没有 `network` 段（代理在 `download.proxy`）、没有 `download.connections / concurrency / limitMbps`、
-> 没有 `run` 段（阻止休眠在 `ui.preventSleep`）、没有 `paths.strictModelsRoot`、没有 `engine.autoCheck`
-> （启动检查更新在 `ui.checkOnStart`）。前端 `web/src/lib/types.ts` 的 `SettingsFile` 必须与之同步。
+> **实现现状（2026-12-10）**：以下 JSON 是**设计草案**。实际 `DEFAULT_SETTINGS`（`app/config.py`）只有
+> `schema / paths{models,comfyui,cache,output} / engine{keepZip} / download{mirror,proxy} /
+> ui{theme,language,checkOnStart,startPage,preventSleep} / library{sidecar}`。
+> 没有 `network` 段（代理在 `download.proxy`）、没有 `engine.channel / autoCheck`（引擎没有发布通道概念；
+> 启动检查更新在 `ui.checkOnStart`）、没有 `advanced` 段（`devtools` 从来没有读者，已删除；DevTools 仍只由
+> `--dev` 打开）、没有 `download.connections / concurrency / limitMbps`、没有 `run` 段（阻止休眠在
+> `ui.preventSleep`）、没有 `paths.strictModelsRoot`。前端 `web/src/lib/types.ts` 的 `SettingsFile` 必须与之同步。
 
 ```json
 {
@@ -1515,7 +1518,7 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 | 筛选栏 | 搜索（名称 / 提示词）、类型、模式、收藏、排序。**未实现**：日期范围、按模型过滤 |
 | 视图 | **只有网格**（缩略图 + 时长/分辨率徽标）；没有列表视图，也没有切换 |
 | 网格 | 分页 + 「加载更多」；**没有虚拟滚动**；悬停显示快速操作（播放、定位、复现） |
-| 详情 | 右侧面板：大图/播放器、参数、命令行、引用素材、耗时、引擎版本、路径、收藏。**未实现**：峰值显存、标签编辑 |
+| 详情 | 右侧面板：大图/播放器、参数、命令行、引用素材、耗时、引擎版本、路径、收藏、标签编辑（2026-12-10 已实现）。**未实现**：峰值显存 |
 | 批量 | 多选 → 删除（确认）、复制路径、导出元数据 **（未实现：目前只能逐条操作）** |
 | 空态 | "还没有作品" + 输出目录路径 + "打开目录" + "去生成" |
 
@@ -1535,8 +1538,9 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
   - 缺失文件置顶，附下载按钮与总体积。**已实现**（推荐包 + 缺失列表 + 「去下载」）。
   - 详情抽屉。**部分实现**：下载中心可展开单个文件看目标路径 / revision / 许可 / 校验方式；资产列表本身没有详情抽屉。
 - RefMod：**未实现**（无标签页、无列表、无向导）。
-- 缓存：**未实现**（无占用统计、无清理、无打开目录按钮；只能在设置里改路径）。
-- 下载：队列（进度、速度、暂停/恢复/取消）、镜像选择、推荐包一键补齐。**已实现**。**未实现**：剩余时间、历史失败、并发与限速设置入口。
+- 缓存：**已实现**（2026-12-10）：资产页「缓存与磁盘」显示 `TELA_CACHE` 文件数 / 体积 / 最近写入，
+  三个路径的磁盘条，清理走回收站（含 `CACHE_UNSAFE` 护栏）。**未实现**：缓存分类明细、重建代价估算。
+- 下载：队列（进度、速度、暂停/恢复/取消）、镜像选择、推荐包一键补齐。**已实现**。**不做**（2026-12-10 移出计划）：剩余时间、历史失败、并发与限速设置入口。
 
 #### 7.4.5 服务（P1）
 
@@ -1593,7 +1597,9 @@ CREATE VIRTUAL TABLE artifacts_fts USING fts5(
 
 > **未实现**：独立的「下载」分区（下载源在**资产页下载中心底部**切换）。
 > **清理备份**按钮也没做（只能看备份，不能主动丢弃）。
-> `library.sidecar` 与 `engine.channel` 后端读得到，但没有 UI。
+> ~~`library.sidecar` 与 `engine.channel` 后端读得到，但没有 UI~~（2026-12-10 修正：`sidecar` 已在
+> 「设置 → 通用 → 作品库写入元数据旁车」提供开关并即时生效；`engine.channel` 与 `advanced.devtools`
+> 根本没有读者，已从默认值与前端类型里删除）。
 
 **引擎分区详细设计**
 
@@ -2048,8 +2054,8 @@ ffmpeg: PATH（或「未找到」）
 | 任务 | 产出 | 状态 |
 |---|---|---|
 | 模型扫描、缺失检测、推荐包 | 首次可用 | ✅（推荐包只有 minimal / standard / nvfp4） |
-| 下载器（Range/校验/暂停/镜像/代理） | 30 GB 级下载可靠 | ✅（单连接、并发 2、无限速、无 ETA） |
-| ComfyUI 复用、离线导入、缓存管理 | 资产页完整 | ⚠️ 只做了 ComfyUI 复用；**离线导入、缓存管理未做** |
+| 下载器（Range/校验/暂停/镜像/代理） | 30 GB 级下载可靠 | ✅（单连接、并发 2；多连接 / 限速 / ETA 已移出计划） |
+| ComfyUI 复用、手动导入、删除/移动、缓存管理 | 资产页完整 | ✅ 2026-12-10：ComfyUI 只读复用 + 按角色导入（文件头校验）+ 回收站删除 + 同根移动 + 缓存统计/清理 + 磁盘用量。**离线 zip 导入未做** |
 
 ### M4 · 全模式与批量（⏳ 未开始）
 
@@ -2061,7 +2067,7 @@ ffmpeg: PATH（或「未找到」）
 
 - RefMod 向导、故事板编辑器 —— 未做（`#/soon/tools` 占位）
 - 局部重绘（遮罩导入/微调/绘制）、FaceFix —— 未做（只有参数）
-- 对比视图、标签收藏 —— 收藏 ✅，对比视图与标签编辑 ❌
+- 对比视图 —— 收藏与标签编辑 ✅（2026-12-10），对比视图 ❌
 - 长视频分窗提示词：编辑器 ✅（按窗口逐段写，用 ` || ` 拼接）；**计划中、暂不开发**——
   把整段提示词自动切分到 N 个窗口（规则未定），**后续可考虑接本地 LLM 按每窗时长改写**
 - **不含量化**：`tela quantize` 是平台能力，归 M6（入口也在工具页，但不随 M5 交付）

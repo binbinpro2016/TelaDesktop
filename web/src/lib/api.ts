@@ -2,6 +2,8 @@ import type {
   ApiErrorBody,
   AssetProbe,
   Bootstrap,
+  CacheOverview,
+  CacheStats,
   Capabilities,
   DoctorResult,
   DownloadsState,
@@ -17,6 +19,9 @@ import type {
   LibraryQuery,
   LibraryScan,
   ModelCatalog,
+  ModelDeleteResult,
+  ModelImportResult,
+  ModelMoveResult,
   PreviewResult,
   ProbeResult,
   SettingsPublic,
@@ -152,6 +157,27 @@ export const api = {
     }),
   models: () => request<{ models: ModelCatalog }>("/api/models"),
   modelsScan: () => request<{ models: ModelCatalog }>("/api/models/scan", { method: "POST" }),
+  importModels: (payload: { role: string; paths: string[] }) =>
+    request<{ import: ModelImportResult; models: ModelCatalog }>("/api/models/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteModel: (path: string) =>
+    request<{ deleted: ModelDeleteResult; models: ModelCatalog }>("/api/models/delete", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  moveModel: (payload: { path: string; role: string }) =>
+    request<{ moved: ModelMoveResult; models: ModelCatalog }>("/api/models/move", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  cache: () => request<CacheOverview>("/api/cache"),
+  cleanCache: () =>
+    request<{ clean: { path: string; files: number; bytes: number; freedBytes: number }; cache: CacheStats }>(
+      "/api/cache/clean",
+      { method: "POST" },
+    ),
   downloads: () => request<{ downloads: DownloadsState }>("/api/models/downloads"),
   startDownloads: (payload: { modelIds?: string[]; pack?: string }) =>
     request<{ downloads: DownloadsState }>("/api/models/downloads", {

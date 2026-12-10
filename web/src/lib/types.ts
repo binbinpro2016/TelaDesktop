@@ -172,10 +172,10 @@ export interface DoctorResult {
 export interface SettingsFile {
   schema: number;
   paths: { models: string; comfyui: string; cache: string; output: string };
-  engine: { channel: string; keepZip: boolean };
+  engine: { keepZip: boolean };
   download: { mirror: string; proxy: string };
-  ui: { theme: string; language: string; onboarded?: boolean; startPage?: string; reduceMotion?: boolean; logFontSize?: number; checkOnStart?: boolean; preventSleep?: boolean };
-  advanced: { devtools: boolean };
+  ui: { theme: string; language: string; onboarded?: boolean; startPage?: string; reduceMotion?: boolean; logFontSize?: number; checkOnStart?: boolean; preventSleep?: boolean; notify?: boolean };
+  library: { sidecar: boolean };
 }
 
 export interface SettingsPublic {
@@ -439,6 +439,47 @@ export interface ModelCatalog {
   roleLabels: Record<string, string>;
   count: number;
   totalBytes: number;
+}
+
+export interface ModelImportResult {
+  role: string;
+  dir: string;
+  imported: { name: string; path: string; sizeBytes: number }[];
+  count: number;
+}
+
+export interface ModelDeleteResult {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  recycle: boolean;
+}
+
+export interface ModelMoveResult {
+  from: string;
+  to: string;
+  name: string;
+  role: string;
+}
+
+export interface CacheStats {
+  path: string;
+  exists: boolean;
+  files: number;
+  bytes: number;
+  modifiedAt: string;
+}
+
+export interface DiskUsage {
+  totalBytes: number;
+  freeBytes: number;
+  usedBytes: number;
+}
+
+export interface CacheOverview {
+  cache: CacheStats;
+  disks: { cache: DiskUsage; models: DiskUsage; output: DiskUsage };
+  protected: string;
 }
 
 export interface DraftSummary {

@@ -210,6 +210,23 @@ def test_sidecar_can_be_disabled(tmp_path: Path) -> None:
     assert not image.with_suffix(".png.json").exists()
 
 
+def test_sidecar_preference_is_read_at_write_time(tmp_path: Path) -> None:
+    """The settings toggle applies without rebuilding the store."""
+    out = tmp_path / "out"
+    out.mkdir()
+    enabled = {"on": False}
+    store = LibraryStore(tmp_path / "library", sidecar=lambda: enabled["on"])
+
+    first = make_png(out / "first.png")
+    store.scan([out], [make_job(first)])
+    assert not first.with_suffix(".png.json").exists()
+
+    enabled["on"] = True
+    second = make_png(out / "second.png")
+    store.scan([out], [make_job(second)])
+    assert second.with_suffix(".png.json").is_file()
+
+
 def test_item_id_is_stable(tmp_path: Path) -> None:
     path = tmp_path / "a.png"
     path.write_bytes(b"x")

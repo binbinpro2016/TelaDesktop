@@ -108,7 +108,8 @@ def test_settings_patch_deep_merges(app_env) -> None:
     body = response.json()
     assert body["settings"]["ui"]["onboarded"] is True
     assert body["settings"]["ui"]["language"] == "zh-CN"
-    assert body["settings"]["engine"]["channel"] == "stable"
+    assert body["settings"]["engine"]["keepZip"] is False
+    assert body["settings"]["library"]["sidecar"] is True
     assert body["resolved"]["models"] == str(models)
 
     bootstrap = client.get("/api/bootstrap").json()

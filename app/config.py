@@ -19,7 +19,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "output": "",
     },
     "engine": {
-        "channel": "stable",
         "keepZip": False,
     },
     "download": {
@@ -35,13 +34,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "startPage": "overview",
         # Keep Windows awake only while a render is running. Off by default.
         "preventSleep": False,
+        # Show a Windows notification when a job finishes while the window is
+        # not focused. The in-app toast covers the focused case.
+        "notify": True,
     },
     "library": {
         # Write a `<name>.json` sidecar next to every indexed artefact (E05).
         "sidecar": True,
-    },
-    "advanced": {
-        "devtools": False,
     },
 }
 
@@ -189,6 +188,14 @@ class SettingsStore:
     def prevent_sleep(self) -> bool:
         """Whether a running render should keep Windows out of system sleep."""
         return bool(self.section("ui").get("preventSleep", False))
+
+    def sidecar_enabled(self) -> bool:
+        """Whether indexed artefacts get a ``<name>.json`` sidecar (E05)."""
+        return bool(self.section("library").get("sidecar", True))
+
+    def notify_enabled(self) -> bool:
+        """Whether finished jobs may raise a Windows notification (D10)."""
+        return bool(self.section("ui").get("notify", True))
 
 
 def ensure_user_dirs(settings: SettingsStore) -> None:

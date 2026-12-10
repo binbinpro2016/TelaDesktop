@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__, instance, paths
+from . import __version__, instance, notify, paths, taskbar
 from .command import build_args, default_output_path, format_bat, format_ps1, preview_command
 from .config import SettingsStore
 from .dialogs import pick as pick_dialog
@@ -31,12 +31,20 @@ from .drafts import DraftError, DraftStore
 from .engine import EngineError, EngineManager
 from .events import EventBus
 from .estimate import estimate_job
-from .hardware import collect as collect_hardware
+from .hardware import collect as collect_hardware, disk_info
 from .jobs import JobError, JobStore
 from .library import LibraryStore
 from .media import MediaGuard, content_type, probe_asset
 from .modelplan import missing_for_spec
 from .models import ModelCatalog
+from .modelfiles import (
+    ModelFileError,
+    cache_stats,
+    clean_cache,
+    delete_model,
+    import_models,
+    move_model,
+)
 from .runner import JobRunner
 from .services import EngineService
 from .thumbs import cached_thumb
@@ -163,6 +171,20 @@ class DownloadActionPayload(BaseModel):
     modelId: str
 
 
+class ModelImportPayload(BaseModel):
+    role: str = ""
+    paths: list[str] = Field(default_factory=list)
+
+
+class ModelPathPayload(BaseModel):
+    path: str = ""
+
+
+class ModelMovePayload(BaseModel):
+    path: str = ""
+    role: str = ""
+
+
 # ----------------------------------------------------------------------
 # helpers
 # ----------------------------------------------------------------------
@@ -178,7 +200,11 @@ def _status_for(code: str) -> int:
         return 409
     if code in {"MODEL_IDS_EMPTY"}:
         return 400
-    if code in {"MODEL_NOT_FOUND"}:
+    if code in {"MODEL_EXISTS"}:
+        return 409
+    if code in {"MODEL_READ_ONLY"}:
+        return 403
+    if code in {"MODEL_NOT_FOUND", "MODEL_FILE_NOT_FOUND", "CACHE_NOT_FOUND"}:
         return 404
     if code in {"MODEL_DOWNLOAD_PAUSED"}:
         return 409
@@ -460,7 +486,8 @@ class AppContext:
         # ``library_root`` is injectable for the same reason as ``jobs_root``.
         self.library = LibraryStore(
             library_root if library_root is not None else paths.library_dir(),
-            sidecar=bool(settings.section("library").get("sidecar", True)),
+            # A provider, not a snapshot: the settings toggle applies immediately.
+            sidecar=settings.sidecar_enabled,
         )
         self.runner = JobRunner(
             store=self.jobs,
@@ -470,6 +497,9 @@ class AppContext:
             output_dir_provider=settings.output_dir,
             validation_context_provider=self._job_validation_context,
             prevent_sleep_provider=settings.prevent_sleep,
+            notify_provider=settings.notify_enabled,
+            notifier=notify.notify,
+            taskbar=taskbar.TaskbarProgress(),
         )
         # M3 download centre: resumable model downloads against the configured
         # hub endpoint. Partial files live under the data root, never in the
@@ -710,6 +740,12 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.exception_handler(DownloadServiceError)
     async def download_error_handler(_request: Request, exc: DownloadServiceError):
+        return JSONResponse(
+            _error_payload(exc.code, exc.message, exc.detail), status_code=_status_for(exc.code)
+        )
+
+    @app.exception_handler(ModelFileError)
+    async def model_file_error_handler(_request: Request, exc: ModelFileError):
         return JSONResponse(
             _error_payload(exc.code, exc.message, exc.detail), status_code=_status_for(exc.code)
         )
@@ -1127,6 +1163,66 @@ def create_app(ctx: AppContext) -> FastAPI:
         # the model-dependent doctor verdict has to be recomputed too.
         await run_in_threadpool(ctx.doctor.invalidate)
         return {"models": await run_in_threadpool(ctx.models.scan, True)}
+
+    # ------------------------------------------------------------------
+    # model file management (A5) — import / move / recycle-bin delete
+    # ------------------------------------------------------------------
+    @app.post("/api/models/import")
+    async def models_import(payload: ModelImportPayload) -> dict[str, Any]:
+        result = await run_in_threadpool(
+            import_models, ctx.settings.model_roots(), payload.role, list(payload.paths)
+        )
+        await run_in_threadpool(ctx.models.scan, True)
+        await run_in_threadpool(ctx.doctor.invalidate)
+        return {"import": result, "models": ctx.models.scan()}
+
+    @app.post("/api/models/delete")
+    async def models_delete(payload: ModelPathPayload) -> dict[str, Any]:
+        result = await run_in_threadpool(
+            delete_model, ctx.settings.model_roots(), payload.path
+        )
+        await run_in_threadpool(ctx.models.scan, True)
+        await run_in_threadpool(ctx.doctor.invalidate)
+        return {"deleted": result, "models": ctx.models.scan()}
+
+    @app.post("/api/models/move")
+    async def models_move(payload: ModelMovePayload) -> dict[str, Any]:
+        result = await run_in_threadpool(
+            move_model, ctx.settings.model_roots(), payload.path, payload.role
+        )
+        await run_in_threadpool(ctx.models.scan, True)
+        await run_in_threadpool(ctx.doctor.invalidate)
+        return {"moved": result, "models": ctx.models.scan()}
+
+    # ------------------------------------------------------------------
+    # cache / storage (B11 / B12)
+    # ------------------------------------------------------------------
+    @app.get("/api/cache")
+    async def cache_get() -> dict[str, Any]:
+        cache_dir = ctx.settings.cache_dir()
+        return {
+            "cache": await run_in_threadpool(cache_stats, cache_dir),
+            "disks": {
+                "cache": await run_in_threadpool(disk_info, cache_dir),
+                "models": await run_in_threadpool(disk_info, ctx.settings.models_dir()),
+                "output": await run_in_threadpool(disk_info, ctx.settings.output_dir()),
+            },
+            "protected": str(paths.data_root()),
+        }
+
+    @app.post("/api/cache/clean")
+    async def cache_clean() -> dict[str, Any]:
+        cache_dir = ctx.settings.cache_dir()
+        protected = [
+            paths.data_root(),
+            ctx.settings.output_dir(),
+            *ctx.settings.model_roots(),
+        ]
+        result = await run_in_threadpool(
+            lambda: clean_cache(cache_dir, protected=protected)
+        )
+        stats = await run_in_threadpool(cache_stats, cache_dir)
+        return {"clean": result, "cache": stats}
 
     # ------------------------------------------------------------------
     # model downloads (M3) — long transfers run on worker threads, the

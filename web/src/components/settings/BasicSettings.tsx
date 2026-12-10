@@ -135,6 +135,30 @@ export function GeneralSettings({ bootstrap }: { bootstrap: Bootstrap }) {
                 onCheckedChange={(value) => save.mutate({ ui: { preventSleep: value } })}
               />
             </div>
+            <div className="setting-row is-static">
+              <div className="setting-row-text">
+                <span className="setting-label">作品库写入元数据旁车</span>
+                <span className="setting-desc">
+                  为每个产物写一个同名 .json 旁车（参数、seed、引擎版本）；关闭后只影响之后扫描到的作品，已写出的旁车不会删除。
+                </span>
+              </div>
+              <Switch
+                checked={settings.library.sidecar !== false}
+                onCheckedChange={(value) => save.mutate({ library: { sidecar: value } })}
+              />
+            </div>
+            <div className="setting-row is-static">
+              <div className="setting-row-text">
+                <span className="setting-label">任务结束时发送 Windows 通知</span>
+                <span className="setting-desc">
+                  窗口不在前台时，任务完成 / 失败 / 取消会弹系统通知；前台只显示应用内提示。
+                </span>
+              </div>
+              <Switch
+                checked={settings.ui.notify !== false}
+                onCheckedChange={(value) => save.mutate({ ui: { notify: value } })}
+              />
+            </div>
           </div>
         </CardBody>
       </Card>
@@ -167,11 +191,12 @@ export function GeneralSettings({ bootstrap }: { bootstrap: Bootstrap }) {
           <CardBody>
             <div className="shortcut-list">
               <ShortcutRow keys="Ctrl + Enter" label="开始生成" hint="仅工作台" />
+              <ShortcutRow keys="Ctrl + S" label="保存当前草稿" hint="仅工作台" />
               <ShortcutRow keys="Ctrl + K" label="命令面板" hint="后续" disabled />
               <ShortcutRow keys="Ctrl + ," label="打开设置" />
               <ShortcutRow keys="Ctrl + Shift + L" label="日志抽屉" hint="后续" disabled />
               <ShortcutRow keys="F5" label="刷新当前数据" hint="不重载界面" />
-              <ShortcutRow keys="Ctrl + 1…7" label="切换页面" hint="后续" disabled />
+              <ShortcutRow keys="Ctrl + 1…7" label="切换页面" hint="总览 / 生成 / 队列 / 作品库 / 资产 / 工具 / 设置" />
             </div>
           </CardBody>
           <CardFooter>

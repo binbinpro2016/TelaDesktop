@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FolderOpen, RefreshCw, Search, Star, Trash2, Wand2 } from "lucide-react";
+import { FolderOpen, RefreshCw, Search, Star, Trash2, Wand2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../lib/api";
 import type { LibraryItem, LibrarySort } from "../lib/types";
@@ -105,6 +105,26 @@ export function LibraryPage({
       void queryClient.invalidateQueries({ queryKey: ["library-item"] });
     },
     onError: (error) => toast.error("操作失败", error instanceof ApiError ? error.message : String(error)),
+  });
+
+  const saveTags = useMutation({
+    mutationFn: (payload: { item: LibraryItem; tags: string[] }) =>
+      api.libraryUpdate(payload.item.id, { tags: payload.tags }),
+    // Paint the new chip immediately; the server returns tags sorted and
+    // de-duplicated, which the refetch will settle.
+    onMutate: ({ item, tags }) => {
+      queryClient.setQueryData<{ item: LibraryItem } | undefined>(["library-item", item.id], (old) =>
+        old ? { ...old, item: { ...old.item, tags } } : old,
+      );
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["library"] });
+      void queryClient.invalidateQueries({ queryKey: ["library-item"] });
+    },
+    onError: (error) => {
+      toast.error("标签保存失败", error instanceof ApiError ? error.message : String(error));
+      void queryClient.invalidateQueries({ queryKey: ["library-item"] });
+    },
   });
 
   const remove = useMutation({
@@ -334,6 +354,13 @@ export function LibraryPage({
                   </div>
                 )}
 
+                <TagEditor
+                  key={detail.id}
+                  tags={detail.tags}
+                  pending={saveTags.isPending}
+                  onChange={(tags) => saveTags.mutate({ item: detail, tags })}
+                />
+
                 <p className="muted small mono truncate" title={detail.path}>
                   {detail.path}
                 </p>
@@ -391,6 +418,70 @@ export function LibraryPage({
         loading={remove.isPending}
         onConfirm={() => confirmDelete && remove.mutate(confirmDelete)}
       />
+    </div>
+  );
+}
+
+/** Add/remove tags on one artwork. Remounted per item id so the draft resets. */
+function TagEditor({
+  tags,
+  pending,
+  onChange,
+}: {
+  tags: string[];
+  pending: boolean;
+  onChange: (tags: string[]) => void;
+}) {
+  const [draft, setDraft] = useState("");
+
+  const add = () => {
+    // The backend stores tags comma-separated, so a comma inside one would
+    // silently split it into two. Fold it into a space instead.
+    const value = draft.trim().replace(/[,，]/g, " ").replace(/\s+/g, " ").trim();
+    setDraft("");
+    if (!value || tags.includes(value)) return;
+    onChange([...tags, value]);
+  };
+
+  return (
+    <div className="library-tags">
+      <span className="muted small">标签</span>
+      <div className="tag-list" role="group" aria-label="作品标签">
+        {tags.length === 0 ? (
+          <span className="muted small">还没有标签，输入后回车即可添加</span>
+        ) : (
+          tags.map((tag) => (
+            <span key={tag} className="tag-chip">
+              <span>{tag}</span>
+              <button
+                type="button"
+                disabled={pending}
+                aria-label={`移除标签 ${tag}`}
+                title={`移除标签 ${tag}`}
+                onClick={() => onChange(tags.filter((value) => value !== tag))}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          ))
+        )}
+      </div>
+      <form
+        className="tag-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          add();
+        }}
+      >
+        <Input
+          className="tag-input"
+          value={draft}
+          maxLength={32}
+          placeholder="添加标签（回车）"
+          aria-label="添加标签"
+          onChange={(event) => setDraft(event.target.value)}
+        />
+      </form>
     </div>
   );
 }

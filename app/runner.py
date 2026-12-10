@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from . import notify as notify_module
 from . import power
 from .command import build_args, default_output_path, format_command_line
 from .diagnose import diagnose, engine_missing, engine_unavailable
@@ -148,6 +149,9 @@ class JobRunner:
         output_dir_provider: Callable[[], Path] | None = None,
         validation_context_provider: Callable[[], ValidationContext] | None = None,
         prevent_sleep_provider: Callable[[], bool] | None = None,
+        notify_provider: Callable[[], bool] | None = None,
+        notifier: Callable[..., bool] | None = None,
+        taskbar: Any | None = None,
     ) -> None:
         self.store = store
         self.bus = bus
@@ -156,6 +160,12 @@ class JobRunner:
         self._output_dir_provider = output_dir_provider or (lambda: Path.cwd())
         self._validation_context_provider = validation_context_provider
         self._prevent_sleep_provider = prevent_sleep_provider or (lambda: False)
+        self._notify_provider = notify_provider or (lambda: False)
+        self._notifier = notifier or (lambda *_args, **_kwargs: False)
+        # Optional ``taskbar.TaskbarProgress``-shaped object (start/update/finish);
+        # every call is best-effort and must never disturb the render.
+        self._taskbar = taskbar
+        self._taskbar_error = False
 
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._lock = threading.Lock()
@@ -284,6 +294,56 @@ class JobRunner:
             log.warning("preventSleep setting could not be read; continuing without it", exc_info=True)
             return False
 
+    def _notify_enabled(self) -> bool:
+        try:
+            return bool(self._notify_provider())
+        except Exception:  # pragma: no cover - local settings read, stay safe
+            log.warning("notify setting could not be read; continuing without it", exc_info=True)
+            return False
+
+    def _notify_terminal(
+        self, job_id: str, status: str, error: dict[str, Any] | None = None
+    ) -> None:
+        """Best-effort system notification; a failure must never fail the job."""
+        if not self._notify_enabled():
+            return
+        try:
+            job = self.store.get(job_id)
+            title, body, is_error = notify_module.job_message(
+                status,
+                str(job.get("title") or ""),
+                job.get("durationS"),
+                str((error or {}).get("message") or ""),
+            )
+            self._notifier(title, body, error=is_error)
+        except Exception:  # pragma: no cover - notifier is native / best effort
+            log.debug("system notification failed", exc_info=True)
+
+    # -- taskbar progress --------------------------------------------------
+    def _taskbar_start(self) -> None:
+        if self._taskbar is None:
+            return
+        try:
+            self._taskbar.start()
+        except Exception:  # pragma: no cover - shell/COM dependent
+            log.debug("taskbar start failed", exc_info=True)
+
+    def _taskbar_update(self, pct: float | None) -> None:
+        if self._taskbar is None:
+            return
+        try:
+            self._taskbar.update(pct)
+        except Exception:  # pragma: no cover - shell/COM dependent
+            log.debug("taskbar update failed", exc_info=True)
+
+    def _taskbar_finish(self) -> None:
+        if self._taskbar is None:
+            return
+        try:
+            self._taskbar.finish(error=self._taskbar_error)
+        except Exception:  # pragma: no cover - shell/COM dependent
+            log.debug("taskbar finish failed", exc_info=True)
+
     def _assert_runnable(self, spec: dict[str, Any]) -> None:
         if self._validation_context_provider is None:
             return
@@ -320,6 +380,7 @@ class JobRunner:
                 self._run_one(job_id)
             except Exception:  # pragma: no cover - defensive
                 log.exception("job %s crashed the worker", job_id)
+                self._taskbar_error = True
                 try:
                     self.store.finish(
                         job_id,
@@ -334,7 +395,9 @@ class JobRunner:
                     )
                 except JobError:
                     pass
+                self._notify_terminal(job_id, "failed", {"message": "任务执行过程异常"})
             finally:
+                self._taskbar_finish()
                 self._current = None
                 self._process = None
                 if self._sleep_guard is not None:
@@ -347,6 +410,8 @@ class JobRunner:
     def _run_one(self, job_id: str) -> None:
         self._cancel_requested = threading.Event()
         self._current = job_id
+        self._taskbar_error = False
+        self._taskbar_start()
 
         # Record a phase right away so the queue can show "运行中 · 加载/编码"
         # instead of "进度未知" during the long stretch before tela prints a
@@ -461,6 +526,7 @@ class JobRunner:
                     "activityAt": snapshot.get("activityAt"),
                 },
             )
+            self._taskbar_update(pct)
 
         def handle_line(line: str) -> None:
             nonlocal last_pct, last_progress_at, current_phase, last_phase_at
@@ -523,6 +589,7 @@ class JobRunner:
         if cancelled:
             finished = self.store.finish(job_id, "cancelled", exit_code=exit_code)
             self.bus.publish("job.cancelled", {"jobId": job_id, "durationS": finished.get("durationS")})
+            self._notify_terminal(job_id, "cancelled")
             return
 
         if exit_code == 0:
@@ -537,10 +604,12 @@ class JobRunner:
                     "artifacts": artifacts,
                 },
             )
+            self._notify_terminal(job_id, "succeeded")
             return
 
         error = diagnose(exit_code, "\n".join(tail))
         finished = self.store.finish(job_id, "failed", exit_code=exit_code, error=error)
+        self._taskbar_error = True
         self.bus.publish(
             "job.failed",
             {
@@ -550,13 +619,16 @@ class JobRunner:
                 "exitCode": exit_code,
             },
         )
+        self._notify_terminal(job_id, "failed", error)
 
     def _fail(self, job_id: str, error: dict[str, Any]) -> None:
         finished = self.store.finish(job_id, "failed", exit_code=None, error=error)
+        self._taskbar_error = True
         self.bus.publish(
             "job.failed",
             {"jobId": job_id, "error": error, "durationS": finished.get("durationS"), "exitCode": None},
         )
+        self._notify_terminal(job_id, "failed", error)
 
     def _collect_artifacts(self, job: dict[str, Any]) -> list[dict[str, Any]]:
         """Only pick files the job could plausibly have produced."""

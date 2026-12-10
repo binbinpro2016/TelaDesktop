@@ -1,5 +1,5 @@
 import { ChevronDown, FilePlus2, Save, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../../lib/api";
 import type { Spec } from "../../lib/types";
@@ -71,6 +71,24 @@ export function DraftBar({
     },
   });
 
+  // Ctrl+S saves the current draft. The listener lives here (not in App) so it
+  // exists only while the workbench is mounted; `draftId`/`spec`/`title` stay
+  // current without re-binding on every keystroke via a ref.
+  const saveRef = useRef(saveNow.mutate);
+  saveRef.current = saveNow.mutate;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return;
+      // Let the browser/WebView handle nothing here: an unhandled Ctrl+S in a
+      // WebView can open a "save page" dialog, which is never what the user
+      // wants from a desktop workbench.
+      event.preventDefault();
+      saveRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const drafts = draftsQuery.data?.drafts ?? [];
 
   return (
@@ -104,7 +122,7 @@ export function DraftBar({
 
         <span className="spacer" />
 
-        <Tooltip content="保存到当前草稿">
+        <Tooltip content="保存到当前草稿（Ctrl+S）">
           <span>
             <Button
               variant="ghost"

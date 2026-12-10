@@ -55,6 +55,20 @@ export function settingsHash(tab: string): string {
 /** Assets page with the download centre focused (`#/assets/downloads`). */
 export const ASSETS_DOWNLOADS_HASH = "#/assets/downloads";
 
+/**
+ * Ctrl+1 … Ctrl+7 page order. Keep this next to the route parser: the numbers
+ * are a UI affordance for the same destinations, not a second routing table.
+ */
+export const NUMBERED_PAGES: { key: string; label: string; hash: string }[] = [
+  { key: "overview", label: "总览", hash: "#/" },
+  { key: "generate", label: "生成", hash: "#/generate" },
+  { key: "queue", label: "队列", hash: "#/queue" },
+  { key: "library", label: "作品库", hash: "#/library" },
+  { key: "assets", label: "资产", hash: "#/assets" },
+  { key: "tools", label: "工具", hash: "#/soon/tools" },
+  { key: "settings", label: "设置", hash: settingsHash("general") },
+];
+
 /* ------------------------------------------------------------------ */
 /* last visited page (ui.startPage === "last")                        */
 /* ------------------------------------------------------------------ */

@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "./lib/api";
 import { useBootstrap } from "./lib/queries";
-import { lastPageHash, rememberLastPage, useRoute, settingsHash } from "./lib/router";
+import { NUMBERED_PAGES, lastPageHash, rememberLastPage, useRoute, settingsHash } from "./lib/router";
 import { useServerEvents } from "./lib/useEvents";
 import { useUiStore } from "./stores/ui";
 import { toast } from "./stores/toasts";
@@ -76,6 +76,15 @@ export default function App() {
       if ((event.ctrlKey || event.metaKey) && event.key === ",") {
         event.preventDefault();
         navigate(settingsHash("general"));
+        return;
+      }
+      // Ctrl+1 … Ctrl+7 jump between the numbered pages. Digits never collide
+      // with typing in a field, so this does not need a focus guard.
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && /^[1-7]$/.test(event.key)) {
+        const page = NUMBERED_PAGES[Number(event.key) - 1];
+        if (!page) return;
+        event.preventDefault();
+        navigate(page.hash);
         return;
       }
       // F5 refreshes cached server state instead of reloading the WebView. The

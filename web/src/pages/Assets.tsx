@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Boxes, CloudDownload, Copy, FolderOpen, FolderSearch, RefreshCw, TriangleAlert } from "lucide-react";
+import { Boxes, CloudDownload, FolderOpen, FolderSearch, RefreshCw, TriangleAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api, ApiError } from "../lib/api";
 import type { Bootstrap, ModelEntry } from "../lib/types";
@@ -8,6 +8,7 @@ import { toast } from "../stores/toasts";
 import { bytes, dateTime } from "../lib/format";
 import { DEFAULT_MODE } from "../lib/spec";
 import { DownloadCenter } from "../components/assets/DownloadCenter";
+import { CachePanel, ModelActions, ModelImport } from "../components/assets/ModelFiles";
 import {
   Badge,
   Button,
@@ -15,7 +16,6 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
-  CopyButton,
   EmptyState,
   InlineAlert,
   Spinner,
@@ -69,11 +69,6 @@ export function AssetsPage({
       toast.success("扫描完成", `${result.models.count} 个模型文件`);
     },
     onError: (error) => toast.error("扫描失败", error instanceof ApiError ? error.message : String(error)),
-  });
-
-  const reveal = useMutation({
-    mutationFn: (path: string) => api.reveal(path),
-    onError: (error) => toast.error("无法定位文件", error instanceof ApiError ? error.message : String(error)),
   });
 
   const openRoot = useMutation({
@@ -189,6 +184,14 @@ export function AssetsPage({
         />
       )}
 
+      <ModelImport
+        roles={roleKeys}
+        onChanged={(models) => {
+          queryClient.setQueryData(["models"], { models });
+          queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+        }}
+      />
+
       {modelsQuery.isLoading ? (
         <div className="assets-loading">
           <Spinner size={16} /> 正在扫描…
@@ -257,16 +260,15 @@ export function AssetsPage({
                           <span className="muted small">{bytes(item.sizeBytes)}</span>
                           <span className="muted small">{item.modifiedAt ? dateTime(item.modifiedAt) : "—"}</span>
                           <span className="row gap-1">
-                            <CopyButton value={item.path} label="路径" />
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => reveal.mutate(item.path)}
-                              aria-label={`定位 ${item.name}`}
-                              icon={<Copy size={12} />}
-                            >
-                              定位
-                            </Button>
+                            <ModelActions
+                              role={role}
+                              entry={item}
+                              roles={roleKeys}
+                              onChanged={(models) => {
+                                queryClient.setQueryData(["models"], { models });
+                                queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+                              }}
+                            />
                           </span>
                         </div>
                       ))}
@@ -309,6 +311,8 @@ export function AssetsPage({
           </span>
         </CardFooter>
       </Card>
+
+      <CachePanel onNavigate={onNavigate} />
     </div>
   );
 }

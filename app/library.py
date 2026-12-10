@@ -21,7 +21,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .media import probe_asset
 from .util import now_iso
@@ -98,16 +98,33 @@ def _iso_from_epoch(value: float) -> str:
 
 
 class LibraryStore:
-    def __init__(self, root: Path | str, *, sidecar: bool = True) -> None:
+    def __init__(
+        self,
+        root: Path | str,
+        *,
+        sidecar: bool | Callable[[], bool] = True,
+    ) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.db_path = self.root / "index.sqlite3"
         self.thumbs_dir = self.root / "thumbs"
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
-        self.sidecar = sidecar
+        # Settings can flip the sidecar preference at runtime, so accept either
+        # a plain bool (tests, scripts) or a provider the server re-reads.
+        self._sidecar_provider: Callable[[], bool] = (
+            sidecar if callable(sidecar) else (lambda: bool(sidecar))
+        )
         self._lock = threading.RLock()
         with self._db() as conn:
             conn.executescript(_SCHEMA)
+
+    @property
+    def sidecar(self) -> bool:
+        try:
+            return bool(self._sidecar_provider())
+        except Exception:  # pragma: no cover - settings read is in-process
+            log.debug("sidecar preference unreadable; treating it as enabled", exc_info=True)
+            return True
 
     # -- plumbing ------------------------------------------------------
     @contextmanager

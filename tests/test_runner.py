@@ -113,6 +113,9 @@ def _runner(
     extra_args: list[str] | None = None,
     validation_context=None,
     prevent_sleep: bool = False,
+    notify: bool = False,
+    notifier=None,
+    taskbar=None,
 ):
     store = JobStore(tmp_path / "jobs")
     bus = EventBus()
@@ -141,6 +144,9 @@ def _runner(
         output_dir_provider=lambda: out_dir,
         validation_context_provider=(lambda: validation_context) if validation_context is not None else None,
         prevent_sleep_provider=lambda: prevent_sleep,
+        notify_provider=lambda: notify,
+        notifier=notifier,
+        taskbar=taskbar,
     )
     _LIVE_RUNNERS.append(runner)
     return runner, store, events, out_dir
@@ -429,3 +435,139 @@ def test_hud_frames_drive_progress_without_flooding_the_log(tmp_path: Path, fake
     # ANSI sequences and animated block frames never reach run.log.
     assert "\x1b" not in log
     assert "▀" not in log
+
+
+# -- system notification / taskbar (A6) -----------------------------------
+
+
+class _FakeTaskbar:
+    def __init__(self) -> None:
+        self.started = 0
+        self.values: list[float | None] = []
+        self.finished: list[bool] = []
+
+    def start(self) -> None:
+        self.started += 1
+
+    def update(self, pct: float | None) -> None:
+        self.values.append(pct)
+
+    def finish(self, *, error: bool = False) -> None:
+        self.finished.append(error)
+
+
+def test_notification_fires_once_when_a_job_succeeds(tmp_path: Path, fake_engine: Path) -> None:
+    sent: list[tuple[str, str, bool]] = []
+    runner, store, events, _out = _runner(
+        tmp_path,
+        fake_engine,
+        notify=True,
+        notifier=lambda title, body, error=False: sent.append((title, body, error)) or True,
+    )
+    job = runner.submit(_spec(tmp_path), title="夜景", extra_args=["--name", "out.mp4"])
+    _wait(store, job["id"])
+    _wait_event(events, "job.finished")
+
+    deadline = time.time() + 5
+    while time.time() < deadline and not sent:
+        time.sleep(0.01)
+    assert len(sent) == 1, sent
+    title, body, is_error = sent[0]
+    assert title == "渲染完成"
+    assert "夜景" in body
+    assert is_error is False
+
+
+def test_notification_reports_the_failure_reason(tmp_path: Path, fake_engine: Path) -> None:
+    sent: list[tuple[str, str, bool]] = []
+    runner, store, events, _out = _runner(
+        tmp_path,
+        fake_engine,
+        notify=True,
+        notifier=lambda title, body, error=False: sent.append((title, body, error)) or True,
+    )
+    job = runner.submit(_spec(tmp_path), title="炸了", extra_args=["--fail"])
+    _wait(store, job["id"])
+    _wait_event(events, "job.failed")
+
+    deadline = time.time() + 5
+    while time.time() < deadline and not sent:
+        time.sleep(0.01)
+    assert len(sent) == 1, sent
+    title, body, is_error = sent[0]
+    assert title == "渲染失败"
+    assert is_error is True
+
+
+def test_notification_is_off_by_default(tmp_path: Path, fake_engine: Path) -> None:
+    sent: list[tuple[str, str, bool]] = []
+    runner, store, events, _out = _runner(
+        tmp_path,
+        fake_engine,
+        notifier=lambda title, body, error=False: sent.append((title, body, error)) or True,
+    )
+    job = runner.submit(_spec(tmp_path), title="quiet")
+    _wait(store, job["id"])
+    _wait_event(events, "job.finished")
+    time.sleep(0.1)
+    assert sent == []
+
+
+def test_a_failing_notifier_does_not_fail_the_job(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, events, _out = _runner(
+        tmp_path,
+        fake_engine,
+        notify=True,
+        notifier=lambda *args, **kwargs: (_ for _ in ()).throw(OSError("no shell")),
+    )
+    job = runner.submit(_spec(tmp_path), title="ok")
+    done = _wait(store, job["id"])
+    assert done["status"] == "succeeded"
+    _wait_event(events, "job.finished")
+
+
+def test_taskbar_tracks_progress_and_clears_on_success(tmp_path: Path, fake_engine: Path) -> None:
+    bar = _FakeTaskbar()
+    runner, store, events, _out = _runner(tmp_path, fake_engine, taskbar=bar)
+    job = runner.submit(_spec(tmp_path), title="bar", extra_args=["--name", "out.mp4"])
+    _wait(store, job["id"])
+    _wait_event(events, "job.finished")
+
+    deadline = time.time() + 5
+    while time.time() < deadline and not bar.finished:
+        time.sleep(0.01)
+    assert bar.started == 1
+    assert bar.finished == [False]
+    # The engine prints step 1/4 … 4/4, so the bar saw real percentages.
+    assert any(value is not None for value in bar.values), bar.values
+
+
+def test_taskbar_marks_a_failed_job_red(tmp_path: Path, fake_engine: Path) -> None:
+    bar = _FakeTaskbar()
+    runner, store, events, _out = _runner(tmp_path, fake_engine, taskbar=bar)
+    job = runner.submit(_spec(tmp_path), title="bar", extra_args=["--fail"])
+    _wait(store, job["id"])
+    _wait_event(events, "job.failed")
+
+    deadline = time.time() + 5
+    while time.time() < deadline and not bar.finished:
+        time.sleep(0.01)
+    assert bar.finished == [True]
+
+
+def test_taskbar_failure_is_swallowed(tmp_path: Path, fake_engine: Path) -> None:
+    class _Broken:
+        def start(self) -> None:
+            raise OSError("no taskbar")
+
+        def update(self, _pct) -> None:
+            raise OSError("no taskbar")
+
+        def finish(self, *, error: bool = False) -> None:
+            raise OSError("no taskbar")
+
+    runner, store, events, _out = _runner(tmp_path, fake_engine, taskbar=_Broken())
+    job = runner.submit(_spec(tmp_path), title="ok")
+    done = _wait(store, job["id"])
+    assert done["status"] == "succeeded"
+    _wait_event(events, "job.finished")

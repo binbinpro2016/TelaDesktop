@@ -216,6 +216,11 @@ k·stepFrames/24 .. (k·stepFrames+windowFrames)/24 秒`），所以界面上的
 | POST | `/api/models/downloads/{id}/pause` | 暂停（保留 `.part` 以便续传） |
 | POST | `/api/models/downloads/{id}/cancel` | 取消（删除 `.part`） |
 | POST | `/api/models/downloads/cancel-all` | 取消全部进行中 / 排队的下载 |
+| POST | `/api/models/import` | 导入模型文件 `{ role, paths: string[] }`：复制进主模型根的角色目录；`.safetensors` 先校验 8 字节头 + JSON 头，损坏/截断报 `MODEL_FILE_INVALID`；目录源递归展开；同名整批拒绝（`MODEL_EXISTS`）。返回 `{ import, models }`（`models` 是导入后的新扫描） |
+| POST | `/api/models/delete` | 删除到回收站 `{ path }`：只接受主模型根内的模型文件；只读根返回 `403 MODEL_READ_ONLY`，根外返回 `404 MODEL_FILE_NOT_FOUND`。返回 `{ deleted, models }` |
+| POST | `/api/models/move` | 同根移动 `{ path, role }`：目标已存在 `409 MODEL_EXISTS`，同路径 `MODEL_SAME_PATH`。返回 `{ moved, models }` |
+| GET | `/api/cache` | 缓存占用 `{ cache: {path, exists, files, bytes, modifiedAt}, disks: {cache, models, output}, protected }` |
+| POST | `/api/cache/clean` | 把 `TELA_CACHE` 整个移入回收站并重建空目录；缓存路径是盘根 / 无父目录 / reparse point，或包含数据根、模型根、输出目录时拒绝（`400 CACHE_UNSAFE`）。返回 `{ clean: {path, files, bytes, freedBytes}, cache }` |
 | GET | `/api/specs` | 草稿列表 |
 | GET | `/api/specs/{id}` | 读取草稿 |
 | PUT | `/api/specs/{id}` | 归一化后保存草稿：`{ spec, title }` |
