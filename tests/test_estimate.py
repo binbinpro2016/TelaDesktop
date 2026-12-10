@@ -55,6 +55,31 @@ def test_estimate_survives_garbage() -> None:
     assert result["seconds"] > 0
 
 
+def test_unsupported_gpu_downgrades_the_level() -> None:
+    """A 2070 SUPER has the VRAM but not the architecture (issue #1, P2).
+
+    Grading on memory alone reported ``ok`` on an sm_75 card, which reads as
+    "almost enough" instead of "cannot run at all".
+    """
+    roomy = estimate_job(_spec(), vram_limit_mb=8192)
+    assert roomy["level"] == "ok"
+
+    blocked = estimate_job(_spec(), vram_limit_mb=8192, gpu_supported=False)
+    assert blocked["level"] == "block"
+    assert any("架构" in note for note in blocked["notes"])
+    # The numbers are still reported: they stay useful for comparison.
+    assert blocked["vramPeakMb"] == roomy["vramPeakMb"]
+    assert blocked["seconds"] == roomy["seconds"]
+
+
+def test_supported_gpu_keeps_the_memory_grade() -> None:
+    """``gpu_supported=True``/``None`` must not change the existing behaviour."""
+    for supported in (True, None):
+        result = estimate_job(_spec(), vram_limit_mb=4096, gpu_supported=supported)
+        assert result["level"] in {"tight", "block"}
+        assert not any("架构" in note for note in result["notes"])
+
+
 def test_format_seconds() -> None:
     assert format_seconds(9) == "9s"
     assert format_seconds(204) == "3m24s"

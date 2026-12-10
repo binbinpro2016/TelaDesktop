@@ -45,6 +45,28 @@ def fake_hardware() -> dict:
     }
 
 
+def unsupported_hardware() -> dict:
+    """The issue #1 machine: RTX 2070 SUPER, sm_75, plenty of VRAM."""
+    data = fake_hardware()
+    data["gpu"].update(
+        {
+            "name": "NVIDIA GeForce RTX 2070 SUPER",
+            "memoryMb": 8192,
+            "computeCap": 7.5,
+            "smArch": "sm_75",
+        }
+    )
+    data["driverCudaCeiling"] = "13.1"
+    data["readiness"] = {
+        "supported": False,
+        "level": "block",
+        "title": "当前硬件不在 tela 支持范围",
+        "detail": "计算能力 7.5 不在支持范围（sm_86 / sm_89 / sm_120 / sm_121）。",
+        "reasons": ["计算能力 7.5 不在支持范围（sm_86 / sm_89 / sm_120 / sm_121）"],
+    }
+    return data
+
+
 @pytest.fixture()
 def app_env(tmp_path: Path, monkeypatch, fake_probe):
     monkeypatch.setenv("TELA_DATA_DIR", str(tmp_path / "data"))
@@ -66,6 +88,30 @@ def app_env(tmp_path: Path, monkeypatch, fake_probe):
     )
     app = create_app(ctx)
     with TestClient(app) as client:
+        yield client, ctx, tmp_path
+
+
+@pytest.fixture()
+def blocked_env(tmp_path: Path, monkeypatch, fake_probe):
+    """Same app on the issue #1 machine: sm_75 with enough VRAM."""
+    monkeypatch.setenv("TELA_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(server_module, "collect_hardware", unsupported_hardware)
+
+    settings = SettingsStore(tmp_path / "config" / "settings.json")
+    engine = EngineManager(root=tmp_path / "engines" / "tela")
+    bus = EventBus()
+    service = EngineService(engine, bus)
+    ctx = AppContext(
+        settings=settings,
+        engine=engine,
+        bus=bus,
+        service=service,
+        token=TOKEN,
+        port=8793,
+        jobs_root=tmp_path / "data" / "jobs",
+        library_root=tmp_path / "data" / "library",
+    )
+    with TestClient(create_app(ctx)) as client:
         yield client, ctx, tmp_path
 
 
@@ -286,6 +332,49 @@ def test_engine_install_rejects_symlink_zip(app_env) -> None:
     assert state["state"] == "failed"
     assert state["error"]["code"] == "ENGINE_EXTRACT_FAILED"
     assert not (tmp_path / "escape.txt").exists()
+
+
+def test_engine_install_refused_on_unsupported_gpu(blocked_env) -> None:
+    """Issue #1 (P1): an sm_75 card must not be sent a ~600 MB download.
+
+    Nothing is started, so the install state stays ``idle`` and no zip is
+    fetched — the refusal happens before the pipeline picks a source.
+    """
+    client, _ctx, tmp_path = blocked_env
+    client.get("/")
+
+    response = client.post("/api/engine/install", json={"version": "1.0.0"})
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["code"] == "ENGINE_GPU_UNSUPPORTED"
+    assert "支持范围" in error["message"]
+    assert "sm_75" in error["detail"] or "7.5" in error["detail"]
+
+    # Importing a local zip is refused too: the machine cannot render either way.
+    zip_path = make_engine_zip(tmp_path / "tela-1.0.0.zip", "1.0.0")
+    zipped = client.post("/api/engine/install", json={"zipPath": str(zip_path)})
+    assert zipped.status_code == 400
+    assert zipped.json()["error"]["code"] == "ENGINE_GPU_UNSUPPORTED"
+
+    assert client.get("/api/engine").json()["install"]["state"] == "idle"
+    versions = tmp_path / "engines" / "tela" / "versions"
+    assert not versions.exists() or list(versions.iterdir()) == []
+
+
+def test_validate_does_not_report_ok_on_unsupported_gpu(blocked_env) -> None:
+    """Issue #1 (P2): the estimate chip must not read green on a dead GPU."""
+    client, _ctx, _tmp = blocked_env
+    client.get("/")
+
+    body = client.post("/api/validate", json={"spec": {"mode": "t2v"}}).json()
+    estimate = body["estimate"]
+    assert estimate["level"] == "block"
+    assert any("架构" in note for note in estimate["notes"])
+    # The numbers survive, so the UI can still show "≈ 4.5 GB".
+    assert estimate["vramPeakMb"] > 0
+
+    # The block also comes from the rule layer, not just the chip.
+    assert any(issue["code"] == "V01_GPU_ARCH" for issue in body["issues"])
 
 
 def test_verify_accepts_empty_payload(app_env) -> None:

@@ -34,7 +34,20 @@ def _int(value: Any, default: int) -> int:
     return number if number > 0 else default
 
 
-def estimate_job(spec: dict[str, Any], *, vram_limit_mb: int | None = None) -> dict[str, Any]:
+def estimate_job(
+    spec: dict[str, Any],
+    *,
+    vram_limit_mb: int | None = None,
+    gpu_supported: bool | None = None,
+) -> dict[str, Any]:
+    """Rough VRAM / wall-clock estimate.
+
+    ``gpu_supported=False`` means the detected GPU is outside the supported
+    architecture list. Memory alone then says nothing useful — a 2070 SUPER has
+    enough VRAM for the default spec, so grading on the limit alone would report
+    a green ``ok`` on a machine that can never render. The estimate is reported
+    but its level is downgraded so the UI cannot read as "nearly there".
+    """
     out = spec.get("output") or {}
     sampling = spec.get("sampling") or {}
     quant = spec.get("quant") or {}
@@ -81,6 +94,11 @@ def estimate_job(spec: dict[str, Any], *, vram_limit_mb: int | None = None) -> d
     if vram_limit_mb and vram_limit_mb > 0:
         ratio = vram_gb / (vram_limit_mb / 1024)
         level = "block" if ratio > 1 else ("tight" if ratio > 0.85 else "ok")
+    if gpu_supported is False:
+        # Architecture beats memory: an unsupported GPU cannot run regardless of
+        # how much VRAM it has, so never let the memory grade stand alone.
+        level = "block"
+        notes.append("当前 GPU 架构不在 tela 支持范围，显存估算仅供参考，无法出片")
 
     return {
         "vramPeakMb": int(math.ceil(vram_gb * 1024)),

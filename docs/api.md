@@ -51,7 +51,7 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 | 404 | `ENGINE_NOT_FOUND`、`ENGINE_NO_BACKUP`、`ENGINE_ZIP_MISSING`、`DRAFT_NOT_FOUND`、`JOB_NOT_FOUND`、`LIBRARY_NOT_FOUND`、`PRESET_NOT_FOUND`、`QUEUE_EMPTY` |
 | 502 | `ENGINE_OFFLINE`、`ENGINE_RATE_LIMIT`、`ENGINE_DOWNLOAD_FAILED`、`ENGINE_UPDATE_FAILED`、`ENGINE_ASSET_MISSING`、`ENGINE_SMOKE_FAILED`、`DOCTOR_PARSE_FAILED` |
 | 422 | `VALIDATION`（请求体不合法） |
-| 400 | 其他业务错误，含 `ENGINE_LINKED`、`ENGINE_IN_USE`、`ENGINE_HASH_MISMATCH` |
+| 400 | 其他业务错误，含 `ENGINE_LINKED`、`ENGINE_IN_USE`、`ENGINE_HASH_MISMATCH`、`ENGINE_GPU_UNSUPPORTED` |
 
 业务错误之外还有 `HTTP_ERROR`（框架级 4xx/5xx 包装）、`CSRF_ORIGIN`、`AUTH_REQUIRED`、
 `INTERNAL`（未捕获异常，HTTP 500）。
@@ -148,6 +148,9 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
   `409 ENGINE_BUSY`，避免切换引擎打断渲染。
 - 外部链接引擎（`--engine-dir` / `TELA_ENGINE_DIR`）标记 `source=linked`，只读；
   安装与删除返回 `ENGINE_LINKED`。
+- **硬件不支持时不安装**：`readiness.level == "block"`（例如 sm_75 的 RTX 20 系）时，
+  `install` 在选源之前就返回 `400 ENGINE_GPU_UNSUPPORTED`，`detail` 里带上判定原因；
+  `{ zipPath }` 的本地导入同样被拒绝。`check` 不受影响（只读的 GitHub 调用）。
 - 安装是后台线程 + SSE 推送，HTTP 请求立即返回 `{ install }`。
 
 ---
@@ -208,7 +211,12 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 会在界面上给出「仍会随命令提交」的提示。
 
 `issues` 每条包含 `level`（`block` / `warn` / `info`）、`rule`、`message`、定位字段与
-可选的 `fix`（一键修复）。
+可选的 `fix`（一键修复）。**没有 `field` 就没有定位按钮**——例如 `V01_GPU_ARCH`：工作台没有
+GPU 控件，它只给 `fix.route` 跳到 `#/settings/diagnostics`。
+
+`estimate` 的 `level`（`ok` / `tight` / `block`）只按显存上限分级，但**硬件不支持时一律降为
+`block`** 并追加一条说明性 `note`：sm_75 这类显卡显存够也不会报 `ok`，否则界面会读成
+「差一点就能跑」。
 
 `POST /api/validate` 额外返回 `downloads`（清单计划，M3）：`modelIds` 是当前 spec 需要的模型
 （每角色取一个候选，已选 checkpoint 视为满足），`missing` / `missingRequired` 列出磁盘上还没有的文件

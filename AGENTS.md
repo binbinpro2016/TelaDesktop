@@ -8,7 +8,7 @@
 4. `design.md` —— 架构、数据布局、引擎安装算法与 M0–M6 里程碑（约 112 KB，建议用 `grep` + 分段 `read`）。
 5. `features.md` —— 产品功能清单与 MVP 边界。
 
-当前仓库处于 **M0–M4 已交付**，版本 **`0.4.0`**。各里程碑的一行摘要见 §1，逐条交付记录与历史验证日志见 `docs/history.md`。**仍未验证**：不支持硬件的启动阻断（本机只有 RTX 5090）。
+当前仓库处于 **M0–M4 已交付**，版本 **`0.4.1`**。各里程碑的一行摘要见 §1，逐条交付记录与历史验证日志见 `docs/history.md`。**仍未在真实硬件上验证**：不支持硬件的启动阻断（本机只有 RTX 5090）；其 ① 阻断 / ② 支持范围解释 / 引擎安装拦截 / 显存预估降级均已有自动化测试覆盖。
 
 ---
 
@@ -17,7 +17,7 @@
 > 逐条交付记录、历史验证日志与每次构建的细节已归档到 `docs/history.md`。
 > 这里只保留「现在是怎样」和必须遵守的约束。
 
-- 应用版本：`0.4.0`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
+- 应用版本：`0.4.1`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
 - 已完成（M0–M4；逐条细节见 `docs/history.md`）：
   - **M0 外壳**：WebView2 桌面壳（失败降级到浏览器）、FastAPI 本地 API（会话 Cookie / Origin 白名单 / CSP / 单实例 / 日志 / SSE）、GPU 与 `tela doctor --json` 检测、设置与诊断包、PyInstaller onedir + NSIS 安装包。
   - **M1 建模与运行**：Spec 归一化与硬约束校验、`#/generate` 工作台（素材槽 / 六段式提示词 / 参数 / 校验 / 命令预览 / 草稿）、串行 JobRunner（子进程 + Job Object + 取消兜底）、`#/queue` 队列与失败诊断、`#/library` 作品库索引与一键复现。
@@ -25,11 +25,11 @@
   - **M3 下载中心**：清单驱动的模型下载（Range 续传 / 并发 2 / 暂停 / 镜像切换）、ComfyUI 目录只读复用、模型文件导入 / 删除（回收站）/ 移动 / 缓存清理。
   - **M4 模式与批量**：输出文件名模板（规则 29）、批量矩阵（seed × 步数 × 采样器 × 尺寸 × CFG，上限 50）、逐 job 失败策略、队列导入导出、配方库与 5 个内置示例、`#/presets` 页、按模式的空素材引导。
   - 仍未做：`tela serve` 控制台（`#/soon/serve`）、专业工具页（RefMod / 故事板 / 局部重绘，`#/soon/tools`）、模型离线 zip 导入。
-- 验证状态（最近一次，`0.4.0`）：`pytest` **585 passed**、`tsc --noEmit` 通过、`pnpm build` 通过、`build.ps1 -SkipWeb` 打包 + 冒烟通过；产物 FileVersion/ProductVersion 与 headless `/api/bootstrap`、`/api/health` 都是 `0.4.0`。沙箱里怎么跑见 §8。
-- 产物（最近一次打包：2026-12-10，**0.4.0**；`-SkipWeb`，未内置引擎）：
+- 验证状态（最近一次，`0.4.1`）：`pytest` **591 passed**、`tsc --noEmit` 通过、`pnpm build` 通过（`index-CFoaXHnA.js` 554.79 kB / `index-D1xmHgWc.css` 72.26 kB）、`build.ps1 -SkipWeb` 打包 + 冒烟通过；产物 FileVersion/ProductVersion 与 headless `/api/bootstrap`、`/api/health` 都是 `0.4.1`。沙箱里怎么跑见 §8。
+- 产物（最近一次打包：2026-12-10，**0.4.1**；`-SkipWeb`，未内置引擎）：
   - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版（44.8 MB）。
-  - `dist\TelaDesktop-Setup-0.4.0.exe` —— NSIS 安装包（21.4 MB）。
-  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.4.0.exe` —— 工作区外的发布副本。
+  - `dist\TelaDesktop-Setup-0.4.1.exe` —— NSIS 安装包（21.4 MB）。
+  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.4.1.exe` —— 工作区外的发布副本。
 - **当前目录是 git 仓库。** 不要重写历史，也不要在未确认的情况下执行破坏性 git 命令。
 - `dist\`、`build\`、`web\dist\`、`.devdata\`、`web\node_modules\` 都是生成物，已在 `.gitignore` 中；不要手改这些目录里的内容。源码改动后需要重新构建。
 
@@ -376,7 +376,7 @@ $env:PYTHONPATH=".tmp"; python -m pytest -q -p aclfix --basetemp .tmp\pt
 - **`pnpm build` 在沙箱里跑不了**：Vite/esbuild 要 spawn 子进程并捕获管道，直接 `spawn EPERM`（`--configLoader runner` 也走 `exec`）。这是沙箱边界不是代码问题，需要完整权限环境。
 - 不需要 GPU、真实 600 MB 引擎或网络。
 - `tests/conftest.py` 用 `make_engine_zip()` 生成带假 `tela.exe` 的 release 结构；monkeypatch `run_capture`，让 `--version` 读取假 exe 里的版本标记。
-- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、29 条校验规则、Spec/模型/校验/命令 API；M1-B 另含草稿存储（id 校验、体积上限、损坏容忍、往返）、媒体探测（PNG/JPEG/GIF/BMP 头解析、缺失/未知类型）、预览白名单（允许根、原生选择记忆、跨根拒绝、草稿引用回灌）、草稿与媒体 API；M1-C 另含进度解析（step/frame/百分比、不伪造、不越界）、失败诊断（9 类映射 + 未知回退 + 取消退出码）、任务存储（快照/日志序号/分页/恢复/索引重建/同秒排序/并发读写不 404/UTC 耗时）、JobRunner（成功/OOM/参数错/取消/排队取消/串行/缺引擎/重试/阻断/事件/关闭清理）、jobs API（形状/鉴权/校验 400/取消 409/重试新 id）；M1-D 另含作品库存储（增量扫描/幂等/隐藏文件跳过/缺失清理/收藏标签/搜索/删除语义/旁车/spec 往返/路径白名单）、files API（Range 206、缩略图缓存命中、非图片 415、越权 403）、library API（列表/详情/收藏/删除/spec 归一化与 409）；M2 另含显存/耗时预估（帧数/步数/分辨率/精度的单调性与上限分级、畸形输入回退）、批量 seed（序列/上限夹取/阻断整批拒绝/缺少 spec）、引擎互斥（运行中 409、结束后放行）；M4 另含模板替换与文件名安全校验、批量矩阵展开（seed-major 顺序 / 轴夹取 / 独立深拷贝 / 上限与非法轴两种错误码）、队列导入导出（schema 校验 / 往返 / 跳过坏 spec）、配方库（内置只读 / 损坏容忍 / 归一化落盘）、逐 job 失败策略（stop 取消同批 / 不误伤手动任务 / 已取消的任务不启动引擎）。
+- 当前覆盖：安装/升级/单备份回滚/删除保护/外部只读、zip 路径穿越与符号链接、设置深合并、API 鉴权、bootstrap 形状、诊断 zip、SPA 托管、SSE 重放、缓存复用、失败保留缓存、移动锁重试；M1-A 另含 Spec 归一化/恶意输入防护、模型扫描、命令构建与预览、29 条校验规则、Spec/模型/校验/命令 API；M1-B 另含草稿存储（id 校验、体积上限、损坏容忍、往返）、媒体探测（PNG/JPEG/GIF/BMP 头解析、缺失/未知类型）、预览白名单（允许根、原生选择记忆、跨根拒绝、草稿引用回灌）、草稿与媒体 API；M1-C 另含进度解析（step/frame/百分比、不伪造、不越界）、失败诊断（9 类映射 + 未知回退 + 取消退出码）、任务存储（快照/日志序号/分页/恢复/索引重建/同秒排序/并发读写不 404/UTC 耗时）、JobRunner（成功/OOM/参数错/取消/排队取消/串行/缺引擎/重试/阻断/事件/关闭清理）、jobs API（形状/鉴权/校验 400/取消 409/重试新 id）；M1-D 另含作品库存储（增量扫描/幂等/隐藏文件跳过/缺失清理/收藏标签/搜索/删除语义/旁车/spec 往返/路径白名单）、files API（Range 206、缩略图缓存命中、非图片 415、越权 403）、library API（列表/详情/收藏/删除/spec 归一化与 409）；M2 另含显存/耗时预估（帧数/步数/分辨率/精度的单调性与上限分级、畸形输入回退）、批量 seed（序列/上限夹取/阻断整批拒绝/缺少 spec）、引擎互斥（运行中 409、结束后放行）；M4 另含模板替换与文件名安全校验、批量矩阵展开（seed-major 顺序 / 轴夹取 / 独立深拷贝 / 上限与非法轴两种错误码）、队列导入导出（schema 校验 / 往返 / 跳过坏 spec）、配方库（内置只读 / 损坏容忍 / 归一化落盘）、逐 job 失败策略（stop 取消同批 / 不误伤手动任务 / 已取消的任务不启动引擎）、不支持硬件（issue #1：`V01`/`V02`/`V26` 不带 `field`、`estimate` 降级为 `block`、`/api/engine/install` 的 release 与 zip 两条路径都 400 `ENGINE_GPU_UNSUPPORTED` 且 install 状态仍为 `idle`、`/api/validate` 在 block 机器上不报 `ok`）。
 
 改引擎安装逻辑时，至少补：
 
@@ -422,7 +422,8 @@ pnpm build
 - 暂停 / 取消直接由 worker 线程在每次 read 后检查；dispatch 层（`_maybe_kill_unaware`）只在「该 worker 还没写过任何字节」时才用 `PyThreadState_SetAsyncExc` 强杀，写过的部分必须让 worker 自己收尾，否则重新续传可能拼在撕裂的 `.part` 上。
 - **清单计划（`app/modelplan.py`）是启发式的**：每角色只要求一个候选（INT4 优先于 NVFP4、W4A8 优先于 NVFP4-AWQ），用户已选 checkpoint 视为满足扩散角色，音频 VAE 只在 spec 要音频时才要求；`fixedName` 条目只要引擎硬编码文件名之一存在就算满足。它只用来生成「去下载」入口，**不参与** `V22_*` 的阻断判定——那里仍以 `ModelCatalog` + `doctor` 为准。
 - 阻止休眠与记住上次页面已实现（均默认关闭）：前者用 `SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED)`，只挡住系统睡眠、不挡显示器熄灭；后者把页面级 hash 存 `localStorage["tela.lastPage"]`，不带任务/作品 id。
-- **真实出片已验证（tela 0.4.27 + `F:\Workspace\tela-models`）**：t2v / 320×320 / 73 帧 / euler 4 步 / `--quant dit=w4a8` 通过真实 AppContext + JobRunner 顺利出片（H.264 / yuv420p / 24fps / 3.04s），产物入库、一键复现、导出 `.ps1` 在应用外独立执行也全部通过。脚本见 `.tmp/real-e2e/real_render.py`、`verify_followup.py`（生成物，不入库）。§12-2（不支持硬件的启动阻断）仍因只有 RTX 5090 无法验证。
+- **真实出片已验证（tela 0.4.27 + `F:\Workspace\tela-models`）**：t2v / 320×320 / 73 帧 / euler 4 步 / `--quant dit=w4a8` 通过真实 AppContext + JobRunner 顺利出片（H.264 / yuv420p / 24fps / 3.04s），产物入库、一键复现、导出 `.ps1` 在应用外独立执行也全部通过。脚本见 `.tmp/real-e2e/real_render.py`、`verify_followup.py`（生成物，不入库）。§12-2（不支持硬件的启动阻断）仍因只有 RTX 5090 无法验证；其 ① 阻断 / ② 支持范围解释 / 引擎安装拦截 / 显存预估降级已由 `tests/test_validate.py`、`tests/test_server.py`、`tests/test_estimate.py` 覆盖。
+- **不支持 GPU 的三道闸门要一起改**（issue #1）：① `app/server.py` 的 `_assert_gpu_supported()` 在 `/api/engine/install` 里先于选源拒绝（`ENGINE_GPU_UNSUPPORTED` → 400），`_status_for()` 里有显式分支；② `estimate_job(..., gpu_supported=)` 在 `readiness.level == "block"` 时把 `level` 降为 `block` 并追加「架构不在支持范围」的 note，避免显存够用就报绿色 `ok`；③ `V01_GPU_ARCH` **不带 `field`**——工作台没有 GPU 控件，指向 `engine.version` 会让「定位字段」查一个不存在的选择器，只保留 `openSettings` 的 route。前端 `EngineSettings.tsx` 用 `bootstrap.hardware.readiness.supported` 禁用「一键安装 / 导入 zip / 更新」，`Onboarding.tsx` 在引擎步骤给 danger 提示。三者共用同一个 readiness 判定，不要各写一套。
 - 真实 tela 进度已校准：管道（非 TTY）下 `--preview auto` 不输出任何进度，`--preview on` 输出 ANSI HUD 的 `step n/m`。runner 现在强制 `--preview on`（仅当引擎能力含该 flag），并负责剥控制码、按 `\r` 切行、丢弃 HUD 帧。`done n/m` 完成行**刻意不解析**：它按「分窗口」计数，不是最终进度。
 - 真实渲染里 step 计数来得晚：一次 73 帧 / 4 步的作业约 18 s，前 ~14 s 全在编码提示词与加载权重，**只有阶段可显示**。不要为了「有百分比」去伪造编码进度。
 - `tela doctor --json` 的 `models.dir` 可能与应用注入的 `TELA_MODELS` 不同（真机扫到了 ComfyUI 目录）。判断模型是否就绪一律以 `ModelCatalog` 扫描注入根的结果为准；doctor 的模型行只作补充展示。

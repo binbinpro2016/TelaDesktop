@@ -213,7 +213,7 @@ def _error_payload(code: str, message: str, detail: str = "", actions: list[dict
 def _status_for(code: str) -> int:
     if code in {"ENGINE_BUSY", "JOB_NOT_CANCELLABLE", "JOB_ALREADY_RUNNING", "JOB_ACTIVE", "LIBRARY_NO_SPEC"}:
         return 409
-    if code in {"MODEL_IDS_EMPTY", "JOB_BATCH_TOO_LARGE", "JOB_BATCH_INVALID"}:
+    if code in {"MODEL_IDS_EMPTY", "JOB_BATCH_TOO_LARGE", "JOB_BATCH_INVALID", "ENGINE_GPU_UNSUPPORTED"}:
         return 400
     if code in {"MODEL_EXISTS"}:
         return 409
@@ -982,6 +982,11 @@ def create_app(ctx: AppContext) -> FastAPI:
         _assert_no_running_job(ctx)
         if ctx.external_engine or not ctx.engine.public_state().get("installable", True):
             raise EngineError("ENGINE_LINKED", "当前为外部引擎，无法安装或更新")
+        # An unsupported GPU cannot render whatever we install, so refuse before
+        # spending a ~600 MB download on it. Importing a local zip is also
+        # refused: the point of the gate is "this machine cannot run tela", and
+        # letting the import through would only move the failure later.
+        _assert_gpu_supported(ctx, "安装引擎")
         if payload.zipPath:
             zip_path = Path(payload.zipPath).expanduser()
             state = ctx.service.start_zip(str(zip_path), payload.expectedVersion)
@@ -1079,7 +1084,11 @@ def create_app(ctx: AppContext) -> FastAPI:
             "spec": spec,
             "issues": issues,
             "summary": summarize(issues),
-            "estimate": estimate_job(spec, vram_limit_mb=_vram_limit_mb(ctx)),
+            "estimate": estimate_job(
+                spec,
+                vram_limit_mb=_vram_limit_mb(ctx),
+                gpu_supported=_gpu_supported(ctx),
+            ),
             "downloads": context.downloads,
             # Windowed-render geometry, so the per-window prompt editor can show
             # the same window count and time spans the engine will plan.
@@ -1810,6 +1819,39 @@ def _build_diagnostics(ctx: AppContext, options: DiagnosticsPayload) -> Path:
                 except OSError:
                     pass
     return target
+
+
+def _gpu_supported(ctx: AppContext) -> bool | None:
+    """Hardware readiness gate, shared by the estimate and the engine installer.
+
+    ``None`` means "could not tell" (hardware probing is best effort); callers
+    must then behave as before rather than inventing a verdict.
+    """
+    try:
+        state = ctx.hardware.get()
+    except Exception:  # pragma: no cover - hardware probing is best effort
+        return None
+    readiness = (state or {}).get("readiness") or {}
+    if not readiness:
+        return None
+    level = str(readiness.get("level") or "")
+    if not level:
+        return None
+    return level != "block"
+
+
+def _assert_gpu_supported(ctx: AppContext, action: str) -> None:
+    """Refuse work that can never succeed on this machine's GPU."""
+    if _gpu_supported(ctx) is not False:
+        return
+    state = ctx.hardware.get()
+    readiness = (state or {}).get("readiness") or {}
+    reasons = "；".join(readiness.get("reasons") or []) or str(readiness.get("detail") or "")
+    raise EngineError(
+        "ENGINE_GPU_UNSUPPORTED",
+        f"当前 GPU 不在 tela 支持范围，无法{action}",
+        reasons or "仅支持 RTX 30/40/50（sm_86 / sm_89 / sm_120 / sm_121）。",
+    )
 
 
 def _vram_limit_mb(ctx: AppContext) -> int | None:

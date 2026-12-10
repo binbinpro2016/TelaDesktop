@@ -129,9 +129,14 @@ export function Onboarding({
                   安装包内置构建时的最新稳定版。可在设置中检查更新；更新时旧版本会保留为备份，支持一键回滚。
                 </InlineAlert>
               </>
-            ) : (
+            ) : bootstrap.hardware.readiness.supported ? (
               <InlineAlert tone="warn" title="可以继续完成向导">
                 引擎缺失不影响路径设置与诊断。进入主界面后可在 设置 → 引擎 安装。
+              </InlineAlert>
+            ) : (
+              <InlineAlert tone="danger" title="当前硬件不支持 tela，安装引擎也无法出片">
+                {bootstrap.hardware.readiness.reasons[0] || bootstrap.hardware.readiness.detail} 设置 → 引擎 的下载与导入已停用；
+                更换到 RTX 30/40/50 后可重新安装。
               </InlineAlert>
             )}
           </div>

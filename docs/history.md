@@ -1,6 +1,7 @@
 # 历史归档 · 交付与验证记录
 
-> 本文件是 `AGENTS.md` §1「当前状态」在 **2026-12-10**（应用 `0.4.0`）的完整归档。
+> 本文件是 `AGENTS.md` §1「当前状态」的完整归档。§1 是 **0.4.1** 的增量，
+> §2 是 **2026-12-10（应用 `0.4.0`）** 的完整快照（原文照录，未做删改）。
 > AGENTS.md 只回答「现在是怎样」；这里回答「怎么变成现在这样」——逐条记录每次交付、
 > 验证与踩过的坑。**原文照录，未做删改**，仅供追溯，不要把它当作当前状态的依据；
 > 现状以 `AGENTS.md` 为准，坑以 `AGENTS.md` §9 为准。
@@ -10,7 +11,32 @@
 
 ---
 
-## 1. 当前状态（2026-12-10）
+## 1. 0.4.1（2026-12-10）· issue #1 三道闸门 + 版本重打
+
+> 本节记录 `0.4.0` → `0.4.1` 的增量；§2 是 `0.4.0` 时的完整快照，保持原样不动。
+
+- 版本号四处同步为 `0.4.1`：`app/__init__.py`、`web/package.json`、`build.ps1` 的 `-Version` 默认值、`installer/installer.nsi` 的 `APP_VERSION`(`0.4.1`) / `APP_VERSION4`(`0.4.1.0`)。`build.ps1` 与 `installer.nsi` 的 UTF-8 BOM 复核过（`EF BB BF`）。
+- **issue #1（场景 2 验证：RTX 2070 SUPER / sm_75 阻断正常，但引擎下载未校验硬件）的三处修复**：
+  - ① `app/server.py` 新增 `_gpu_supported(ctx) -> bool | None` 与 `_assert_gpu_supported(ctx, action)`；`/api/engine/install` 在外部引擎检查、`installable` 检查之后、`payload.zipPath` 分支之前调用，不支持时抛 `ENGINE_GPU_UNSUPPORTED`（400，`_status_for()` 有显式分支）。**release 与 zip 两条路径都被挡住**，且拦截发生在任何下载/解压之前，install 状态保持 `idle`。`_gpu_supported` 在探测不可用时返回 `None`，不凭空造结论；只有明确 `level == "block"` 才算不支持。
+  - ② `app/estimate.py` 的 `estimate_job(spec, *, vram_limit_mb=None, gpu_supported=None)`：`gpu_supported is False` 时把 `level` 降为 `block` 并追加「当前 GPU 架构不在 tela 支持范围，显存估算仅供参考，无法出片」，数值不变。设计上**不新增 `"unknown"` 分级**，避免牵动 `web/src/lib/types.ts:355`、`Generate.tsx` 胶囊与 `styles.css`；`SpecEstimate.level` 仍是 `"ok" | "tight" | "block"`。
+  - ③ `app/validate.py` 的 `V01_GPU_ARCH` **去掉 `field`**（工作台没有 GPU 控件，指向 `engine.version` 会让「定位字段」查一个不存在的选择器），只保留 `hint` 与 `fix={"kind":"openSettings","label":"查看硬件","route":"#/settings/diagnostics"}`。同一轮也去掉了 `V02_DRIVER_CUDA`、`V26_SERVE_RUNNING`、`V27_FLAG_UNSUPPORTED` 上同样的幽灵 `field`（未知 flag 可能来自任何控件，不一定是引擎版本）。
+  - 前端：`EngineSettings.tsx` 用 `bootstrap.hardware.readiness.supported` 得 `gpuBlocked`，禁用「一键安装 / 导入 zip / 更新到 x.y.z」（含发布说明弹窗里的更新按钮与空态主按钮），加 danger `InlineAlert` + 「查看硬件诊断」跳转；「检查更新」**保持可用**（只读 GitHub 调用）。`Onboarding.tsx` 引擎步骤改成三态分支，不支持时给 danger「当前硬件不支持 tela，安装引擎也无法出片」并列出 `readiness.reasons[0]`。
+- 测试：新增 `tests/test_server.py` 的 `unsupported_hardware()` / `blocked_env`（端口 8793）与 `test_engine_install_refused_on_unsupported_gpu`（release + zip 两路）、`test_validate_does_not_report_ok_on_unsupported_gpu`；`tests/test_estimate.py` 的 `test_unsupported_gpu_downgrades_the_level`、`test_supported_gpu_keeps_the_memory_grade`；`tests/test_validate.py` 断言 V01/V02/V26 不含 `field`、V27 不含 `engine.version`。总数 **585 → 591 passed**。
+- 文档：`features.md` §12-2、`docs/usage.md`（引擎更新节 + 已知限制）、`README.md` 第 268/407 行、`AGENTS.md` §9 新增「不支持 GPU 的三道闸门要一起改（issue #1）」、`docs/api.md`（400 行、安装闸门、`estimate` 降级、`field` 说明）。
+- **构建与验证（0.4.1）**：`pytest` **591 passed**、`tsc --noEmit` 通过、`pnpm build` 通过（`index-CFoaXHnA.js` 554.79 kB / `index-D1xmHgWc.css` 72.26 kB）、`build.ps1 -SkipWeb` 打包 + 冒烟通过（健康检查 pid 26228 / 端口 3367，硬件识别为 RTX 5090 + 驱动 621.47）。
+  - 产物 FileVersion/ProductVersion 均为 `0.4.1`；headless `/api/health` 的 `version` 与 `/api/bootstrap` 的 `app.version`、`instance.json` 的 `version`/`appVersion` 都是 `0.4.1`。
+  - 打包产物内确认新代码真的进去了：从 `TelaDesktop.exe` 的 `PYZ.pyz` 解出 `app.server` / `app.estimate` / `app.validate` 的 marshal 字节码——`app.server` 含 `ENGINE_GPU_UNSUPPORTED`、`_assert_gpu_supported`、`gpu_supported`；`app.estimate` 含 `gpu_supported`；`app.validate` 已**不含** `engine.version`（幽灵 field 确实去掉了，`sm_86` 仍在）。
+  - 前端 bundle 内确认含「已停用引擎安装」「当前 GPU 不在 tela 支持范围」「查看硬件诊断」「当前硬件不支持 tela」。
+  - **仍未验证**：真机不支持硬件（sm_75 等）上的实际行为——本机只有 RTX 5090，issue #1 场景 2 的第 ③ 项（不再出现裸 CUDA 报错）仍只有应用级 `JOB_SPEC_BLOCKED` 兜底，**没有真机证据**。
+- 本机构建的环境坑（新增）：`web` / `app` / `installer` / `docs` 子目录被 Windows 文件权限挡住写（工作区根目录可写、子目录同 ACL 却拒写），`diagnose-windows-sandbox-acl` 修复后受限沙箱里仍然拒写——`pnpm build` 与 `build.ps1` 都需要**完整权限**跑一次，不是代码问题。
+- 产物（最近一次打包：2026-12-10，**0.4.1**；`-SkipWeb`，未内置引擎）：
+  - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版（44.8 MB）。
+  - `dist\TelaDesktop-Setup-0.4.1.exe` —— NSIS 安装包（21.4 MB）。
+  - `F:\TelaStudio-发布\TelaDesktop-Setup-0.4.1.exe` —— 工作区外的发布副本。
+
+---
+
+## 2. 当前状态（2026-12-10，0.4.0 快照）
 
 - 应用版本：`0.4.0`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。
 - 已完成：

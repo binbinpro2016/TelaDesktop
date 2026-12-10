@@ -26,6 +26,7 @@ import { useMemo, useState } from "react";
 import { api, ApiError } from "../../lib/api";
 import type { Bootstrap, EngineCheck, EngineState, EngineVersion, InstallState } from "../../lib/types";
 import { bytes, compareVersion, dateTime, relativeTime } from "../../lib/format";
+import { settingsHash } from "../../lib/router";
 import { resolveInstall, useLiveStore } from "../../stores/live";
 import { toast } from "../../stores/toasts";
 import {
@@ -206,12 +207,22 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
   // With no engine installed, "check for updates" is useless: jump straight to
   // downloading and activating the latest GitHub release instead.
   const hasEngine = Boolean(engine.active);
+  // An unsupported GPU cannot render whatever we install, so downloading a
+  // ~600 MB engine for it only wastes bandwidth. The backend refuses too
+  // (``ENGINE_GPU_UNSUPPORTED``); this is the same rule, up front.
+  const gpuBlocked = !bootstrap.hardware.readiness.supported;
+  const gpuReason =
+    bootstrap.hardware.readiness.reasons[0] ||
+    bootstrap.hardware.readiness.detail ||
+    "当前 GPU 不在 tela 支持范围。";
   const primaryBusy = hasEngine ? check.isPending : installRelease.isPending;
   const primaryAction = {
     label: hasEngine ? "检查更新" : "一键安装",
     icon: hasEngine ? <RefreshCw size={14} /> : <ArrowDownToLine size={14} />,
     run: () => (hasEngine ? check.mutate() : installRelease.mutate(undefined)),
     loading: primaryBusy,
+    // Checking for updates is still allowed: it is a read-only GitHub call.
+    disabled: !hasEngine && gpuBlocked,
   };
 
   return (
@@ -219,6 +230,27 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
       {engine.external && (
         <InlineAlert tone="info" title="外部引擎链接模式">
           当前通过 <code>TELA_ENGINE_DIR</code> 使用外部目录中的 tela。版本安装、切换与回滚已禁用；可执行校验、能力探测与体检。
+        </InlineAlert>
+      )}
+
+      {gpuBlocked && !engine.external && (
+        <InlineAlert
+          tone="danger"
+          title="当前硬件不在 tela 支持范围，已停用引擎安装"
+          actions={
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                window.location.hash = settingsHash("diagnostics");
+              }}
+              icon={<ChevronRight size={13} />}
+            >
+              查看硬件诊断
+            </Button>
+          }
+        >
+          {gpuReason} 下载引擎也无法出片，因此安装与更新已被禁用；更换到 RTX 30/40/50 后可在此重新安装。
         </InlineAlert>
       )}
 
@@ -393,6 +425,8 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
                 icon={primaryAction.icon}
                 onClick={primaryAction.run}
                 loading={primaryAction.loading}
+                disabled={primaryAction.disabled}
+                title={primaryAction.disabled ? "当前 GPU 不在 tela 支持范围" : undefined}
               >
                 {primaryAction.label}
               </Button>
@@ -402,7 +436,8 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
                 icon={<FileArchive size={14} />}
                 onClick={() => void pickZip()}
                 loading={installZip.isPending}
-                disabled={!engine.installable}
+                disabled={!engine.installable || gpuBlocked}
+                title={gpuBlocked ? "当前 GPU 不在 tela 支持范围" : undefined}
               >
                 导入 zip
               </Button>
@@ -450,9 +485,10 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
                       variant="primary"
                       size="sm"
                       icon={<ArrowDownToLine size={14} />}
-                      disabled={!engine.installable || Boolean(install.busy)}
+                      disabled={!engine.installable || Boolean(install.busy) || gpuBlocked}
                       onClick={() => installRelease.mutate(latest)}
                       loading={installRelease.isPending}
+                      title={gpuBlocked ? "当前 GPU 不在 tela 支持范围" : undefined}
                     >
                       更新到 {latest}
                     </Button>
@@ -484,6 +520,8 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
                   icon={primaryAction.icon}
                   onClick={primaryAction.run}
                   loading={primaryAction.loading}
+                  disabled={primaryAction.disabled}
+                  title={primaryAction.disabled ? "当前 GPU 不在 tela 支持范围" : undefined}
                 >
                   {primaryAction.label}
                 </Button>
@@ -629,6 +667,8 @@ export function EngineSettings({ bootstrap }: { bootstrap: Bootstrap }) {
               <Button
                 variant="primary"
                 icon={<ArrowDownToLine size={14} />}
+                disabled={gpuBlocked}
+                title={gpuBlocked ? "当前 GPU 不在 tela 支持范围" : undefined}
                 onClick={() => {
                   setNotesOpen(false);
                   installRelease.mutate(checkResult.latest);

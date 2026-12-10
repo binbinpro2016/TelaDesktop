@@ -152,13 +152,15 @@ def _rule_gpu(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[st
     gpu = ctx.hardware.get("gpu") or {}
     sm_arch = str(gpu.get("smArch") or "")
     if not gpu.get("present") or sm_arch not in SUPPORTED_SM:
+        # No ``field``: the GPU architecture has no control in the workbench, and
+        # pointing it at ``engine.version`` sent "定位字段" to a selector that does
+        # not exist in the DOM (there is no engine picker). Only the route helps.
         _add(
             issues,
             "V01_GPU_ARCH",
             1,
             "block",
             "当前 GPU 不在 tela 支持范围",
-            field="engine.version",
             hint="仅支持 RTX 30/40/50（sm_86 / sm_89 / sm_120 / sm_121）。",
             fix={"kind": "openSettings", "label": "查看硬件", "route": "#/settings/diagnostics"},
         )
@@ -171,7 +173,6 @@ def _rule_gpu(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[st
             2,
             "block",
             f"驱动最高支持 CUDA {ceiling}，需要 {MIN_CUDA}+",
-            field="engine.version",
             hint="请升级 NVIDIA 驱动。",
             fix={
                 "kind": "download",
@@ -1072,7 +1073,6 @@ def _rule_serve(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[
         26,
         "warn",
         "tela serve 正在运行，本地渲染会争抢显存",
-        field="engine.version",
         hint="建议先停止 serve，或改为调用 serve API。",
         fix={"kind": "switchMode", "label": "查看服务", "route": "#/soon/serve"},
     )
@@ -1109,6 +1109,5 @@ def _rule_flags(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[
             27,
             "block",
             f"当前引擎不支持参数 {flag}",
-            field="engine.version",
             hint="升级 tela，或在参数面板移除该选项。",
         )

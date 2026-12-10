@@ -277,6 +277,8 @@ def test_unknown_flag_blocks_when_capabilities_are_known() -> None:
     capabilities = {"flags": ["--prompt", "--shift", "--frames"]}
     issues = validate_spec(spec, ValidationContext(capabilities=capabilities))
     assert "V27_FLAG_UNSUPPORTED" in _codes(issues)
+    # An unknown flag can come from any control, so there is nothing to point at.
+    assert all(issue.get("field") != "engine.version" for issue in issues)
 
 
 def test_summarize_counts_levels() -> None:
@@ -304,7 +306,10 @@ def test_unsupported_gpu_arch_blocks(hardware: dict) -> None:
         "V01_GPU_ARCH",
     )
     assert issue["level"] == "block"
-    assert issue["field"] == "engine.version"
+    # No ``field``: there is no GPU control in the workbench, and pointing at
+    # ``engine.version`` sent "定位字段" to a nonexistent selector.
+    assert "field" not in issue
+    assert issue["fix"]["route"] == "#/settings/diagnostics"
 
 
 def test_driver_cuda_below_12_8_blocks() -> None:
@@ -315,6 +320,9 @@ def test_driver_cuda_below_12_8_blocks() -> None:
     )
     assert issue["level"] == "block"
     assert "12.6" in issue["message"]
+    # Same ghost selector as V01: the driver has no workbench control either.
+    assert "field" not in issue
+    assert issue["fix"]["value"].startswith("https://www.nvidia.com/")
 
 
 @pytest.mark.parametrize("ceiling", ["12.8", "13.5"])
@@ -692,7 +700,9 @@ def test_serve_running_warns() -> None:
         "V26_SERVE_RUNNING",
     )
     assert issue["level"] == "warn"
-    assert issue["field"] == "engine.version"
+    # The serve warning has no workbench field; the route is the actionable bit.
+    assert "field" not in issue
+    assert issue["fix"]["route"] == "#/soon/serve"
 
 
 def test_unwritable_output_dir_blocks(tmp_path: Path) -> None:
