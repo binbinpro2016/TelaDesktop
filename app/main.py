@@ -32,6 +32,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="TelaDesktop", description="Tela Desktop workbench")
     parser.add_argument("--version", action="version", version=f"Tela Desktop {__version__}")
     parser.add_argument("--port", type=int, default=0, help="local API port (0 = pick free port)")
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("TELA_BIND", "127.0.0.1"),
+        help="bind address; 0.0.0.0 exposes the UI to the LAN (default: 127.0.0.1)",
+    )
     parser.add_argument("--no-window", action="store_true", help="run the API only, no WebView2 window")
     parser.add_argument("--browser", action="store_true", help="open the UI in the default browser instead of WebView2")
     parser.add_argument("--dev", action="store_true", help="enable devtools, API docs and verbose logs")
@@ -83,12 +88,12 @@ def _set_app_id() -> None:
         pass
 
 
-def _start_server(app, port: int) -> tuple[Any, threading.Thread]:
+def _start_server(app, port: int, host: str = "127.0.0.1") -> tuple[Any, threading.Thread]:
     import uvicorn
 
     config = uvicorn.Config(
         app,
-        host="127.0.0.1",
+        host=host,
         port=port,
         log_level="warning",
         log_config=None,   # 窗口版没有 stderr，交给应用自己的文件日志
@@ -184,13 +189,13 @@ def main(argv: list[str] | None = None) -> int:
         external_engine=bool(external_dir),
     )
     app = create_app(ctx)
-    server, thread = _start_server(app, port)
+    server, thread = _start_server(app, port, args.host)
     try:
         health = _wait_ready(port, token)
     except SystemExit:
         server.should_exit = True
         raise
-    log.info("local API ready on 127.0.0.1:%s (%s)", port, health.get("version"))
+    log.info("local API ready on %s:%s (%s)", args.host, port, health.get("version"))
 
     if args.smoke_test:
         try:
@@ -224,11 +229,24 @@ def main(argv: list[str] | None = None) -> int:
     instance.write(port, token, appVersion=__version__, engineDir=str(external_dir) if external_dir else "")
     url = f"http://127.0.0.1:{port}/"
     log.info("UI url: %s", url)
+    lan_url = ""
+    if args.host not in ("127.0.0.1", "localhost"):
+        try:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe.connect(("8.8.8.8", 80))  # 不真的发包，只为拿到默认出口网卡的地址
+            lan_ip = probe.getsockname()[0]
+            probe.close()
+            lan_url = f"http://{lan_ip}:{port}/"
+            log.info("LAN url: %s", lan_url)
+        except OSError:
+            pass
 
     exit_code = 0
     try:
         if args.no_window:
             print(f"Tela Desktop API: {url}")
+            if lan_url:
+                print(f"局域网访问: {lan_url}")
             print("按 Ctrl+C 退出。")
             try:
                 while not ctx.shutting_down:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -17,7 +19,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -661,6 +663,17 @@ def create_app(ctx: AppContext) -> FastAPI:
         f"http://127.0.0.1:{ctx.port}",
         f"http://localhost:{ctx.port}",
     }
+    # 局域网部署：额外放行显式配置的来源（逗号分隔，如 http://192.168.1.6:8800）
+    for _origin in os.environ.get("TELA_ALLOW_ORIGINS", "").split(","):
+        _origin = _origin.strip().rstrip("/")
+        if _origin:
+            allowed_origins.add(_origin)
+
+    # 局域网部署：可选的一层访问口令。设置后，未带口令的请求连首页都打不开，
+    # 避免“谁都能 GET / 就白拿会话 cookie”的问题。
+    shared_secret = os.environ.get("TELA_SHARED_SECRET", "").strip()
+    access_cookie = "tela_access"
+    access_digest = hashlib.sha256(shared_secret.encode("utf-8")).hexdigest() if shared_secret else ""
 
     @app.on_event("startup")
     async def _bind_event_loop() -> None:
@@ -698,6 +711,22 @@ def create_app(ctx: AppContext) -> FastAPI:
         origin = request.headers.get("origin")
         if request.method == "OPTIONS":
             return Response(status_code=204)
+
+        granted_by_query = False
+        if shared_secret:
+            given = request.query_params.get("k", "")
+            granted_by_query = bool(given) and hmac.compare_digest(
+                given.encode("utf-8"), shared_secret.encode("utf-8")
+            )
+            cookie_granted = request.cookies.get(access_cookie) == access_digest
+            if not granted_by_query and not cookie_granted:
+                if path.startswith("/api") and path != "/api/health":
+                    return JSONResponse(
+                        _error_payload("ACCESS_DENIED", "缺少局域网访问口令", None), status_code=401
+                    )
+                if not path.startswith("/api"):
+                    return HTMLResponse(_access_page(), status_code=401)
+
         if origin and origin not in allowed_origins:
             if not (ctx.dev and origin.startswith("http://localhost:")):
                 return JSONResponse(_error_payload("CSRF_ORIGIN", "请求来源不被允许", origin), status_code=403)
@@ -712,6 +741,16 @@ def create_app(ctx: AppContext) -> FastAPI:
                 )
 
         response = await call_next(request)
+
+        if granted_by_query and shared_secret:
+            # 首次带口令访问成功后立刻换成 cookie，并把地址栏里的 ?k= 去掉。
+            response.set_cookie(access_cookie, access_digest, httponly=True, samesite="lax", path="/")
+            if path in {"/", "/index.html"}:
+                redirect = RedirectResponse(url="/", status_code=303)
+                redirect.set_cookie(access_cookie, access_digest, httponly=True, samesite="lax", path="/")
+                if not ctx.dev:
+                    redirect.set_cookie(COOKIE_NAME, ctx.token, httponly=True, samesite="strict", path="/")
+                return redirect
 
         if not path.startswith("/api") or path in {"/", "/index.html"}:
             response.set_cookie(
@@ -2079,6 +2118,26 @@ def _probe_path(raw: str) -> dict[str, Any]:
         "disk": disk,
         "name": path.name,
     }
+
+
+def _access_page() -> str:
+    return """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>Tela Desktop · 需要访问口令</title>
+<style>
+ body { background:#0B0E14; color:#E8EDF5; font:14px/1.7 "Segoe UI","Microsoft YaHei UI",sans-serif;
+        display:flex; min-height:100vh; align-items:center; justify-content:center; margin:0; }
+ main { max-width:620px; padding:40px; border:1px solid #2E3746; border-radius:14px; background:#11151D; }
+ h1 { font-size:18px; margin:0 0 12px; }
+ p { margin:8px 0; color:#9AA7B8; }
+ code { background:#1B2130; padding:2px 6px; border-radius:5px; color:#E8EDF5; }
+</style></head><body><main>
+<h1>需要局域网访问口令</h1>
+<p>这个实例开启了访问口令保护（<code>TELA_SHARED_SECRET</code>），直接打开地址不会授权。</p>
+<p>请使用带口令的完整链接访问一次：</p>
+<p><code>http://&lt;主机&gt;:&lt;端口&gt;/?k=&lt;口令&gt;</code></p>
+<p>验证通过后会在本机写入一个 cookie，之后直接打开首页即可。</p>
+</main></body></html>"""
 
 
 def _placeholder_html(dist: Path) -> str:

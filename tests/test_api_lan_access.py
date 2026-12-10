@@ -1,0 +1,70 @@
+"""局域网访问：来源白名单与可选口令门槛的回归测试。
+
+两个开关都只通过环境变量生效，默认行为不变；这里直接构造 AppContext 验证中间件。
+"""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.config import SettingsStore
+from app.engine import EngineManager
+from app.events import EventBus
+from app.server import AppContext, create_app
+from app.services import EngineService
+
+TOKEN = "test-token"
+
+
+def _client(tmp_path: Path) -> TestClient:
+    settings = SettingsStore(tmp_path / "config" / "settings.json")
+    engine = EngineManager(root=tmp_path / "engines" / "tela")
+    bus = EventBus()
+    ctx = AppContext(
+        settings=settings,
+        engine=engine,
+        bus=bus,
+        service=EngineService(engine, bus),
+        token=TOKEN,
+        port=8800,
+        jobs_root=tmp_path / "data" / "jobs",
+        library_root=tmp_path / "data" / "library",
+    )
+    return TestClient(create_app(ctx))
+
+
+def test_extra_origin_from_env_is_accepted(tmp_path, monkeypatch):
+    monkeypatch.setenv("TELA_ALLOW_ORIGINS", "http://192.168.1.6:8800 , http://other:8800/")
+    with _client(tmp_path) as client:
+        client.get("/")  # 首页会下发会话 cookie
+        allowed = client.get("/api/settings", headers={"Origin": "http://192.168.1.6:8800"})
+        assert allowed.status_code == 200
+        blocked = client.get("/api/settings", headers={"Origin": "http://10.0.0.9:8800"})
+        assert blocked.status_code == 403
+        assert blocked.json()["error"]["code"] == "CSRF_ORIGIN"
+
+
+def test_shared_secret_gates_every_entry(tmp_path, monkeypatch):
+    secret = "let-me-in"
+    monkeypatch.setenv("TELA_SHARED_SECRET", secret)
+    with _client(tmp_path) as client:
+        assert client.get("/").status_code == 401
+        # 探活接口不受口令影响，便于外部监控
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/?k=wrong").status_code == 401
+
+        first = client.get(f"/?k={secret}", follow_redirects=False)
+        assert first.status_code == 303
+        assert first.cookies.get("tela_access") == hashlib.sha256(secret.encode()).hexdigest()
+
+        # cookie 生效后与普通模式一致
+        assert client.get("/").status_code == 200
+        assert client.get("/api/settings").status_code == 200
+
+
+def test_without_secret_nothing_changes(tmp_path):
+    with _client(tmp_path) as client:
+        assert client.get("/").status_code == 200
