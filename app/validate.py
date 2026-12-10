@@ -122,6 +122,7 @@ def validate_spec(
     _rule_dialogue(spec, ctx, issues)
     _rule_models(spec, ctx, issues)
     _rule_output_dir(spec, ctx, issues)
+    _rule_output_name(spec, ctx, issues)
     _rule_window(spec, ctx, issues)
     _rule_long_video(spec, ctx, issues)
     _rule_window_prompt_beats(spec, ctx, issues)
@@ -1035,6 +1036,30 @@ def _rule_window_prompt_beats(
         message,
         field="prompt.text",
         hint=hint,
+    )
+
+
+def _rule_output_name(spec: dict[str, Any], ctx: ValidationContext, issues: list[dict[str, Any]]) -> None:
+    from .command import default_output_path
+
+    out = spec.get("output") or {}
+    template = str(out.get("nameTemplate") or "").strip()
+    explicit = str(out.get("name") or "").strip()
+    if not template and not explicit:
+        return
+    if not str(out.get("dir") or "").strip():
+        return
+    if default_output_path(spec) is not None:
+        return
+    source = explicit or template
+    _add(
+        issues,
+        "V29_OUTPUT_NAME_INVALID",
+        29,
+        "block",
+        f"文件名模板渲染结果不可用：{source}",
+        field="output.nameTemplate",
+        hint="模板可用 {mode} / {seed} / {steps} / {frames} / {size} / {sampler}；不能含路径分隔符、.. 或 Windows 保留设备名。",
     )
 
 

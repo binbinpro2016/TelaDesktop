@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .substitute import DEFAULT_NAME_TEMPLATE, safe_output_name, substitute
+
 QUANT_ORDER = (
     "dit",
     "attn",
@@ -124,14 +126,33 @@ def default_output_path(spec: dict[str, Any]) -> str | None:
     directory = str(out.get("dir") or "").strip()
     if not directory:
         return None
-    name = str(out.get("name") or "").strip()
     suffix = ".png" if int(out.get("frames") or 1) == 1 else ".mp4"
-    if not name:
-        mode = str(spec.get("mode") or "render")
-        name = f"{mode}_{out.get('seed', -1)}{suffix}"
-    elif not Path(name).suffix:
-        name += suffix
-    return str(Path(directory) / name)
+    explicit = str(out.get("name") or "").strip()
+    if explicit:
+        try:
+            return str(Path(directory) / safe_output_name(explicit, suffix))
+        except ValueError:
+            return None
+    sampling = spec.get("sampling") or {}
+    # ``prepare_spec`` drops ``output.size`` whenever width/height are known, so
+    # {size} must fall back to the resolved dimensions or it renders as "" and
+    # leaves a dangling separator in the file name (``i2v_42_.mp4``).
+    size = str(out.get("size") or "").strip()
+    if not size and out.get("width") and out.get("height"):
+        size = f"{out['width']}x{out['height']}"
+    values = {
+        "mode": str(spec.get("mode") or "render"),
+        "seed": out.get("seed", -1),
+        "steps": sampling.get("steps", ""),
+        "frames": out.get("frames", ""),
+        "size": size,
+        "sampler": sampling.get("sampler", ""),
+    }
+    rendered = substitute(str(out.get("nameTemplate") or ""), values, default=DEFAULT_NAME_TEMPLATE)
+    try:
+        return str(Path(directory) / safe_output_name(rendered, suffix))
+    except ValueError:
+        return None
 
 
 def build_args(

@@ -291,6 +291,14 @@ export interface Spec {
     seed: number;
     crf: number;
     pixFmt: string;
+    /**
+     * Output file name template; `{mode}` / `{seed}` / `{steps}` / `{frames}` /
+     * `{size}` / `{sampler}` are substituted by `app.substitute`. Empty falls back
+     * to `DEFAULT_NAME_TEMPLATE` (`{mode}_{seed}`). An explicit `name` wins over it.
+     */
+    nameTemplate?: string;
+    /** Batch matrix axes (M4); mirrors the keys the runner expands. */
+    axes?: Record<string, string | number>;
   };
   sampling: { sampler: string; steps: number; cfg: number; shift: string; knots: string };
   quant: Record<string, string>;
@@ -655,6 +663,57 @@ export interface JobLogs {
   lines: JobLogLine[];
   nextSeq: number;
   total: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* batch / queue transfer / presets (M4)                              */
+/* ------------------------------------------------------------------ */
+
+/** What a batch does when one of its jobs fails. */
+export type FailurePolicy = "continue" | "stop";
+
+/** `POST /api/jobs/batch`: one spec expanded over seed / steps / sampler / size / cfg axes. */
+export interface BatchRequest {
+  spec: Spec;
+  title?: string;
+  count: number;
+  seed?: number;
+  seedStep?: number;
+  steps?: number[];
+  samplers?: string[];
+  sizes?: string[];
+  cfgs?: number[];
+  failurePolicy?: FailurePolicy;
+  nameTemplate?: string;
+}
+
+export interface BatchResult {
+  jobs: Job[];
+  count: number;
+  policy: FailurePolicy;
+}
+
+/** Portable queue document (`GET /api/queue/export` and `POST /api/queue/import`). */
+export interface QueueExport {
+  schema: number;
+  jobs: { title: string; mode: string; spec: Spec }[];
+}
+
+export interface QueueImportResult {
+  jobs: Job[];
+  count: number;
+  skipped: { index: number; title: string; code: string; message: string }[];
+}
+
+export interface Preset {
+  id: string;
+  title: string;
+  description: string;
+  mode: string;
+  spec: Spec;
+  builtin: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 /* ------------------------------------------------------------------ */

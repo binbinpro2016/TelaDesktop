@@ -196,7 +196,7 @@ export function GeneralSettings({ bootstrap }: { bootstrap: Bootstrap }) {
               <ShortcutRow keys="Ctrl + ," label="打开设置" />
               <ShortcutRow keys="Ctrl + Shift + L" label="日志抽屉" hint="后续" disabled />
               <ShortcutRow keys="F5" label="刷新当前数据" hint="不重载界面" />
-              <ShortcutRow keys="Ctrl + 1…7" label="切换页面" hint="总览 / 生成 / 队列 / 作品库 / 资产 / 工具 / 设置" />
+              <ShortcutRow keys="Ctrl + 1…8" label="切换页面" hint="总览 / 生成 / 队列 / 作品库 / 资产 / 配方 / 工具 / 设置" />
             </div>
           </CardBody>
           <CardFooter>

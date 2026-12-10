@@ -7,8 +7,22 @@ import type { Spec, SpecIssue } from "./types";
  */
 export const DEFAULT_MODE = "ref2va-multi";
 
-export const SIX_SECTIONS = [
-  "subject_definitions",
+/** Must match DEFAULT_NAME_TEMPLATE in app/substitute.py. */
+export const DEFAULT_NAME_TEMPLATE = "{mode}_{seed}";
+
+/** Available <Field> values for the output name template (labels are UI only). */
+export const NAME_TEMPLATE_FIELDS = ["mode", "seed", "steps", "frames", "size", "sampler"] as const;
+
+/** mode -> built-in example preset id (ids also defined in app/presets.py). */
+export const MODE_EXAMPLE_ID: Record<string, string> = {
+  t2v: "example:t2v",
+  i2v: "example:i2v",
+  "fl2va-keyframes": "example:fl2va",
+  "long-video": "example:long-video",
+  "image-4-8mp": "example:image",
+};
+
+export const SIX_SECTIONS = [  "subject_definitions",
   "summary",
   "retention_analysis",
   "detailed_description",

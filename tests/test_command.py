@@ -168,3 +168,67 @@ def test_preview_uses_job_placeholder() -> None:
 
 def test_command_line_quotes_spaces() -> None:
     assert format_command_line(["tela.exe", "--name", "a b.mp4"]) == 'tela.exe --name "a b.mp4"'
+
+
+def test_default_output_path_uses_name_template(tmp_path) -> None:
+    from app.command import default_output_path
+
+    spec = {
+        "mode": "i2v",
+        "output": {
+            "dir": str(tmp_path),
+            "seed": 42,
+            "frames": 73,
+            "nameTemplate": "{mode}_{seed}_s{steps}",
+        },
+        "sampling": {"steps": 25},
+    }
+    assert default_output_path(spec) == str(tmp_path / "i2v_42_s25.mp4")
+
+
+def test_default_output_path_explicit_name_wins_over_template(tmp_path) -> None:
+    from app.command import default_output_path
+
+    spec = {
+        "mode": "i2v",
+        "output": {"dir": str(tmp_path), "seed": 1, "name": "custom", "nameTemplate": "{seed}"},
+    }
+    # Name wins over the template. The suffix follows the brief's own rule
+    # (``frames`` defaults to 1 => ``.png``); the brief's "custom.mp4" assumed
+    # video while supplying no frames.
+    assert default_output_path(spec) == str(tmp_path / "custom.png")
+
+
+def test_default_output_path_explicit_name_wins_for_video(tmp_path) -> None:
+    from app.command import default_output_path
+
+    spec = {
+        "mode": "i2v",
+        "output": {
+            "dir": str(tmp_path),
+            "seed": 1,
+            "frames": 73,
+            "name": "custom",
+            "nameTemplate": "{seed}",
+        },
+    }
+    assert default_output_path(spec) == str(tmp_path / "custom.mp4")
+
+
+def test_default_output_path_returns_none_for_unsafe_template(tmp_path) -> None:
+    from app.command import default_output_path
+
+    spec = {"mode": "i2v", "output": {"dir": str(tmp_path), "nameTemplate": "../escape"}}
+    assert default_output_path(spec) is None
+
+
+def test_size_token_uses_resolved_dimensions(tmp_path) -> None:
+    # prepare_spec drops output.size once width/height are known, so {size} has
+    # to fall back to WxH or the file name keeps an empty segment.
+    from app.command import default_output_path
+
+    spec = {
+        "mode": "i2v",
+        "output": {"dir": str(tmp_path), "seed": 3, "frames": 73, "width": 544, "height": 960, "nameTemplate": "{mode}_{size}_{seed}"},
+    }
+    assert default_output_path(spec) == str(tmp_path / "i2v_544x960_3.mp4")

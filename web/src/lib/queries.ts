@@ -141,3 +141,13 @@ export function useJobLogs(id: string | null, after = 0) {
     refetchInterval: after === 0 ? 2_000 : false,
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* presets (M4)                                                       */
+/* ------------------------------------------------------------------ */
+export function usePresets() {
+  return useQuery({
+    queryKey: ["presets"],
+    queryFn: () => api.presets().then((data) => data.presets),
+  });
+}

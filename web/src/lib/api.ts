@@ -1,6 +1,8 @@
 import type {
   ApiErrorBody,
   AssetProbe,
+  BatchRequest,
+  BatchResult,
   Bootstrap,
   CacheOverview,
   CacheStats,
@@ -11,6 +13,7 @@ import type {
   DraftSummary,
   EngineCheck,
   EngineEnvelope,
+  FailurePolicy,
   Hardware,
   Job,
   JobLogs,
@@ -22,8 +25,11 @@ import type {
   ModelDeleteResult,
   ModelImportResult,
   ModelMoveResult,
+  Preset,
   PreviewResult,
   ProbeResult,
+  QueueExport,
+  QueueImportResult,
   SettingsPublic,
   Spec,
   SpecModeMeta,
@@ -138,11 +144,22 @@ export const api = {
   modes: () => request<{ version: number; modes: SpecModeMeta[] }>("/api/spec/modes"),
   defaults: (mode: string) =>
     request<{ spec: Spec }>(`/api/spec/defaults?mode=${encodeURIComponent(mode)}`),
-  batchJobs: (payload: { spec: Spec; title?: string; count: number; seed?: number; seedStep?: number }) =>
-    request<{ jobs: Job[]; count: number }>("/api/jobs/batch", {
+  batchJobs: (payload: BatchRequest) =>
+    request<BatchResult>("/api/jobs/batch", { method: "POST", body: JSON.stringify(payload) }),
+  exportQueue: (includeFinished = true) =>
+    request<{ queue: QueueExport; count: number }>(
+      `/api/queue/export?includeFinished=${includeFinished ? "true" : "false"}`,
+    ),
+  importQueue: (queue: QueueExport, failurePolicy: FailurePolicy = "continue") =>
+    request<QueueImportResult>("/api/queue/import", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ queue, failurePolicy }),
     }),
+  presets: () => request<{ presets: Preset[] }>("/api/presets"),
+  savePreset: (payload: { id: string; title: string; spec: Spec }) =>
+    request<{ preset: Preset }>("/api/presets", { method: "POST", body: JSON.stringify(payload) }),
+  deletePreset: (id: string) =>
+    request<{ ok: boolean; id: string }>(`/api/presets/${encodeURIComponent(id)}`, { method: "DELETE" }),
   validate: (spec: Spec) =>
     request<SpecValidation>("/api/validate", { method: "POST", body: JSON.stringify({ spec }) }),
   preview: (spec: Spec, engineExe = "tela.exe") =>

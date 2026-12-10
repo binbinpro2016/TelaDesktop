@@ -571,3 +571,74 @@ def test_taskbar_failure_is_swallowed(tmp_path: Path, fake_engine: Path) -> None
     done = _wait(store, job["id"])
     assert done["status"] == "succeeded"
     _wait_event(events, "job.finished")
+
+
+def test_stop_policy_cancels_remaining_jobs(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, events, _ = _runner(tmp_path, fake_engine)
+    first = runner.submit(_spec(tmp_path), title="a", extra_args=["--fail"], failure_policy="stop")
+    second = runner.submit(_spec(tmp_path), title="b", failure_policy="stop")
+    third = runner.submit(_spec(tmp_path), title="c", failure_policy="stop")
+
+    _wait(store, first["id"])
+    _wait(store, second["id"])
+    _wait(store, third["id"])
+
+    assert store.get(first["id"])["status"] == "failed"
+    assert store.get(second["id"])["status"] == "cancelled"
+    assert store.get(third["id"])["status"] == "cancelled"
+
+
+def test_stop_policy_leaves_manual_jobs_alone(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, events, _ = _runner(tmp_path, fake_engine)
+    batch_job = runner.submit(_spec(tmp_path), title="batch", extra_args=["--fail"], failure_policy="stop")
+    manual = runner.submit(_spec(tmp_path), title="manual")
+
+    _wait(store, batch_job["id"])
+    _wait(store, manual["id"])
+
+    assert store.get(batch_job["id"])["status"] == "failed"
+    assert store.get(manual["id"])["status"] == "succeeded"
+
+
+def test_continue_policy_keeps_running_after_failure(tmp_path: Path, fake_engine: Path) -> None:
+    runner, store, events, _ = _runner(tmp_path, fake_engine)
+    failing = runner.submit(_spec(tmp_path), title="a", extra_args=["--fail"], failure_policy="continue")
+    after = runner.submit(_spec(tmp_path), title="b", extra_args=["--name", "b.mp4"], failure_policy="continue")
+
+    _wait(store, failing["id"])
+    _wait(store, after["id"])
+
+    assert store.get(failing["id"])["status"] == "failed"
+    assert store.get(after["id"])["status"] == "succeeded"
+
+
+def test_submit_rejects_unknown_failure_policy(tmp_path: Path, fake_engine: Path) -> None:
+    from app.jobs import JobError
+
+    runner, store, events, _ = _runner(tmp_path, fake_engine)
+    with pytest.raises(JobError) as excinfo:
+        runner.submit(_spec(tmp_path), failure_policy="explode")
+    assert excinfo.value.code == "JOB_POLICY_INVALID"
+
+
+def test_cancelled_job_left_in_the_queue_never_starts_the_engine(
+    tmp_path: Path, fake_engine: Path
+) -> None:
+    """``_fail_batch`` cancels by status without draining the worker queue.
+
+    The leftover id must be dropped when the worker picks it up — otherwise a
+    "stopped" batch still spawns tela for every cancelled job, which on a real
+    engine is minutes of GPU time per job.
+    """
+    runner, store, events, out_dir = _runner(tmp_path, fake_engine)
+    first = runner.submit(_spec(tmp_path), title="a", extra_args=["--fail"], failure_policy="stop")
+    leftover = runner.submit(_spec(tmp_path), title="b", extra_args=["--name", "b.mp4"], failure_policy="stop")
+
+    _wait(store, first["id"])
+    _wait(store, leftover["id"])
+
+    assert store.get(leftover["id"])["status"] == "cancelled"
+    # The fake engine writes the artefact as its last act; no file means no run.
+    assert not (out_dir / "b.mp4").exists()
+    started = [payload for name, payload in events if name == "job.started" and payload.get("jobId") == leftover["id"]]
+    assert started == []

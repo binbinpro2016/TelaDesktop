@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "./lib/api";
 import { useBootstrap } from "./lib/queries";
-import { NUMBERED_PAGES, lastPageHash, rememberLastPage, useRoute, settingsHash } from "./lib/router";
+import { NUMBERED_PAGES, NUMBERED_PAGE_MAX, lastPageHash, rememberLastPage, useRoute, settingsHash } from "./lib/router";
 import { useServerEvents } from "./lib/useEvents";
 import { useUiStore } from "./stores/ui";
 import { toast } from "./stores/toasts";
@@ -18,6 +18,7 @@ import { SettingsPage } from "./pages/Settings";
 import { SoonPage } from "./pages/Soon";
 import { LibraryPage } from "./pages/Library";
 import { AssetsPage } from "./pages/Assets";
+import { PresetsPage } from "./pages/Presets";
 
 export default function App() {
   const bootstrapQuery = useBootstrap();
@@ -78,9 +79,15 @@ export default function App() {
         navigate(settingsHash("general"));
         return;
       }
-      // Ctrl+1 … Ctrl+7 jump between the numbered pages. Digits never collide
-      // with typing in a field, so this does not need a focus guard.
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && /^[1-7]$/.test(event.key)) {
+      // Ctrl+1 … Ctrl+8 jump between the numbered pages. Digits never collide
+      // with typing in a field, so this does not need a focus guard. The upper
+      // bound follows NUMBERED_PAGES so adding a page only touches router.ts.
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        new RegExp(`^[1-${NUMBERED_PAGE_MAX}]$`).test(event.key)
+      ) {
         const page = NUMBERED_PAGES[Number(event.key) - 1];
         if (!page) return;
         event.preventDefault();
@@ -161,6 +168,8 @@ export default function App() {
             initialDownloads={route.key === "downloads"}
           />
         );
+      case "presets":
+        return <PresetsPage onNavigate={navigate} />;
       case "settings":
         return <SettingsPage tab={route.tab} bootstrap={bootstrap} onNavigate={navigate} />;
       case "soon":

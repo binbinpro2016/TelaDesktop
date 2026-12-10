@@ -168,6 +168,11 @@ class JobRunner:
         self._taskbar_error = False
 
         self._queue: queue.Queue[str | None] = queue.Queue()
+        # Per-job failure policy ("continue" | "stop"). ``stop`` is opt-in from the
+        # batch dialog; per-job (not per-batch) so one batch's failure can never
+        # cancel a render the user started by hand (``stop`` jobs interleaved with
+        # manual ones are cancelled selectively, not as a contiguous tail).
+        self._policies: dict[str, str] = {}
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._process: subprocess.Popen[str] | None = None
@@ -202,7 +207,18 @@ class JobRunner:
             thread.join(timeout=timeout)
 
     # -- public operations -----------------------------------------------
-    def submit(self, spec: dict[str, Any], *, title: str = "", extra_args: list[str] | None = None) -> dict[str, Any]:
+    FAILURE_POLICIES = frozenset({"continue", "stop"})
+
+    def submit(
+        self,
+        spec: dict[str, Any],
+        *,
+        title: str = "",
+        extra_args: list[str] | None = None,
+        failure_policy: str = "continue",
+    ) -> dict[str, Any]:
+        if failure_policy not in self.FAILURE_POLICIES:
+            raise JobError(f"未知的失败策略：{failure_policy}", "JOB_POLICY_INVALID")
         prepared, _notices = prepare_spec(spec)
         self._assert_runnable(prepared)
 
@@ -215,6 +231,10 @@ class JobRunner:
             display="",
             output_path=output_path,
         )["id"]
+        # Register the policy *before* the job becomes visible as queued, so a
+        # concurrent ``_fail_batch`` cannot skip a freshly created job and let it
+        # run after the batch was supposed to stop.
+        self._policies[job_id] = failure_policy
         # Recompute the argv with the real job asset paths, then persist it.
         root = self.store.job_dir(job_id)
         prompt_path = str(root / "assets" / "prompt.txt")
@@ -235,6 +255,17 @@ class JobRunner:
         self.start()
         self._queue.put(job_id)
         return job
+
+    def _fail_batch(self) -> None:
+        """Cancel every still-queued job that is also under the ``stop`` policy."""
+        for item in self.store.list("queued", 500):
+            if self._policies.get(item["id"], "continue") != "stop":
+                continue
+            try:
+                cancelled = self.store.cancel(item["id"])
+            except JobError:
+                continue
+            self.bus.publish("job.cancelled", {"jobId": item["id"], "durationS": cancelled.get("durationS")})
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         job = self.store.get(job_id)
@@ -406,8 +437,26 @@ class JobRunner:
                 if self._job_object is not None:
                     self._job_object.close()
                     self._job_object = None
+                policy = self._policies.pop(job_id, "continue")
+                try:
+                    status = self.store.get(job_id)["status"]
+                except JobError:
+                    status = ""
+                if status == "failed" and policy == "stop":
+                    self._fail_batch()
 
     def _run_one(self, job_id: str) -> None:
+        # The id can still be sitting in the queue after its record was already
+        # finished — a batch under the ``stop`` policy cancels the remaining jobs
+        # by status, without draining them. Re-checking here is what keeps a
+        # cancelled job from spawning an actual tela render.
+        try:
+            queued = self.store.get(job_id)
+        except JobError:
+            return
+        if queued.get("status") != "queued":
+            return
+
         self._cancel_requested = threading.Event()
         self._current = job_id
         self._taskbar_error = False

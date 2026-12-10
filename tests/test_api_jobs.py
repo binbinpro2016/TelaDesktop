@@ -285,3 +285,121 @@ def test_batch_requires_spec(client_env) -> None:
     client, ctx, tmp_path = client_env
     response = client.post("/api/jobs/batch", json={"count": 2})
     assert response.status_code == 400
+
+
+def test_batch_matrix_enqueues_cross_product(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    spec = _runnable_spec(tmp_path)
+    spec["output"]["seed"] = 10
+    response = client.post(
+        "/api/jobs/batch",
+        json={"spec": spec, "count": 2, "seedStep": 1, "steps": [10, 25], "failurePolicy": "stop"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["count"] == 4
+    assert body["policy"] == "stop"
+    assert [(job["spec"]["output"]["seed"], job["spec"]["sampling"]["steps"]) for job in body["jobs"]] == [
+        (10, 10), (10, 25), (11, 10), (11, 25),
+    ]
+
+
+def test_batch_matrix_rejects_oversized_plan(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    spec = _runnable_spec(tmp_path)
+    response = client.post(
+        "/api/jobs/batch",
+        json={
+            "spec": spec,
+            "count": 50,
+            "steps": [1, 2, 3, 4],
+            "samplers": ["euler", "lcm"],
+            "sizes": ["0.32mp", "0.92mp"],
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "JOB_BATCH_TOO_LARGE"
+
+
+def test_batch_rejects_unknown_failure_policy(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    spec = _runnable_spec(tmp_path)
+    response = client.post("/api/jobs/batch", json={"spec": spec, "count": 1, "failurePolicy": "nope"})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "JOB_POLICY_INVALID"
+
+
+def test_queue_export_then_import(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    client.post("/api/jobs", json={"spec": _runnable_spec(tmp_path), "title": "one"})
+
+    exported = client.get("/api/queue/export", params={"includeFinished": "true"})
+    assert exported.status_code == 200
+    payload = exported.json()["queue"]
+    assert payload["schema"] == 1
+    assert exported.json()["count"] == len(payload["jobs"])
+
+    before = len(client.get("/api/jobs").json()["jobs"])
+    imported = client.post("/api/queue/import", json={"queue": payload})
+    assert imported.status_code == 200
+    assert imported.json()["count"] == len(payload["jobs"])
+    assert imported.json()["skipped"] == []
+    assert len(client.get("/api/jobs").json()["jobs"]) == before + len(payload["jobs"])
+
+
+def test_queue_import_skips_a_bad_spec(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    good = _runnable_spec(tmp_path)
+    # A missing checkpoint is blocked by rule 22, so this entry cannot be queued.
+    bad = _runnable_spec(tmp_path)
+    bad["model"] = {"checkpoint": "definitely-missing.safetensors"}
+    queue = {"schema": 1, "jobs": [{"title": "ok", "spec": good}, {"title": "bad", "spec": bad}]}
+    response = client.post("/api/queue/import", json={"queue": queue})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["count"] == 1
+    assert len(body["skipped"]) == 1
+    assert body["skipped"][0]["title"] == "bad"
+
+
+def test_queue_import_rejects_garbage(client_env) -> None:
+    client, ctx, _ = client_env
+    response = client.post("/api/queue/import", json={"queue": {"schema": 1, "jobs": "nope"}})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "QUEUE_IMPORT_INVALID"
+
+
+def test_queue_export_rejects_empty_queue(client_env) -> None:
+    client, ctx, _ = client_env
+    response = client.get("/api/queue/export")
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "QUEUE_EMPTY"
+
+
+def test_presets_api_lists_builtins_and_round_trips(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    listed = client.get("/api/presets").json()["presets"]
+    assert len([item for item in listed if item["builtin"]]) == 5
+
+    saved = client.post("/api/presets", json={"id": "mine", "title": "Mine", "spec": {"mode": "t2v"}})
+    assert saved.status_code == 200
+    assert saved.json()["preset"]["title"] == "Mine"
+
+    assert client.delete("/api/presets/mine").status_code == 200
+    assert client.delete("/api/presets/example:t2v").status_code == 409
+
+
+def test_saved_preset_is_normalized_like_a_draft(client_env) -> None:
+    """A preset saved from a half-filled spec must load back renderable.
+
+    Drafts already run through prepare_spec before hitting disk; presets used to
+    store the raw payload, so a preset could carry a bare {"mode": ...} and break
+    the workbench on load.
+    """
+    client, ctx, tmp_path = client_env
+    response = client.post("/api/presets", json={"id": "sparse", "title": "Sparse", "spec": {"mode": "t2v"}})
+    assert response.status_code == 200
+    spec = response.json()["preset"]["spec"]
+    assert spec["output"]["frames"] == 73
+    assert spec["sampling"]["steps"] > 0
+    assert "prompt" in spec and "model" in spec

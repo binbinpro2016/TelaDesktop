@@ -47,14 +47,29 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 
 | 状态 | code |
 | --- | --- |
-| 409 | `ENGINE_BUSY`、`JOB_NOT_CANCELLABLE`、`JOB_ALREADY_RUNNING`、`JOB_ACTIVE`、`LIBRARY_NO_SPEC`、任何 `*_CANCELLED` |
-| 404 | `ENGINE_NOT_FOUND`、`ENGINE_NO_BACKUP`、`ENGINE_ZIP_MISSING`、`DRAFT_NOT_FOUND`、`JOB_NOT_FOUND`、`LIBRARY_NOT_FOUND` |
+| 409 | `ENGINE_BUSY`、`JOB_NOT_CANCELLABLE`、`JOB_ALREADY_RUNNING`、`JOB_ACTIVE`、`LIBRARY_NO_SPEC`、`PRESET_BUILTIN_READONLY`、任何 `*_CANCELLED` |
+| 404 | `ENGINE_NOT_FOUND`、`ENGINE_NO_BACKUP`、`ENGINE_ZIP_MISSING`、`DRAFT_NOT_FOUND`、`JOB_NOT_FOUND`、`LIBRARY_NOT_FOUND`、`PRESET_NOT_FOUND`、`QUEUE_EMPTY` |
 | 502 | `ENGINE_OFFLINE`、`ENGINE_RATE_LIMIT`、`ENGINE_DOWNLOAD_FAILED`、`ENGINE_UPDATE_FAILED`、`ENGINE_ASSET_MISSING`、`ENGINE_SMOKE_FAILED`、`DOCTOR_PARSE_FAILED` |
 | 422 | `VALIDATION`（请求体不合法） |
 | 400 | 其他业务错误，含 `ENGINE_LINKED`、`ENGINE_IN_USE`、`ENGINE_HASH_MISMATCH` |
 
 业务错误之外还有 `HTTP_ERROR`（框架级 4xx/5xx 包装）、`CSRF_ORIGIN`、`AUTH_REQUIRED`、
 `INTERNAL`（未捕获异常，HTTP 500）。
+
+批量、队列导入与配方的业务错误码：
+
+| code | 状态 | 含义 |
+| --- | --- | --- |
+| `JOB_BATCH_TOO_LARGE` | 400 | 矩阵展开后的组合数超过 50（消息里会给出当前组合数） |
+| `JOB_BATCH_INVALID` | 400 | 某一轴的取值无法解析（`steps` 不是整数、`cfgs` 不是数字、seed 无法解析等） |
+| `JOB_POLICY_INVALID` | 400 | `failurePolicy` 不是 `continue` / `stop` |
+| `QUEUE_EMPTY` | 404 | 没有可导出的任务（空队列，或没有任何任务带 spec） |
+| `QUEUE_IMPORT_INVALID` | 400 | 导入文件格式不对：不是 `schema: 1` 的对象、`jobs` 不是非空数组、超过 50 条、某一条不是对象或缺 `spec` |
+| `PRESET_NOT_FOUND` | 404 | 配方不存在 |
+| `PRESET_BUILTIN_READONLY` | 409 | 试图写入或删除 `example:` 开头的内置示例 |
+
+配方另有 `PRESET_ID_INVALID`（400，id 不合 `DRAFT_ID_RE`）、`PRESET_SPEC_INVALID`（400，spec 不是 JSON 对象）、
+`PRESET_TOO_LARGE`（400，超过 512 KB），都在 `app/presets.py`。
 
 ### 1.4 返回信封
 
@@ -68,6 +83,10 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 | `{ "spec": …, "issues": …, "summary": … }` | 归一化 / 校验 / 命令预览 |
 | `{ "models": … }` / `{ "drafts": … }` / `{ "draft": … }` | 模型与草稿 |
 | `{ "job": … }` / `{ "jobs": … }` | 任务 |
+| `{ "jobs": …, "count": …, "policy": … }` | `POST /api/jobs/batch` |
+| `{ "queue": …, "count": … }` | `GET /api/queue/export` |
+| `{ "jobs": …, "count": …, "skipped": [] }` | `POST /api/queue/import` |
+| `{ "presets": … }` / `{ "preset": … }` / `{ "ok": …, "id": … }` | 配方（列表 / 单个 / 保存 / 删除） |
 | `{ "item": … }` | 作品 |
 | `{ "settings": …, "resolved": …, "env": … }` | 设置 |
 | `{ "assets": … }` / `{ "asset": … }` | 素材探测 |
@@ -142,7 +161,7 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 | GET | `/api/spec/modes` | 生成模式元数据（`id` / `label` / `output` / `p0` / `requires`）与 `SPEC_VERSION` |
 | GET | `/api/spec/defaults?mode=` | 指定模式的默认 Spec（省略 `mode` 时用 `ref2va-multi`，即工作台的默认模式） |
 | POST | `/api/spec/normalize` | 归一化 Spec，返回自动吸附产生的 `issues` 与 `summary` |
-| POST | `/api/validate` | 28 条硬约束校验（后端权威），额外返回显存 / 耗时 `estimate` |
+| POST | `/api/validate` | 29 条硬约束校验（后端权威），额外返回显存 / 耗时 `estimate` |
 | POST | `/api/command/preview` | 生成 argv、展示串、`.ps1` / `.bat` 片段；`{ engineExe }` 可覆盖可执行文件 |
 | POST | `/api/command/export` | 导出脚本：`{ spec \| jobId, format: "ps1" \| "bat", path }` |
 
@@ -203,6 +222,13 @@ Spec 是工作台的唯一事实来源：所有控件只改 Spec，校验与命�
 k·stepFrames/24 .. (k·stepFrames+windowFrames)/24 秒`），所以界面上的窗口数不会和引擎算出的一致。
 `beats != windows` 时同时会有一条 `V28_WINDOW_PROMPT_BEATS` 警告。
 
+规则 29 `V29_OUTPUT_NAME_INVALID`（block，定位 `output.nameTemplate`）：填了 `output.name` 或
+`output.nameTemplate`、且输出目录可写时，若 `app.command.default_output_path()` 渲染不出可用文件名
+（含 `..`、路径分隔符、控制字符、Windows 保留设备名如 `con`，或渲染为空）就阻断。
+模板渲染优先级：`output.name`（原样文件名）> `output.nameTemplate` > 默认 `{mode}_{seed}`。
+可用占位符 `{mode}` `{seed}` `{steps}` `{frames}` `{size}` `{sampler}`；`{size}` 在 `prepare_spec`
+丢弃 `output.size` 后回退为 `{width}x{height}`；`safe_output_name()` 会把空占位符留下的连续分隔符折叠掉。
+
 ---
 
 ## 5. 模型、草稿与素材
@@ -225,12 +251,25 @@ k·stepFrames/24 .. (k·stepFrames+windowFrames)/24 秒`），所以界面上的
 | GET | `/api/specs/{id}` | 读取草稿 |
 | PUT | `/api/specs/{id}` | 归一化后保存草稿：`{ spec, title }` |
 | DELETE | `/api/specs/{id}` | 删除草稿 |
+| GET | `/api/presets` | 配方列表 `{ presets }`：先内置 5 个只读示例（`id` 以 `example:` 开头），再按文件名排序列出 `config/presets/*.json`；每条带 `id` / `title` / `description` / `mode` / `spec` / `builtin` / `createdAt` / `updatedAt` |
+| GET | `/api/presets/{id}` | 读取单个配方 `{ preset }`；不存在 → `404 PRESET_NOT_FOUND` |
+| POST | `/api/presets` | 保存配方 `{ id, title, spec }`：先跑 `prepare_spec` 归一化（与草稿一致），再写 `config/presets/<id>.json`，返回 `{ preset }`；`example:` 开头 → `409 PRESET_BUILTIN_READONLY` |
+| DELETE | `/api/presets/{id}` | 删除用户配方，返回 `{ ok, id }`；内置示例 → `409 PRESET_BUILTIN_READONLY`；不存在 → `404 PRESET_NOT_FOUND` |
 | POST | `/api/media/probe` | 素材探测 `{ paths }`（最多 64 个）：类型、尺寸、时长、大小 |
 | GET | `/api/media/preview?path=` | 白名单内的媒体流（图片 / 视频 / 音频） |
 | GET | `/api/media/thumb?path=&size=` | 队列页用的缩略图；无法解码时回退原文件 |
 
 素材预览的白名单只放行三类路径：设置里的输出根 / 模型根 / 数据根、用户刚通过原生选择框
 选过的路径、已保存草稿引用的路径。其余返回 `403`。
+
+配方（`app/presets.py`）就是一份可复用的 spec，加载配方与加载草稿是同一种操作：
+
+- 用户配方存 `config/presets/<id>.json`（schema 1，原子写，上限 512 KB）。`id` 与草稿共用校验；
+  `title` 为空时回退为原标题或 id；不提供 `description`。
+- 写盘前统一过 `prepare_spec`，所以存下来的配方一定可渲染（网格吸附、默认值合并都已落盘）。
+- 内置示例写在代码里（`BUILTIN_EXAMPLES`），**不落盘、不可改不可删**，id 为 `example:t2v` /
+  `example:i2v` / `example:fl2va` / `example:long-video` / `example:image`；它们不引用任何素材文件，
+  在只有模型、还没有素材的机器上也能直接加载。
 
 ### 5.1 模型下载中心（M3）
 
@@ -270,13 +309,15 @@ k·stepFrames/24 .. (k·stepFrames+windowFrames)/24 秒`），所以界面上的
 | --- | --- | --- |
 | GET | `/api/jobs?status=&limit=` | 队列列表；`status` 取 `queued` / `running` / `succeeded` / `failed` / `cancelled` / `interrupted` |
 | POST | `/api/jobs` | 校验通过后入队 `{ spec, title }`，返回 `{ job }` |
-| POST | `/api/jobs/batch` | 同一 Spec 按递增 seed 批量入队：`{ spec, title, count ≤ 50, seed, seedStep }` |
+| POST | `/api/jobs/batch` | 批量入队 `{ spec, title, count ≤ 50, seed, seedStep, steps[], samplers[], sizes[], cfgs[], failurePolicy, nameTemplate }`：seed 轴 + 四个可选轴做笛卡尔积，返回 `{ jobs, count, policy }` |
 | GET | `/api/jobs/{id}` | 任务详情（含 spec、argv、进度、诊断、产物） |
 | GET | `/api/jobs/{id}/logs?after=&limit=` | 增量日志分页；未知任务返回 404 而不是空日志 |
 | POST | `/api/jobs/{id}/cancel` | 取消排队中或运行中的任务（终止整棵进程树） |
 | POST | `/api/jobs/{id}/retry` | 复制为新任务重跑，不覆盖原记录 |
 | POST | `/api/jobs/{id}/reveal` | 在资源管理器中定位第一个产物 |
 | DELETE | `/api/jobs/{id}` | 删除已结束任务的记录；产物文件不动，进行中返回 `JOB_ACTIVE` |
+| GET | `/api/queue/export?includeFinished=&limit=` | 导出队列：`{ queue: { schema: 1, jobs: [{ title, mode, spec }] }, count }`；丢掉 id / argv / artifacts / progress。空队列返回 `404 QUEUE_EMPTY` |
+| POST | `/api/queue/import` | 导入队列 `{ queue: {schema: 1, jobs:[…]}, failurePolicy }`，上限 50；返回 `{ jobs, count, skipped }`，`skipped` 每条带 `{ index, title, code, message }`。格式错返回 `400 QUEUE_IMPORT_INVALID` |
 
 入队语义：
 
@@ -284,6 +325,17 @@ k·stepFrames/24 .. (k·stepFrames+windowFrames)/24 秒`），所以界面上的
   **校验上下文构建失败时拒绝入队**（`JOB_VALIDATION_UNAVAILABLE`），不会静默放行。
 - `POST /api/jobs/batch` 整批共用一次 `prepare_spec`，任一条阻断则整批拒绝；
   `count` 夹取到 `1..50`，`seed` 为 `-1` 时退化为从 0 开始的序号。
+- 批量矩阵（`app/batchplan.py` 的 `expand_matrix()`）：五个轴 seed（`seed` + `count` + `seedStep`）×
+  步数 × 采样器 × 尺寸 × CFG 做笛卡尔积，**seed 为最外层**（seed-major）；缺省的轴按单值处理，
+  所以旧的 seed 扫描是它的退化情形。展开后总组合数超过 **50** → `JOB_BATCH_TOO_LARGE`；
+  某轴的值解析不了 → `JOB_BATCH_INVALID`。`steps` 夹到 `1..100`、`cfgs` 夹到 `0..20`。
+  每个展开出来的 spec 仍各自走 `prepare_spec` / `validate_spec`。
+- `failurePolicy`（`continue` / `stop`）是**逐 job** 存的（`JobRunner._policies`），不是逐批次：
+  一个 `stop` 的 job 失败后，只取消同样标了 `stop` 的排队任务，不影响用户手动开始（默认 `continue`）的任务。
+  未知值 → `400 JOB_POLICY_INVALID`。
+- `nameTemplate` 写入 `spec.output.nameTemplate`，入队时由 `default_output_path()` 渲染成最终文件名（见 §4 规则 29）。
+- `POST /api/queue/import` 的坏 spec 是**单条跳过**：该条进 `skipped`，其余照常入队，不整批失败。
+- 导出端点用 `JobStore.list()`（不带 spec）拿列表，再逐条 `get()` 回填 spec；两次读取之间被删掉的任务直接不导出。
 
 ---
 

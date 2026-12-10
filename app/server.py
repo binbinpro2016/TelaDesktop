@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, instance, notify, paths, taskbar
+from .batchplan import BatchPlanError, batch_title, expand_matrix
 from .command import build_args, default_output_path, format_bat, format_ps1, preview_command
 from .config import SettingsStore
 from .dialogs import pick as pick_dialog
@@ -45,6 +46,8 @@ from .modelfiles import (
     import_models,
     move_model,
 )
+from .presets import PresetError, PresetStore
+from .queueio import export_jobs, plan_import
 from .runner import JobRunner
 from .services import EngineService
 from .thumbs import cached_thumb
@@ -136,6 +139,12 @@ class DraftPayload(BaseModel):
     title: str = ""
 
 
+class PresetPayload(BaseModel):
+    id: str = ""
+    title: str = ""
+    spec: dict[str, Any] = Field(default_factory=dict)
+
+
 class MediaProbePayload(BaseModel):
     paths: list[str] = Field(default_factory=list)
 
@@ -155,6 +164,12 @@ class BatchPayload(BaseModel):
     count: int = 1
     seed: int | None = None
     seedStep: int = 1
+    steps: list[int] | None = None
+    samplers: list[str] | None = None
+    sizes: list[str] | None = None
+    cfgs: list[float] | None = None
+    failurePolicy: str = "continue"
+    nameTemplate: str = ""
 
 
 class LibraryPatch(BaseModel):
@@ -198,7 +213,7 @@ def _error_payload(code: str, message: str, detail: str = "", actions: list[dict
 def _status_for(code: str) -> int:
     if code in {"ENGINE_BUSY", "JOB_NOT_CANCELLABLE", "JOB_ALREADY_RUNNING", "JOB_ACTIVE", "LIBRARY_NO_SPEC"}:
         return 409
-    if code in {"MODEL_IDS_EMPTY"}:
+    if code in {"MODEL_IDS_EMPTY", "JOB_BATCH_TOO_LARGE", "JOB_BATCH_INVALID"}:
         return 400
     if code in {"MODEL_EXISTS"}:
         return 409
@@ -210,13 +225,18 @@ def _status_for(code: str) -> int:
         return 409
     if code in {"MODEL_DOWNLOAD_CANCELLED"}:
         return 409
+    if code in {"PRESET_BUILTIN_READONLY"}:
+        return 409
     if code in {
         "ENGINE_NOT_FOUND",
         "ENGINE_NO_BACKUP",
         "ENGINE_ZIP_MISSING",
         "DRAFT_NOT_FOUND",
+        "PRESET_NOT_FOUND",
         "JOB_NOT_FOUND",
         "LIBRARY_NOT_FOUND",
+        # An empty queue is a "nothing there" answer, not a malformed request.
+        "QUEUE_EMPTY",
     }:
         return 404
     if code in {
@@ -479,6 +499,7 @@ class AppContext:
         self.hardware = HardwareCache()
         self.models = ModelCatalog(settings.model_roots)
         self.drafts = DraftStore(paths.config_dir() / "specs")
+        self.presets = PresetStore(paths.config_dir() / "presets")
         self.media = MediaGuard()
         # ``jobs_root`` is injectable so tests can isolate their data directory
         # without relying on process-wide env vars.
@@ -728,6 +749,12 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.exception_handler(DraftError)
     async def draft_error_handler(_request: Request, exc: DraftError):
+        return JSONResponse(
+            _error_payload(exc.code, exc.message, ""), status_code=_status_for(exc.code)
+        )
+
+    @app.exception_handler(PresetError)
+    async def preset_error_handler(_request: Request, exc: PresetError):
         return JSONResponse(
             _error_payload(exc.code, exc.message, ""), status_code=_status_for(exc.code)
         )
@@ -1255,6 +1282,33 @@ def create_app(ctx: AppContext) -> FastAPI:
         return {"downloads": await run_in_threadpool(ctx.downloads.cancel, model_id)}
 
     # ------------------------------------------------------------------
+    # presets（用户配方 + 只读内置示例）
+    # ------------------------------------------------------------------
+    @app.get("/api/presets")
+    async def presets_list() -> dict[str, Any]:
+        return {"presets": await run_in_threadpool(ctx.presets.list)}
+
+    @app.get("/api/presets/{preset_id}")
+    async def presets_get(preset_id: str) -> dict[str, Any]:
+        return {"preset": await run_in_threadpool(ctx.presets.get, preset_id)}
+
+    @app.post("/api/presets")
+    async def presets_save(payload: PresetPayload) -> dict[str, Any]:
+        # Same contract as a draft: a saved preset is always renderable, so it is
+        # normalized (grid-snapped, defaults merged) before it is written.
+        spec, _issues = await run_in_threadpool(prepare_spec, payload.spec)
+        return {
+            "preset": await run_in_threadpool(
+                ctx.presets.save, payload.id, spec, title=payload.title
+            )
+        }
+
+    @app.delete("/api/presets/{preset_id}")
+    async def presets_delete(preset_id: str) -> dict[str, Any]:
+        await run_in_threadpool(ctx.presets.delete, preset_id)
+        return {"ok": True, "id": preset_id}
+
+    # ------------------------------------------------------------------
     # drafts / media
     # ------------------------------------------------------------------
     @app.get("/api/specs")
@@ -1365,32 +1419,91 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.post("/api/jobs/batch")
     async def jobs_batch(payload: BatchPayload) -> dict[str, Any]:
-        """Enqueue the same spec with a run of seeds (batch seed sweep)."""
+        """Enqueue a seed sweep, or the cartesian product of the request's axes."""
         if not payload.spec:
             raise HTTPException(status_code=400, detail="缺少 spec")
-        count = max(1, min(int(payload.count or 1), 50))
-        prepared, _issues = await run_in_threadpool(prepare_spec, payload.spec)
-        base_seed = prepared.get("output", {}).get("seed", -1)
+        if payload.failurePolicy not in JobRunner.FAILURE_POLICIES:
+            raise JobError("未知的失败策略：{}".format(payload.failurePolicy), "JOB_POLICY_INVALID")
+        spec = dict(payload.spec)
+        out = dict(spec.get("output") or {})
         if payload.seed is not None:
-            base_seed = int(payload.seed)
-        step = int(payload.seedStep or 1) or 1
-        if base_seed is None or int(base_seed) < 0:
-            # A random/-1 seed cannot be swept; fall back to sequential indexes.
-            base_seed = 0
-        jobs: list[dict[str, Any]] = []
-        for index in range(count):
-            candidate = dict(prepared)
-            candidate["output"] = dict(prepared.get("output") or {})
-            candidate["output"]["seed"] = int(base_seed) + index * step
-            title = payload.title or ""
-            if count > 1:
-                title = f"{title or '批量'} · #{index + 1}"
-            jobs.append(
-                await run_in_threadpool(
-                    lambda spec=candidate, name=title: ctx.runner.submit(spec, title=name, extra_args=None)
+            out["seed"] = int(payload.seed)
+        if payload.nameTemplate.strip():
+            out["nameTemplate"] = payload.nameTemplate.strip()
+        spec["output"] = out
+        try:
+            rows = await run_in_threadpool(
+                lambda: expand_matrix(
+                    spec,
+                    seed_count=payload.count,
+                    seed_step=payload.seedStep,
+                    steps=payload.steps,
+                    samplers=payload.samplers,
+                    sizes=payload.sizes,
+                    cfgs=payload.cfgs,
                 )
             )
-        return {"jobs": jobs, "count": len(jobs)}
+        except BatchPlanError as exc:
+            raise JobError(exc.message, exc.code) from exc
+        base_title = payload.title or "批量"
+        jobs: list[dict[str, Any]] = []
+        for index, row in enumerate(rows):
+            axes = row["output"].get("axes") or {}
+            name = batch_title(base_title, index, axes) if len(rows) > 1 else base_title
+            jobs.append(
+                await run_in_threadpool(
+                    lambda spec=row, name=name: ctx.runner.submit(
+                        spec, title=name, extra_args=None, failure_policy=payload.failurePolicy
+                    )
+                )
+            )
+        return {"jobs": jobs, "count": len(jobs), "policy": payload.failurePolicy}
+
+    @app.get("/api/queue/export")
+    async def queue_export(includeFinished: bool = True, limit: int = 200) -> dict[str, Any]:
+        status = None if includeFinished else "queued"
+        jobs = await run_in_threadpool(ctx.jobs.list, status, max(1, min(int(limit), 500)))
+        # ``JobStore.list`` omits the spec on purpose; read it back per job so the
+        # export stays self-contained without widening the list payload.
+        with_specs: list[dict[str, Any]] = []
+        for item in jobs:
+            try:
+                with_specs.append(await run_in_threadpool(ctx.jobs.get, item["id"]))
+            except JobError:
+                # A job deleted between the two reads is simply not exported.
+                continue
+        try:
+            queue = await run_in_threadpool(export_jobs, with_specs)
+        except ValueError as exc:
+            raise JobError(str(exc), "QUEUE_EMPTY") from exc
+        return {"queue": queue, "count": len(queue["jobs"])}
+
+    @app.post("/api/queue/import")
+    async def queue_import(payload: dict[str, Any]) -> dict[str, Any]:
+        """Enqueue every spec in an exported queue. One bad spec is skipped, not fatal."""
+        try:
+            planned = await run_in_threadpool(plan_import, payload.get("queue"))
+        except ValueError as exc:
+            raise JobError(str(exc), "QUEUE_IMPORT_INVALID") from exc
+        policy = str(payload.get("failurePolicy") or "continue")
+        if policy not in JobRunner.FAILURE_POLICIES:
+            raise JobError(f"未知的失败策略：{policy}", "JOB_POLICY_INVALID")
+        jobs: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        for index, entry in enumerate(planned, start=1):
+            name = entry["title"] or f"导入 · #{index}"
+            try:
+                job = await run_in_threadpool(
+                    lambda entry=entry, name=name: ctx.runner.submit(
+                        entry["spec"], title=name, extra_args=None, failure_policy=policy
+                    )
+                )
+            except JobError as exc:
+                # One bad spec must not throw away the rest of the file.
+                skipped.append({"index": index, "title": name, "code": exc.code, "message": exc.message})
+                continue
+            jobs.append(job)
+        return {"jobs": jobs, "count": len(jobs), "skipped": skipped}
 
     @app.get("/api/jobs/{job_id}")
     async def jobs_get(job_id: str) -> dict[str, Any]:
