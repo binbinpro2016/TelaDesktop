@@ -374,3 +374,32 @@ def test_queue_export_rejects_empty_queue(client_env) -> None:
     response = client.get("/api/queue/export")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "QUEUE_EMPTY"
+
+
+def test_presets_api_lists_builtins_and_round_trips(client_env) -> None:
+    client, ctx, tmp_path = client_env
+    listed = client.get("/api/presets").json()["presets"]
+    assert len([item for item in listed if item["builtin"]]) == 5
+
+    saved = client.post("/api/presets", json={"id": "mine", "title": "Mine", "spec": {"mode": "t2v"}})
+    assert saved.status_code == 200
+    assert saved.json()["preset"]["title"] == "Mine"
+
+    assert client.delete("/api/presets/mine").status_code == 200
+    assert client.delete("/api/presets/example:t2v").status_code == 409
+
+
+def test_saved_preset_is_normalized_like_a_draft(client_env) -> None:
+    """A preset saved from a half-filled spec must load back renderable.
+
+    Drafts already run through prepare_spec before hitting disk; presets used to
+    store the raw payload, so a preset could carry a bare {"mode": ...} and break
+    the workbench on load.
+    """
+    client, ctx, tmp_path = client_env
+    response = client.post("/api/presets", json={"id": "sparse", "title": "Sparse", "spec": {"mode": "t2v"}})
+    assert response.status_code == 200
+    spec = response.json()["preset"]["spec"]
+    assert spec["output"]["frames"] == 73
+    assert spec["sampling"]["steps"] > 0
+    assert "prompt" in spec and "model" in spec

@@ -46,6 +46,7 @@ from .modelfiles import (
     import_models,
     move_model,
 )
+from .presets import PresetError, PresetStore
 from .queueio import export_jobs, plan_import
 from .runner import JobRunner
 from .services import EngineService
@@ -138,6 +139,12 @@ class DraftPayload(BaseModel):
     title: str = ""
 
 
+class PresetPayload(BaseModel):
+    id: str = ""
+    title: str = ""
+    spec: dict[str, Any] = Field(default_factory=dict)
+
+
 class MediaProbePayload(BaseModel):
     paths: list[str] = Field(default_factory=list)
 
@@ -218,11 +225,14 @@ def _status_for(code: str) -> int:
         return 409
     if code in {"MODEL_DOWNLOAD_CANCELLED"}:
         return 409
+    if code in {"PRESET_BUILTIN_READONLY"}:
+        return 409
     if code in {
         "ENGINE_NOT_FOUND",
         "ENGINE_NO_BACKUP",
         "ENGINE_ZIP_MISSING",
         "DRAFT_NOT_FOUND",
+        "PRESET_NOT_FOUND",
         "JOB_NOT_FOUND",
         "LIBRARY_NOT_FOUND",
         # An empty queue is a "nothing there" answer, not a malformed request.
@@ -489,6 +499,7 @@ class AppContext:
         self.hardware = HardwareCache()
         self.models = ModelCatalog(settings.model_roots)
         self.drafts = DraftStore(paths.config_dir() / "specs")
+        self.presets = PresetStore(paths.config_dir() / "presets")
         self.media = MediaGuard()
         # ``jobs_root`` is injectable so tests can isolate their data directory
         # without relying on process-wide env vars.
@@ -738,6 +749,12 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.exception_handler(DraftError)
     async def draft_error_handler(_request: Request, exc: DraftError):
+        return JSONResponse(
+            _error_payload(exc.code, exc.message, ""), status_code=_status_for(exc.code)
+        )
+
+    @app.exception_handler(PresetError)
+    async def preset_error_handler(_request: Request, exc: PresetError):
         return JSONResponse(
             _error_payload(exc.code, exc.message, ""), status_code=_status_for(exc.code)
         )
@@ -1263,6 +1280,33 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.post("/api/models/downloads/{model_id}/cancel")
     async def downloads_cancel(model_id: str) -> dict[str, Any]:
         return {"downloads": await run_in_threadpool(ctx.downloads.cancel, model_id)}
+
+    # ------------------------------------------------------------------
+    # presets（用户配方 + 只读内置示例）
+    # ------------------------------------------------------------------
+    @app.get("/api/presets")
+    async def presets_list() -> dict[str, Any]:
+        return {"presets": await run_in_threadpool(ctx.presets.list)}
+
+    @app.get("/api/presets/{preset_id}")
+    async def presets_get(preset_id: str) -> dict[str, Any]:
+        return {"preset": await run_in_threadpool(ctx.presets.get, preset_id)}
+
+    @app.post("/api/presets")
+    async def presets_save(payload: PresetPayload) -> dict[str, Any]:
+        # Same contract as a draft: a saved preset is always renderable, so it is
+        # normalized (grid-snapped, defaults merged) before it is written.
+        spec, _issues = await run_in_threadpool(prepare_spec, payload.spec)
+        return {
+            "preset": await run_in_threadpool(
+                ctx.presets.save, payload.id, spec, title=payload.title
+            )
+        }
+
+    @app.delete("/api/presets/{preset_id}")
+    async def presets_delete(preset_id: str) -> dict[str, Any]:
+        await run_in_threadpool(ctx.presets.delete, preset_id)
+        return {"ok": True, "id": preset_id}
 
     # ------------------------------------------------------------------
     # drafts / media
