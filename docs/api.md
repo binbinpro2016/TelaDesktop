@@ -67,6 +67,7 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 | `QUEUE_IMPORT_INVALID` | 400 | 导入文件格式不对：不是 `schema: 1` 的对象、`jobs` 不是非空数组、超过 50 条、某一条不是对象或缺 `spec` |
 | `PRESET_NOT_FOUND` | 404 | 配方不存在 |
 | `PRESET_BUILTIN_READONLY` | 409 | 试图写入或删除 `example:` 开头的内置示例 |
+| `JOB_ALIAS_FAILED` | 400 | 非 ASCII 素材 / 输出路径无法映射到 ASCII 别名：素材不存在、或找不到可写的纯 ASCII 临时目录（见 §6） |
 
 配方另有 `PRESET_ID_INVALID`（400，id 不合 `DRAFT_ID_RE`）、`PRESET_SPEC_INVALID`（400，spec 不是 JSON 对象）、
 `PRESET_TOO_LARGE`（400，超过 512 KB），都在 `app/presets.py`。
@@ -318,7 +319,7 @@ k·stepFrames/24 .. (k·stepFrames+windowFrames)/24 秒`），所以界面上的
 | GET | `/api/jobs?status=&limit=` | 队列列表；`status` 取 `queued` / `running` / `succeeded` / `failed` / `cancelled` / `interrupted` |
 | POST | `/api/jobs` | 校验通过后入队 `{ spec, title }`，返回 `{ job }` |
 | POST | `/api/jobs/batch` | 批量入队 `{ spec, title, count ≤ 50, seed, seedStep, steps[], samplers[], sizes[], cfgs[], failurePolicy, nameTemplate }`：seed 轴 + 四个可选轴做笛卡尔积，返回 `{ jobs, count, policy }` |
-| GET | `/api/jobs/{id}` | 任务详情（含 spec、argv、进度、诊断、产物） |
+| GET | `/api/jobs/{id}` | 任务详情（含 spec、argv、进度、诊断、产物；素材或输出路径非 ASCII 时另有 `aliases`） |
 | GET | `/api/jobs/{id}/logs?after=&limit=` | 增量日志分页；未知任务返回 404 而不是空日志 |
 | POST | `/api/jobs/{id}/cancel` | 取消排队中或运行中的任务（终止整棵进程树） |
 | POST | `/api/jobs/{id}/retry` | 复制为新任务重跑，不覆盖原记录 |
@@ -344,6 +345,20 @@ k·stepFrames/24 .. (k·stepFrames+windowFrames)/24 秒`），所以界面上的
 - `nameTemplate` 写入 `spec.output.nameTemplate`，入队时由 `default_output_path()` 渲染成最终文件名（见 §4 规则 29）。
 - `POST /api/queue/import` 的坏 spec 是**单条跳过**：该条进 `skipped`，其余照常入队，不整批失败。
 - 导出端点用 `JobStore.list()`（不带 spec）拿列表，再逐条 `get()` 回填 spec；两次读取之间被删掉的任务直接不导出。
+- **非 ASCII 素材 / 输出路径**（`app/pathalias.py`）：入队时把参考素材、首尾帧、`--audio`、
+  画布 / 遮罩与 `-o` 改写成任务私有 ASCII 工作区的路径（同卷硬链接、跨卷复制），
+  `argv` 里是执行用的别名路径，`display` 里仍是用户原本的中文路径；成功后成品移回
+  `spec.output.dir`（为空则用设置里的输出目录）与渲染出的文件名，工作区随即删除。
+  任务详情因此多一个可选字段：
+
+  ```json
+  "aliases": { "root": "…\\alias\\<jobId>", "output": "…\\out.mp4",
+               "destination": "…\\成片\\小狐狸.mp4", "inputs": 1 }
+  ```
+
+  全 ASCII 的 spec 没有这个字段（值为 `null`），行为与以前完全一致。别名计划失败
+  （素材不存在、找不到可写的 ASCII 目录）返回 `400 JOB_ALIAS_FAILED`，不会留下排队任务。
+  `POST /api/command/export` 遇到带 `aliases` 的任务会改用 `job.spec` 重建 argv（别名目录已经不存在了）。
 
 ---
 

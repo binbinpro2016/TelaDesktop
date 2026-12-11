@@ -328,11 +328,25 @@ class JobStore:
                     conn.execute(f"UPDATE jobs SET {assignments} WHERE id = ?", (*values, job_id))
         return snapshot
 
-    def update_plan(self, job_id: str, *, argv: list[str], display: str) -> dict[str, Any]:
-        """Persist the final argv once the job's asset paths are known."""
+    def update_plan(
+        self,
+        job_id: str,
+        *,
+        argv: list[str],
+        display: str,
+        aliases: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Persist the final argv once the job's asset paths are known.
+
+        ``aliases`` records the ASCII workspace used when a media or output path
+        is non-ASCII (see ``app/pathalias.py``); it is cleared, not carried over,
+        when a job needs none.
+        """
+        patch: dict[str, Any] = {"argv": list(argv or []), "display": display or ""}
+        patch["aliases"] = aliases
         snapshot = self._patch(
             job_id,
-            {"argv": list(argv or []), "display": display or ""},
+            patch,
             columns={"argv_json": json.dumps(list(argv or []), ensure_ascii=False)},
         )
         return self._public(snapshot, include_spec=True)
@@ -556,6 +570,9 @@ class JobStore:
             data["spec"] = snapshot.get("spec") or {}
             data["argv"] = snapshot.get("argv") or []
             data["display"] = snapshot.get("display") or ""
+            # Execution detail: the ASCII workspace the runner used for a
+            # non-ASCII asset/output path. Absent for the normal case.
+            data["aliases"] = snapshot.get("aliases")
         return data
 
     def _public_from_row(self, row: dict[str, Any]) -> dict[str, Any]:

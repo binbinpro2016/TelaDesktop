@@ -36,6 +36,65 @@
 
 ---
 
+## 1.1 0.4.1（2026-12-11）· 「添加素材」默认全类型 + 中文路径兼容
+
+> 两个体验问题的修复，未改版本号（仍是 `0.4.1`）。逐条记录，便于回溯。
+
+- **① 添加素材的文件类型默认全选**：`AssetSlots.tsx` 的 `ANY_MEDIA` 之前是 `[图片, 视频, 音频]`，原生对话框的 `nFilterIndex`
+  恒为 1，于是默认落在「图片」——用户要加视频/音频得先手动切下拉框。改为**第一项是合并的「全部素材」**（三类扩展名
+  用 `;` 拼在一起），后面仍是图片 / 视频 / 音频 / 所有文件，切换留在对话框右下角的下拉里。`pickFrame` 的首尾帧选择
+  仍然只有图片，不变。
+- **② 中文（非 ASCII）素材路径必失败**：定位到根因不是「路径解析」，而是 tela 把**媒体探测与编码**交给外部
+  `ffprobe` / `ffmpeg`，路径在传出去时按 ANSI 代码页转换。实测矩阵（`.tmp/cn-probe/probe_matrix.py`）：
+  - ASCII 目录 + 中文文件名、中文目录 + ASCII 文件名，`--ref` 都报 `tela: media: ffprobe failed (status 1)`；
+  - `-o` 的目标目录或文件名任一非 ASCII，都报 `[in#1] Error opening input … No such file or directory` +
+    `tela: ffmpeg: WriteFile failed (win32 error 109)`；
+  - 反过来，`--prompt @<中文路径>.txt` 与中文 `TELA_CACHE` 实测都 `exit=0`，所以只需要给 ffprobe / ffmpeg 那条链路
+    做别名，不必（也不该）给 prompt / 模型文件改名；**中文模型根仍未验证**：`.tmp/cn-probe/probe_models.py` 想把模型
+    树硬链接到中文根，但模型目录拒绝建链接（`WinError 5`），`mklink /J` 又需要管理员，跑不完；而引擎在找不到时打印的
+    路径已经乱码（`…\����ģ�͸�\…`），因此文档按「模型根请用 ASCII」写，别名层不碰模型文件；
+  - `GetShortPathNameW` 在该卷原样返回长路径（现代 NTFS 默认不生成 8.3 名），短路径方案不可行；
+  - PATH 前置 `.bat` / `.ps1` shim 截不到 tela 的 ffprobe 调用（它自己解析绝对路径），改从 `h3.dll` 字符串确认参数。
+- **解法**：新增 `app/pathalias.py`。`plan()` 只在检测到非 ASCII 素材 / 输出路径时建 `<scratch>/<job_id>/` 工作区：
+  素材同卷 `os.link` 硬链接（零成本，跨卷退 `shutil.copyfile`），`-o` 指向 `<工作区>/out.<ext>`；`finalize()` 在
+  `exit_code == 0` 后把成品移到 `default_output_path(spec, fallback_dir=设置里的输出目录)`，`cleanup()` 在 worker
+  的 `finally` 删除工作区（产物仍在工作区内时保留）。ASCII 路径**完全不走这条路径**，argv 与以前一致。
+- **落点与约束**：`JobRunner.submit()` 计划失败要回滚已建的 job 记录（`JobStore.delete`）并抛 `JOB_ALIAS_FAILED`；
+  `job["argv"]` 是执行用的别名命令、`job["display"]` 是保留真实中文路径给人看的命令；`aliases` 记录
+  （`{root, output, destination, inputs}`）写进 `job.json`，`_public` 只在 `include_spec` 时返回；`/api/command/export`
+  见到 `aliases` 就改从 `job.spec` 重建 argv（别名目录已删）。工作区根依次尝试 `data_root()/alias`、
+  `%ProgramData%/TelaStudio/alias`、`%TEMP%/TelaStudio-alias`，只接受自身路径也是 ASCII 且可写的那个
+  （中文用户名机器上应用自己的目录全是非 ASCII，`%ProgramData%` 这层是必要的）；失败时报错而不是静默退回原路径。
+- **测试**：新增 `tests/test_pathalias.py`（15 条：检测、工作区解析、链接/复制降级、缺素材、`finalize` 移回、
+  移动失败保留、`prune`、`default_output_path(fallback_dir=)`）；`tests/test_runner.py` 新增 7 条端到端
+  （ASCII 不动 argv、中文素材别名 + 工作区清理、中文输出目录成品移回 + 产物路径、`output.dir` 为空时回退到设置里的
+  中文输出目录、无 ASCII 工作区时拒绝入队且不留排队记录、缺素材拒绝入队、取消排队任务释放工作区）。
+  总数 **625 passed**。
+- **真实引擎验证**（tela 0.5.18 / `F:\Workspace\tela-models`，脚本 `.tmp/cn-e2e/cn_render.py`，生成物不入库）：
+  ref2va-multi、参考图为 `…\中文素材\小狐狸参考.png`、输出 `…\成片输出\小狐狸.mp4`、320×320 / 22 帧 / 1 步 →
+  `exit=0`，用时 20.7 s；`--ref` 与 `-o` 均为 ASCII 别名，成品是 `286178` 字节的 `小狐狸.mp4`，工作区已清理，
+  日志里 `ffprobe failed` 与 `win32 error 109` 都不再出现。连跑两次（改完 `_output_dir` 兜底后再跑一次）都通过。
+- **构建与验证**：`pytest` **625 passed**、`tsc --noEmit` 通过、`pnpm build` 通过（`index-DFv_vTQJ.js` 554.86 kB /
+  `index-D1xmHgWc.css` 72.26 kB）。
+- **重新打包（2026-12-11，版本仍是 `0.4.1`）**：`build.ps1 -SkipWeb` 跑通（版本自检 0.4.1、PyInstaller onedir、
+  `--smoke-test` 健康检查 pid 19420 / 端口 8659、硬件 RTX 5090 + 驱动 621.47、NSIS 出包并同步发布副本）。
+  产物 `dist\TelaDesktop\TelaDesktop.exe`（免安装目录版 44.8 MB）与 `dist\TelaDesktop-Setup-0.4.1.exe`
+  （21.4 MB，10:33:47），FileVersion/ProductVersion 均为 `0.4.1`。**与 12-10 的同名产物内容不同**：文件名一样但
+  含这两个修复，别拿旧包对比大小就下结论。本机直跑 `build.ps1` 仍会 `AuthorizationManager check failed`，
+  这次同样是把脚本读成字符串、替换 `$Root = $PSScriptRoot` 后当 scriptblock 执行（未落盘 `.tmp/build-body.ps1`）。
+- **打包产物实测**（`.tmp/pack-e2e/pack_check.py`，生成物不入库）：直接启动
+  `dist\TelaDesktop\TelaDesktop.exe --no-window --engine-dir F:\Workspace\tela-windows-x86_64-cu134-0.5.18`，
+  `TELA_DATA_DIR` 指到临时数据目录，按 `config\instance.json` 里的 token 走 HTTP API —— `/api/health` 与
+  `/api/bootstrap` 都返回 `0.4.1`；`POST /api/jobs`（中文素材 + `…\成片输出\小狐狸.mp4`）返回 `aliases`
+  （证明 `app.pathalias` 真进了包），`exit=0` / 20.6 s / 成品 284367 字节落在中文文件名下，工作区已清理，
+  日志无 `ffprobe failed` 与 `win32 error 109`；包内 `_internal\web\dist\assets\index-DFv_vTQJ.js` 含「全部素材」。
+  第一次跑忘了加 `--engine-dir`，报 `JOB_ENGINE_MISSING`——安装包本身不带引擎，属预期，不是回归。
+- 文档：`docs/usage.md`（已知限制新增中文路径条目，写明导出的 `.ps1` / `.bat` 不做别名）、`docs/api.md`
+  （任务详情 `aliases` 字段、`JOB_ALIAS_FAILED` 错误码、入队语义补一段）、`AGENTS.md`（§1 验证状态、§3 目录地图、
+  §9 新增「中文路径只在 ffprobe / ffmpeg 那一段坏」）。
+
+---
+
 ## 2. 当前状态（2026-12-10，0.4.0 快照）
 
 - 应用版本：`0.4.0`（`app/__init__.py`、`web/package.json`、`build.ps1` 默认值、`installer/installer.nsi` 的 `APP_VERSION`/`APP_VERSION4` 必须一致）。

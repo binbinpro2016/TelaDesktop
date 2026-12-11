@@ -1166,17 +1166,19 @@ def create_app(ctx: AppContext) -> FastAPI:
 
         engine_exe = await run_in_threadpool(_active_engine_exe, ctx)
 
+        job: dict[str, Any] | None = None
         if payload.jobId:
             job = await run_in_threadpool(ctx.jobs.get, payload.jobId)
-            argv = [str(item) for item in (job.get("argv") or [])]
-            if not argv:
+            if not job.get("argv"):
                 raise JobError("任务没有保存可导出的命令", "JOB_COMMAND_MISSING")
-            # The stored argv starts with the display name; point it at the
-            # engine that actually runs renders on this machine.
-            argv[0] = engine_exe
-            description = f"job {payload.jobId}"
-        else:
-            raw = payload.spec if payload.spec else {"mode": payload.mode or DEFAULT_MODE}
+
+        # A job whose asset or output path was non-ASCII ran against ASCII
+        # stand-ins that were deleted afterwards, so its argv is not runnable.
+        # Export the user's real paths instead, exactly like a spec export.
+        if job is None or job.get("aliases"):
+            raw = job.get("spec") if job is not None else None
+            if not raw:
+                raw = payload.spec if payload.spec else {"mode": payload.mode or DEFAULT_MODE}
             spec, _issues = prepare_spec(raw)
             stem = target.stem or "tela"
             prompt_path = parent / f"{stem}.prompt.txt"
@@ -1199,7 +1201,13 @@ def create_app(ctx: AppContext) -> FastAPI:
                     output_path=default_output_path(spec),
                 ),
             ]
-            description = f"mode {spec.get('mode')}"
+            description = f"job {payload.jobId}" if job is not None else f"mode {spec.get('mode')}"
+        else:
+            argv = [str(item) for item in (job.get("argv") or [])]
+            # The stored argv starts with the display name; point it at the
+            # engine that actually runs renders on this machine.
+            argv[0] = engine_exe
+            description = f"job {payload.jobId}"
 
         line = format_ps1(argv) if fmt == "ps1" else format_bat(argv)
         stamp = now_iso()

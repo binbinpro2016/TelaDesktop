@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import notify as notify_module
+from . import pathalias
 from . import power
 from .command import build_args, default_output_path, format_command_line
 from .diagnose import diagnose, engine_missing, engine_unavailable
@@ -147,6 +148,7 @@ class JobRunner:
         engine_provider: Callable[[], dict[str, Any] | None],
         env_provider: Callable[[], dict[str, str]] | None = None,
         output_dir_provider: Callable[[], Path] | None = None,
+        alias_root_provider: Callable[[], Path | None] | None = None,
         validation_context_provider: Callable[[], ValidationContext] | None = None,
         prevent_sleep_provider: Callable[[], bool] | None = None,
         notify_provider: Callable[[], bool] | None = None,
@@ -158,6 +160,8 @@ class JobRunner:
         self._engine_provider = engine_provider
         self._env_provider = env_provider or (lambda: {})
         self._output_dir_provider = output_dir_provider or (lambda: Path.cwd())
+        self._alias_root_provider = alias_root_provider
+        self._alias_pruned = False
         self._validation_context_provider = validation_context_provider
         self._prevent_sleep_provider = prevent_sleep_provider or (lambda: False)
         self._notify_provider = notify_provider or (lambda: False)
@@ -223,7 +227,9 @@ class JobRunner:
         self._assert_runnable(prepared)
 
         output_path = default_output_path(prepared)
-        prompt_path = "<pending>"
+        # The engine names the file itself when ``output.dir`` is empty, so this
+        # is only used to know where an aliased render has to be moved *to*.
+        destination = default_output_path(prepared, fallback_dir=self._output_dir())
         job_id = self.store.create(
             prepared,
             title=title,
@@ -239,15 +245,51 @@ class JobRunner:
         root = self.store.job_dir(job_id)
         prompt_path = str(root / "assets" / "prompt.txt")
         negative_path = str(root / "assets" / "prompt-neg.txt")
+        try:
+            aliases = None
+            if pathalias.needed(prepared, destination):
+                aliases = pathalias.plan(
+                    prepared,
+                    job_id=job_id,
+                    destination=destination,
+                    root=self._alias_root(),
+                )
+        except pathalias.AliasError as exc:
+            # The record already exists; leaving it queued would strand a job
+            # that can never run.
+            self._policies.pop(job_id, None)
+            try:
+                self.store.delete(job_id)
+            except JobError:  # pragma: no cover - record was just created
+                pass
+            raise JobError(f"无法准备中文路径的临时别名：{exc}", "JOB_ALIAS_FAILED") from exc
+        runtime_spec = aliases.spec if aliases else prepared
+        run_output = aliases.output if aliases else output_path
         argv = ["tela.exe", *build_args(
+            runtime_spec,
+            prompt_path=prompt_path,
+            negative_path=negative_path,
+            output_path=run_output,
+        )]
+        if extra_args:
+            argv.extend(extra_args)
+        # ``display`` stays honest: it is the command the user could paste into a
+        # terminal, so it keeps the real paths even when the engine runs against
+        # the ASCII stand-ins.
+        shown = ["tela.exe", *build_args(
             prepared,
             prompt_path=prompt_path,
             negative_path=negative_path,
             output_path=output_path,
         )]
         if extra_args:
-            argv.extend(extra_args)
-        job = self.store.update_plan(job_id, argv=argv, display=format_command_line(argv))
+            shown.extend(extra_args)
+        job = self.store.update_plan(
+            job_id,
+            argv=argv,
+            display=format_command_line(shown),
+            aliases=aliases.record if aliases else None,
+        )
         self.bus.publish(
             "job.created",
             {"jobId": job_id, "status": "queued", "mode": job["mode"], "createdAt": job["createdAt"]},
@@ -265,12 +307,15 @@ class JobRunner:
                 cancelled = self.store.cancel(item["id"])
             except JobError:
                 continue
+            self._cleanup_alias(item["id"])
             self.bus.publish("job.cancelled", {"jobId": item["id"], "durationS": cancelled.get("durationS")})
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         job = self.store.get(job_id)
         if job["status"] == "queued":
             cancelled = self.store.cancel(job_id)
+            # It never ran, so nothing else will release its ASCII workspace.
+            self._cleanup_alias(job_id)
             self.bus.publish("job.cancelled", {"jobId": job_id, "durationS": cancelled.get("durationS")})
             return cancelled
         if job["status"] != "running":
@@ -349,6 +394,54 @@ class JobRunner:
             self._notifier(title, body, error=is_error)
         except Exception:  # pragma: no cover - notifier is native / best effort
             log.debug("system notification failed", exc_info=True)
+
+    # -- ascii path aliases -------------------------------------------------
+    def _output_dir(self) -> Path | None:
+        """Settings output directory, or ``None`` when it cannot be read."""
+        try:
+            return self._output_dir_provider()
+        except Exception:  # pragma: no cover - local settings read, stay safe
+            log.warning("output directory setting could not be read", exc_info=True)
+            return None
+
+    def _alias_root(self) -> Path | None:
+        """A writable directory whose absolute path is pure ASCII, if any."""
+        if self._alias_root_provider is not None:
+            root = self._alias_root_provider()
+            if root is None:
+                return None
+            try:
+                Path(root).mkdir(parents=True, exist_ok=True)
+            except OSError:
+                return None
+            return Path(root)
+        root = pathalias.scratch_root()
+        if root is not None and not self._alias_pruned:
+            # One sweep per process: a hard kill leaves workspaces behind, and
+            # the job records they belonged to are gone.
+            self._alias_pruned = True
+            try:
+                pathalias.prune(root, self.store.exists)
+            except Exception:  # pragma: no cover - best effort
+                log.debug("ascii alias prune failed", exc_info=True)
+        return root
+
+    def _cleanup_alias(self, job_id: str) -> None:
+        """Drop the job's ASCII workspace unless its only artefact lives there."""
+        try:
+            job = self.store.get(job_id)
+        except JobError:
+            return
+        record = job.get("aliases")
+        if not record:
+            return
+        root = str(record.get("root") or "")
+        for item in job.get("artifacts") or []:
+            if root and str(item.get("path") or "").startswith(root):
+                # The move to the real destination failed; this is now the only
+                # copy of the render, so keep the workspace instead of deleting.
+                return
+        pathalias.cleanup(record, job_id)
 
     # -- taskbar progress --------------------------------------------------
     def _taskbar_start(self) -> None:
@@ -437,6 +530,9 @@ class JobRunner:
                 if self._job_object is not None:
                     self._job_object.close()
                     self._job_object = None
+                # Runs on every terminal path (succeeded, failed, cancelled) and
+                # keeps the workspace when the render could not be moved out.
+                self._cleanup_alias(job_id)
                 policy = self._policies.pop(job_id, "continue")
                 try:
                     status = self.store.get(job_id)["status"]
@@ -642,7 +738,10 @@ class JobRunner:
             return
 
         if exit_code == 0:
-            artifacts = self._collect_artifacts(job)
+            # A render that ran against ASCII stand-ins lives in the job's
+            # workspace; put it where the user asked for it before indexing.
+            _final, leftover = pathalias.finalize(job.get("aliases"))
+            artifacts = self._collect_artifacts(job, extra=[leftover] if leftover else None)
             finished = self.store.finish(job_id, "succeeded", exit_code=exit_code, artifacts=artifacts)
             self.bus.publish(
                 "job.finished",
@@ -679,10 +778,12 @@ class JobRunner:
         )
         self._notify_terminal(job_id, "failed", error)
 
-    def _collect_artifacts(self, job: dict[str, Any]) -> list[dict[str, Any]]:
+    def _collect_artifacts(
+        self, job: dict[str, Any], *, extra: list[Path] | None = None
+    ) -> list[dict[str, Any]]:
         """Only pick files the job could plausibly have produced."""
         output_path = str(job.get("outputPath") or "").strip()
-        candidates: list[Path] = []
+        candidates: list[Path] = list(extra or [])
         if output_path:
             exact = Path(output_path)
             if exact.is_file():

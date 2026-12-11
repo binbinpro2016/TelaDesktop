@@ -116,10 +116,12 @@ def _runner(
     notify: bool = False,
     notifier=None,
     taskbar=None,
+    alias_root: Path | None = None,
+    output_dir: Path | None = None,
 ):
     store = JobStore(tmp_path / "jobs")
     bus = EventBus()
-    out_dir = tmp_path / "out"
+    out_dir = output_dir or (tmp_path / "out")
     out_dir.mkdir(parents=True, exist_ok=True)
     events: list[tuple[str, dict]] = []
     bus.publish = lambda event_type, data=None: (  # type: ignore[assignment]
@@ -147,6 +149,7 @@ def _runner(
         notify_provider=lambda: notify,
         notifier=notifier,
         taskbar=taskbar,
+        alias_root_provider=(lambda: alias_root) if alias_root is not None else None,
     )
     _LIVE_RUNNERS.append(runner)
     return runner, store, events, out_dir
@@ -642,3 +645,177 @@ def test_cancelled_job_left_in_the_queue_never_starts_the_engine(
     assert not (out_dir / "b.mp4").exists()
     started = [payload for name, payload in events if name == "job.started" and payload.get("jobId") == leftover["id"]]
     assert started == []
+
+
+# -- non-ASCII paths ------------------------------------------------------
+def _asset(tmp_path: Path, *parts: str, payload: bytes = b"png") -> Path:
+    asset = tmp_path.joinpath(*parts)
+    asset.parent.mkdir(parents=True, exist_ok=True)
+    asset.write_bytes(payload)
+    return asset
+
+
+def _arg(argv: list[str], flag: str) -> str:
+    return argv[argv.index(flag) + 1]
+
+
+def test_ascii_paths_keep_the_engine_argv_untouched(tmp_path: Path, fake_engine: Path) -> None:
+    """The alias layer must be a no-op for the normal case."""
+    alias_root = tmp_path / "alias"
+    runner, store, events, out_dir = _runner(tmp_path, fake_engine, alias_root=alias_root)
+    job = runner.submit(_spec(tmp_path), title="ascii", extra_args=["--name", "out.mp4"])
+    assert job["aliases"] is None
+    assert _arg(job["argv"], "-o") == str(out_dir / "out.mp4")
+    assert "out.mp4" in job["display"]
+    _wait(store, job["id"])
+    assert not alias_root.exists()
+
+
+def _wait_gone(path: Path, timeout: float = 6.0) -> None:
+    """The worker releases the workspace in its ``finally``, after ``finish``."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not path.exists():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"{path} was not cleaned up")
+
+
+def test_non_ascii_asset_is_aliased_and_the_workspace_is_cleaned(
+    tmp_path: Path, fake_engine: Path
+) -> None:
+    alias_root = tmp_path / "alias"
+    runner, store, events, out_dir = _runner(tmp_path, fake_engine, alias_root=alias_root)
+    asset = _asset(tmp_path, "素材", "参考.png")
+    spec = _spec(tmp_path, refs=[{"id": "r1", "kind": "image", "path": str(asset)}])
+
+    job = runner.submit(spec, title="cn", extra_args=["--name", "out.mp4"])
+    alias_ref = _arg(job["argv"], "--ref")
+    assert alias_ref.isascii(), alias_ref
+    assert Path(alias_ref).read_bytes() == asset.read_bytes()
+
+    record = job["aliases"]
+    assert record and record["root"] == str(alias_root / job["id"])
+    assert record["output"] is None  # the destination was ASCII
+    # The queued command still names the file the user actually picked.
+    assert str(asset) in job["display"]
+
+    done = _wait(store, job["id"])
+    assert done["status"] == "succeeded", done
+    assert (out_dir / "out.mp4").is_file()
+    _wait_gone(Path(record["root"]))
+
+
+def test_non_ascii_output_directory_gets_the_render_moved_back(
+    tmp_path: Path, fake_engine: Path
+) -> None:
+    alias_root = tmp_path / "alias"
+    runner, store, events, out_dir = _runner(tmp_path, fake_engine, alias_root=alias_root)
+    target_dir = tmp_path / "成片输出"
+    target_dir.mkdir()
+    spec = _spec(tmp_path)
+    spec["output"] = {"dir": str(target_dir), "name": "成片.mp4", "frames": 73}
+
+    job = runner.submit(spec, title="cn-out")
+    alias_out = _arg(job["argv"], "-o")
+    assert alias_out.isascii(), alias_out
+    record = job["aliases"]
+    assert record["output"] == alias_out
+    assert record["destination"] == str(target_dir / "成片.mp4")
+    # ``-o`` is the only hint the engine gets; the displayed command keeps the
+    # path the user typed.
+    assert str(target_dir / "成片.mp4") in job["display"]
+
+    done = _wait(store, job["id"])
+    assert done["status"] == "succeeded", done
+    final = target_dir / "成片.mp4"
+    assert final.is_file()
+    assert str(final) in [item["path"] for item in done["artifacts"]]
+    _wait_gone(Path(record["root"]))
+
+
+def test_non_ascii_assets_without_an_ascii_scratch_fail_the_submit(
+    tmp_path: Path, fake_engine: Path, monkeypatch
+) -> None:
+    from app import pathalias
+    from app.jobs import JobError
+
+    runner, store, events, _out = _runner(tmp_path, fake_engine, alias_root=None)
+    asset = _asset(tmp_path, "素材", "参考.png")
+    spec = _spec(tmp_path, refs=[{"id": "r1", "kind": "image", "path": str(asset)}])
+
+    # No provider and no ASCII candidate: refuse up front instead of failing
+    # 20 s later inside ffprobe.
+    monkeypatch.setattr(pathalias, "scratch_root", lambda candidates=None: None)
+    with pytest.raises(JobError) as info:
+        runner.submit(spec)
+    assert info.value.code == "JOB_ALIAS_FAILED"
+    # A job that can never run must not be left behind in the queue.
+    assert store.list() == []
+
+
+def test_output_falls_back_to_the_settings_directory(
+    tmp_path: Path, fake_engine: Path
+) -> None:
+    """``output.dir`` empty + non-ASCII setting: still one concrete destination."""
+    cn_out = tmp_path / "中文输出"
+    cn_out.mkdir()
+    alias_root = tmp_path / "alias"
+    runner, store, _events, out_dir = _runner(
+        tmp_path, fake_engine, alias_root=alias_root, output_dir=cn_out
+    )
+    spec = _spec(tmp_path)
+    spec["output"] = {"dir": "", "name": "", "frames": 73, "seed": 5}
+
+    job = runner.submit(spec, title="fallback")
+    record = job["aliases"]
+    assert record is not None
+    # The engine names the file itself, so the alias layer renders the app's own
+    # template to know what the finished file has to be called.
+    assert record["destination"] == str(cn_out / "i2v_5.mp4")
+    # ``outputPath`` keeps meaning "what the spec asked for"; the concrete
+    # destination is only execution detail.
+    assert job["outputPath"] is None
+
+    done = _wait(store, job["id"])
+    assert done["status"] == "succeeded", done
+    assert (cn_out / "i2v_5.mp4").is_file()
+    assert str(cn_out / "i2v_5.mp4") in [item["path"] for item in done["artifacts"]]
+    _wait_gone(Path(record["root"]))
+
+
+def test_missing_asset_is_rejected_before_the_engine_starts(
+    tmp_path: Path, fake_engine: Path
+) -> None:
+    from app.jobs import JobError
+
+    runner, store, events, _out = _runner(tmp_path, fake_engine, alias_root=tmp_path / "alias")
+    spec = _spec(
+        tmp_path,
+        refs=[{"id": "r1", "kind": "image", "path": str(tmp_path / "素材" / "不存在.png")}],
+    )
+    with pytest.raises(JobError) as info:
+        runner.submit(spec)
+    assert info.value.code == "JOB_ALIAS_FAILED"
+    assert "不存在" in str(info.value)
+    assert store.list() == []
+
+
+def test_cancelling_a_queued_job_releases_its_workspace(
+    tmp_path: Path, fake_engine: Path
+) -> None:
+    alias_root = tmp_path / "alias"
+    runner, store, _events, _out = _runner(tmp_path, fake_engine, alias_root=alias_root)
+    first = runner.submit(_spec(tmp_path), title="slow", extra_args=["--slow"])
+    cn_out = tmp_path / "成片输出"
+    cn_out.mkdir()
+    spec = _spec(tmp_path)
+    spec["output"] = {"dir": str(cn_out), "name": "成片.mp4", "frames": 73}
+    queued = runner.submit(spec, title="waiting")
+    record = queued["aliases"]
+    assert Path(record["root"]).is_dir()
+
+    runner.cancel(queued["id"])
+    assert not Path(record["root"]).exists()
+    runner.cancel(first["id"])
+    _wait(store, first["id"], timeout=20)

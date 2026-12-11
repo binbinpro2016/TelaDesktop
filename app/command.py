@@ -121,9 +121,17 @@ def format_mask(inpaint: dict[str, Any]) -> str:
     return mask + "".join(f":{modifier}" for modifier in modifiers)
 
 
-def default_output_path(spec: dict[str, Any]) -> str | None:
+def default_output_path(spec: dict[str, Any], *, fallback_dir: str | Path | None = None) -> str | None:
+    """Where the finished file should land, or ``None`` when unknowable.
+
+    ``fallback_dir`` stands in for an empty ``output.dir``: the setting behind
+    ``TELA_OUTPUT_DIR``. The runner passes it so a job always has a concrete
+    destination even when the spec leaves the choice to the engine.
+    """
     out = spec.get("output") or {}
     directory = str(out.get("dir") or "").strip()
+    if not directory and fallback_dir:
+        directory = str(fallback_dir).strip()
     if not directory:
         return None
     suffix = ".png" if int(out.get("frames") or 1) == 1 else ".mp4"

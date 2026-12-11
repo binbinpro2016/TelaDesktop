@@ -25,8 +25,8 @@
   - **M3 下载中心**：清单驱动的模型下载（Range 续传 / 并发 2 / 暂停 / 镜像切换）、ComfyUI 目录只读复用、模型文件导入 / 删除（回收站）/ 移动 / 缓存清理。
   - **M4 模式与批量**：输出文件名模板（规则 29）、批量矩阵（seed × 步数 × 采样器 × 尺寸 × CFG，上限 50）、逐 job 失败策略、队列导入导出、配方库与 5 个内置示例、`#/presets` 页、按模式的空素材引导。
   - 仍未做：`tela serve` 控制台（`#/soon/serve`）、专业工具页（RefMod / 故事板 / 局部重绘，`#/soon/tools`）、模型离线 zip 导入。
-- 验证状态（最近一次，`0.4.1`）：`pytest` **591 passed**、`tsc --noEmit` 通过、`pnpm build` 通过（`index-CFoaXHnA.js` 554.79 kB / `index-D1xmHgWc.css` 72.26 kB）、`build.ps1 -SkipWeb` 打包 + 冒烟通过；产物 FileVersion/ProductVersion 与 headless `/api/bootstrap`、`/api/health` 都是 `0.4.1`。沙箱里怎么跑见 §8。
-- 产物（最近一次打包：2026-12-10，**0.4.1**；`-SkipWeb`，未内置引擎）：
+- 验证状态（最近一次，`0.4.1`）：`pytest` **625 passed**、`tsc --noEmit` 通过、`pnpm build` 通过（`index-DFv_vTQJ.js` 554.86 kB / `index-D1xmHgWc.css` 72.26 kB）；真实引擎（tela 0.5.18）跑通中文素材 + 中文输出目录出片。产物 FileVersion/ProductVersion 与 headless `/api/bootstrap`、`/api/health` 都是 `0.4.1`。沙箱里怎么跑见 §8。
+- 产物（最近一次打包：2026-12-11，**0.4.1**；`-SkipWeb`，未内置引擎；**含中文路径修复与「全部素材」筛选**，与 12-10 同名版本但内容不同）：
   - `dist\TelaDesktop\TelaDesktop.exe` —— 免安装目录版（44.8 MB）。
   - `dist\TelaDesktop-Setup-0.4.1.exe` —— NSIS 安装包（21.4 MB）。
   - `F:\TelaStudio-发布\TelaDesktop-Setup-0.4.1.exe` —— 工作区外的发布副本。
@@ -62,6 +62,7 @@ app/                     Python 后端
   downloads.py           下载中心服务：并发 2 的队列、暂停 / 继续 / 取消、model.download.state
   modelplan.py           清单计划：当前 spec 需要哪些模型、哪些还不在磁盘上（/api/validate 的 downloads）
   command.py             Spec → tela argv、命令预览与 .ps1/.bat 格式化
+  pathalias.py           非 ASCII 素材 / 输出路径的 ASCII 别名工作区（ffprobe / ffmpeg 兼容）
   substitute.py          输出文件名占位符替换与文件名安全校验（. / 路径分隔符 / 保留设备名）
   batchplan.py           批量矩阵展开：seed × 步数 × 采样器 × 尺寸 × CFG 笛卡尔积（上限 50）
   queueio.py             队列导出 / 导入（schema 1，只带 title / mode / spec）
@@ -417,6 +418,12 @@ pnpm build
 - 作品库索引的**文件访问白名单只认索引行**（外加任务产物）：手工放进输出目录的文件必须先 `scan` 才可流式访问，否则 403。
 - `.ps1` / `.bat` 导出走 `POST /api/command/export`：工作台用当前 Spec 写脚本 + 同名 `.prompt.txt`，任务详情用 `job.json` 里保存的 argv（只把首项换成当前引擎可执行文件）。
 - 素材拖放导入未实现：WebView2 的 HTML5 drop 拿不到真实本地路径，统一走原生选择对话框。
+- **中文（非 ASCII）路径只在 ffprobe / ffmpeg 那一段坏**：tela 把参考素材的探测交给 `ffprobe`、把编码交给 `ffmpeg`，**路径在传出去时按 ANSI 代码页转换**，于是 `tela: media: ffprobe failed (status 1)` / `tela: ffmpeg: WriteFile failed (win32 error 109)`；`-o` 的目录或文件名只要有一个非 ASCII 就失败，与 8.3 短路径无关（现代 NTFS 默认不生成 8.3 名，`GetShortPathNameW` 原样返回长路径）。已实测：`--prompt @<中文路径>.txt` 正常、中文 `TELA_CACHE` 正常；**中文模型根没有验证过**（引擎打印该路径时已出现乱码，`.tmp/cn-probe/probe_models.py` 因无法建 junction / 硬链接而没能跑完），所以模型根仍按「必须是 ASCII」对待，别名层也不碰模型文件（十几 GB 复制不现实）。
+  - 解法在 `app/pathalias.py`：`plan()` 只在这种情况建一个**纯 ASCII**的任务工作区（`<scratch>/<job_id>/`），素材同卷用 `os.link` 硬链接、跨卷退回复制，`-o` 指向 `<工作区>/out.<ext>`；`finalize()` 在成功后把成品移到用户指定的目录与文件名（可中文），`cleanup()` 在终态删除工作区。**ASCII 路径完全不走这条路径**（argv 与以前逐字节相同），这是回归测试守住的不变量。
+  - 三类落点别改坏：① `JobRunner.submit()` 里计划失败要**回滚已创建的 job 记录**（`store.delete`）并抛 `JOB_ALIAS_FAILED`，否则队列里会留一个永远跑不了的任务；② `job["argv"]` 是**实际执行**的命令（含别名路径），`job["display"]` 是**给人看/复制**的命令（保留真实中文路径），两者刻意不同；③ `_worker` 的 `finally` 调 `_cleanup_alias()`，但**产物仍在工作区里时必须保留**（移动失败时那是唯一一份）。
+  - `aliases` 记录（`{root, output, destination, inputs}`）存在 `job.json` 里（`_public` 只在 `include_spec=True` 时返回）；`/api/command/export` 见到它就**改从 `job["spec"]` 重建 argv**，因为别名目录在任务结束后已经删了。导出的 `.ps1` / `.bat` **不做别名**，用中文路径的脚本在应用外直接跑 tela 仍会失败——这是引擎的限制，不要在文档里说成已解决。
+  - 工作区根依次尝试 `data_root()/alias`、`%ProgramData%/TelaStudio/alias`、`%TEMP%/TelaStudio-alias`，只接受**自身路径也是 ASCII**且可写的那个。`%ProgramData%` 这一层是必要的：中文用户名的机器上冻结版装在 `%LOCALAPPDATA%\TelaStudio`、默认输出在 `C:\Users\<中文名>\tela-output`，应用自己的路径全是非 ASCII。都不可用时报错而不是退回原路径（退回只会得到那句看不懂的 ffprobe 失败）。
+  - `default_output_path(spec, *, fallback_dir=…)` 的 `fallback_dir` 只为别名层服务：`output.dir` 为空时引擎自己起名，但别名层需要知道"成品最终该叫什么"才能把 `out.mp4` 移回去。
 - **下载中心（M3）已做**：清单驱动、整文件 Range 续传、2 文件并发、暂停 / 继续 / 取消、ETag / SHA256 校验与镜像切换都在。仍然**没有**：离线 zip 导入、每文件多连接分段下载、推荐包的手动「切换并下载」以外的体积差对比。清单里的 `sizeBytes` 是近似值，真实大小以 `Content-Length` 为准；`sha256` 为空时只校验大小，结果里记 `verified: "size"`，不要把它描述成「已校验完整性」。
 - 下载的 `.part` / `.part.json` 在 `data_root()/downloads`，**不能**放进模型根：扫描是递归的，半截文件会被当成模型列出来。续传只在同一 `/resolve/...` 尾巴下进行，repo / revision 变了就丢弃重下；服务器用 `200` 回应 `Range` 时必须清空重下，否则会拼出损坏文件。
 - 暂停 / 取消直接由 worker 线程在每次 read 后检查；dispatch 层（`_maybe_kill_unaware`）只在「该 worker 还没写过任何字节」时才用 `PyThreadState_SetAsyncExc` 强杀，写过的部分必须让 worker 自己收尾，否则重新续传可能拼在撕裂的 `.part` 上。

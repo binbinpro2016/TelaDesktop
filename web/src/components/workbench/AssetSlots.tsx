@@ -22,7 +22,23 @@ import { Button, IconButton, Input, Tooltip } from "../ui";
 const IMAGE_FILTERS = [{ label: "图片", pattern: "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff" }];
 const VIDEO_FILTERS = [{ label: "视频", pattern: "*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v" }];
 const AUDIO_FILTERS = [{ label: "音频", pattern: "*.wav;*.mp3;*.flac;*.m4a;*.aac;*.ogg;*.opus" }];
-const ANY_MEDIA = [...IMAGE_FILTERS, ...VIDEO_FILTERS, ...AUDIO_FILTERS];
+/**
+ * Default filter for the material slot: every supported kind at once.
+ *
+ * The common dialog lists the filters in a dropdown in its bottom-right corner,
+ * so switching to a specific kind is one click away — but it must not *start*
+ * on "图片", which hid every video and audio file the user meant to add. The
+ * combined entry comes first because the dialog opens on filter #1.
+ */
+const ANY_MEDIA = [
+  {
+    label: "全部素材",
+    pattern: [IMAGE_FILTERS, VIDEO_FILTERS, AUDIO_FILTERS].map((group) => group[0].pattern).join(";"),
+  },
+  ...IMAGE_FILTERS,
+  ...VIDEO_FILTERS,
+  ...AUDIO_FILTERS,
+];
 
 /**
  * What each mode expects in its slots, shown only when the slots are empty.
