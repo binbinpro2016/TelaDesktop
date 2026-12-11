@@ -7,7 +7,10 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 
 ### 1.1 绑定与同源
 
-- 服务只监听 `127.0.0.1` 的随机端口（开发模式可固定 `--port 8765`），**不对外暴露**。
+- 默认只监听 `127.0.0.1` 的随机端口（开发模式可固定 `--port 8765`），**不对外暴露**。
+- 局域网模式是显式 opt-in：`--host 0.0.0.0`（或环境变量 `TELA_BIND`）把端口开到网卡上，
+  且只能和 `--no-window` / `--browser` 搭配——窗口模式始终加载 `http://127.0.0.1:<port>/`，
+  在那里绑定内网地址会被拒绝并退出（退出码 2），避免「端口已对外开放但界面无提示」。
 - SPA 与 API 同源：FastAPI 直接托管 `web/dist`，没有独立的前端服务器。
   开发时 Vite 把 `/api` 代理到后端。
 - 所有响应都是 JSON；文件流与 SSE 例外，见 §4、§5。
@@ -26,8 +29,33 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 `Origin` 头必须等于当前端口（`http://127.0.0.1:<port>` 或 `http://localhost:<port>`），
 开发模式额外放行任意 `http://localhost:*`；其他来源返回 `403 CSRF_ORIGIN`。
 
+局域网模式下浏览器发出的 `Origin` 是内网地址，必须用 `TELA_ALLOW_ORIGINS` 登记
+（逗号分隔，容忍首尾空格与结尾斜杠），例如 `TELA_ALLOW_ORIGINS=http://192.168.1.6:8800`。
+没登记就一律 `403 CSRF_ORIGIN`：这是有意的 fail-closed，报错文案不区分「来源没登记」
+与「来源不对」，避免给探测者更多信息。
+
 响应默认带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
-`Permissions-Policy`；HTML 页面额外带 CSP。
+`Permissions-Policy`；HTML 页面额外带 CSP 与 `Cache-Control: no-store`。
+这些头对 `401` 口令页与 `303` 跳转同样生效——口令页是一个完整 HTML 文档，
+没有 CSP 与 `X-Frame-Options: DENY` 就能被 iframe 嵌套，而那正是诱导用户
+「把口令拼进 URL」的页面。
+
+#### 局域网访问口令（`TELA_SHARED_SECRET`）
+
+设置后未授权的请求连首页都打不开，`/api/health` 例外（保留给外部探活）。
+
+| 场景 | 行为 |
+| --- | --- |
+| 页面（非 `/api`）带 `?k=<口令>` | 校验通过 → 下发 `tela_access`（口令的 SHA-256，HttpOnly、`SameSite=Lax`）→ 首页 `303` 跳回干净地址 |
+| API 带 `?k=<口令>` | **不接受**：query 会进访问日志、代理日志和 `Referer`，API 侧只认 cookie 或请求头 |
+| API 带 `X-Tela-Access: <口令>` | 校验通过，给脚本/curl 用（仍需 `X-Tela-Token` 或 `tela_session`） |
+| 未授权 | 页面 `401` + 口令提示页；API `401 ACCESS_DENIED` |
+| 连续猜错 | 同一来源达到 `TELA_ACCESS_MAX_FAILURES`（默认 5）后锁定 `TELA_ACCESS_LOCKOUT` 秒（默认 60），期间 `429 ACCESS_LOCKED` 并带 `Retry-After` |
+
+每次猜错还会固定延迟 `TELA_ACCESS_DELAY` 秒（默认 0.35），把在线爆破从线路速度压到每秒几次。
+计数只在进程内，重启即清空；口令是那个模式下唯一的缓解手段，但仍不替代防火墙、TLS 与反向代理。
+锁定按 `request.client`（直连来源 IP）计，不读 `X-Forwarded-For`：放在反向代理后面时所有客户端
+共用代理这一个计数桶，此时应把限速交给代理层，或把三个阈值调宽。
 
 ### 1.3 错误信封
 
@@ -43,6 +71,8 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 }
 ```
 
+`detail` 永远是字符串（没有细节时是 `""`，不是 `null`），前端按 `error?.detail || ""` 兜底。
+
 `code` 与 HTTP 状态的对应关系（`app/server.py` 的 `_status_for()`）：
 
 | 状态 | code |
@@ -53,8 +83,16 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 | 422 | `VALIDATION`（请求体不合法） |
 | 400 | 其他业务错误，含 `ENGINE_LINKED`、`ENGINE_IN_USE`、`ENGINE_HASH_MISMATCH`、`ENGINE_GPU_UNSUPPORTED` |
 
-业务错误之外还有 `HTTP_ERROR`（框架级 4xx/5xx 包装）、`CSRF_ORIGIN`、`AUTH_REQUIRED`、
-`INTERNAL`（未捕获异常，HTTP 500）。
+鉴权与网关层另有一套（中间件直接返回，状态码也登记在 `_status_for()` 里便于统一查询）：
+
+| 状态 | code | 触发条件 |
+| --- | --- | --- |
+| 401 | `ACCESS_DENIED` | 设了 `TELA_SHARED_SECRET` 但请求没带有效口令 |
+| 429 | `ACCESS_LOCKED` | 同一来源连续猜错达到阈值，响应带 `Retry-After` |
+| 403 | `CSRF_ORIGIN` | `Origin` 不在白名单（局域网来源没登记也是这个） |
+| 403 | `AUTH_REQUIRED` | 缺 `tela_session` / `X-Tela-Token` |
+| 500 | `INTERNAL` | 未捕获异常 |
+| 4xx/5xx | `HTTP_ERROR` | 框架级错误的包装 |
 
 批量、队列导入与配方的业务错误码：
 
@@ -93,6 +131,19 @@ Tela Desktop 的桌面外壳与前端 SPA 都通过本机 HTTP API 通信。这�
 | `{ "assets": … }` / `{ "asset": … }` | 素材探测 |
 
 新增端点请沿用同样的形状，前端 `web/src/lib/api.ts` 与 `web/src/lib/types.ts` 要同步。
+
+### 1.5 局域网相关环境变量
+
+全部 opt-in：不设任何一项时行为与单机模式完全一致。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `TELA_BIND` | `127.0.0.1` | `--host` 的默认值；非回环地址只在 `--no-window` / `--browser` 下被接受 |
+| `TELA_ALLOW_ORIGINS` | 空 | 追加允许的 `Origin`，逗号分隔（`http://192.168.1.6:8800`），自动去掉首尾空格与结尾斜杠 |
+| `TELA_SHARED_SECRET` | 空 | 访问口令；设置后页面必须带一次 `?k=`，API 走 cookie 或 `X-Tela-Access` 头 |
+| `TELA_ACCESS_MAX_FAILURES` | `5` | 同一来源连续猜错多少次后锁定 |
+| `TELA_ACCESS_LOCKOUT` | `60` | 锁定秒数 |
+| `TELA_ACCESS_DELAY` | `0.35` | 每次猜错的固定延迟（秒） |
 
 ---
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -215,6 +216,10 @@ def _error_payload(code: str, message: str, detail: str = "", actions: list[dict
 def _status_for(code: str) -> int:
     if code in {"ENGINE_BUSY", "JOB_NOT_CANCELLABLE", "JOB_ALREADY_RUNNING", "JOB_ACTIVE", "LIBRARY_NO_SPEC"}:
         return 409
+    if code in {"ACCESS_DENIED"}:
+        return 401
+    if code in {"ACCESS_LOCKED"}:
+        return 429
     if code in {"MODEL_IDS_EMPTY", "JOB_BATCH_TOO_LARGE", "JOB_BATCH_INVALID", "ENGINE_GPU_UNSUPPORTED"}:
         return 400
     if code in {"MODEL_EXISTS"}:
@@ -651,6 +656,101 @@ class AppContext:
         }
 
 
+PAGE_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; "
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+)
+
+# 局域网口令是那个模式下唯一的缓解手段（端口无 TLS，能连上即等于完整控制权），
+# 所以猜错必须有代价：连续失败到阈值后短暂锁定，每次失败再加固定延迟。
+ACCESS_MAX_FAILURES = 5
+ACCESS_LOCKOUT_SECONDS = 60.0
+ACCESS_FAILURE_DELAY = 0.35
+
+
+def _env_number(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        log.warning("ignoring invalid %s=%r, using %s", name, raw, default)
+        return default
+
+
+def _apply_security_headers(response: Response, path: str, *, html: bool = False) -> Response:
+    """补上安全响应头；每个 return 都要经过这里。
+
+    401 口令页与 303 跳转以前在 early return 上直接返回，于是两者都绕过了
+    这个代码块：口令页既没有 CSP 也没有 ``X-Frame-Options: DENY``——而它正是
+    诱导用户「把口令拼进 URL」的页面，最该防点击劫持；303 存在的意义是让
+    ``?k=`` 不进历史记录，缺 ``Referrer-Policy: no-referrer`` 就漏了另一半。
+    """
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault(
+        "Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()"
+    )
+    if html or path == "/" or path.endswith(".html"):
+        response.headers.setdefault("Content-Security-Policy", PAGE_CSP)
+        response.headers.setdefault("Cache-Control", "no-store")
+    elif path.startswith("/assets/"):
+        response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+    return response
+
+
+class AccessThrottle:
+    """按来源记录口令失败次数：超限短暂锁定，每次失败再加固定延迟。
+
+    状态只放进程内：重启等于清空，锁定的目的也只是把在线爆破从「线路速度」
+    压到「每分钟几次」，不替代防火墙、TLS 或反向代理。
+    """
+
+    def __init__(
+        self,
+        max_failures: float = ACCESS_MAX_FAILURES,
+        lockout: float = ACCESS_LOCKOUT_SECONDS,
+        delay: float = ACCESS_FAILURE_DELAY,
+    ) -> None:
+        self.max_failures = max(1, int(max_failures))
+        self.lockout = max(0.0, lockout)
+        self.delay = max(0.0, delay)
+        self._state: dict[str, list[float]] = {}  # 来源 -> [连续失败次数, 锁定截止时间]
+
+    def locked_for(self, key: str) -> float:
+        """剩余锁定秒数；0 表示未锁定。"""
+        _failures, locked_until = self._state.get(key, [0.0, 0.0])
+        remaining = locked_until - time.monotonic()
+        if remaining > 0:
+            return remaining
+        if locked_until:
+            self._state.pop(key, None)  # 锁已过期，计数归零
+        return 0.0
+
+    def record_failure(self, key: str) -> None:
+        failures, _locked_until = self._state.get(key, [0.0, 0.0])
+        failures += 1
+        locked_until = 0.0
+        if failures >= self.max_failures:
+            locked_until = time.monotonic() + self.lockout
+            failures = 0.0  # 解锁后重新计数，避免一次手滑被永久惩罚
+        self._state[key] = [failures, locked_until]
+        self._prune()
+
+    def reset(self, key: str) -> None:
+        self._state.pop(key, None)
+
+    def _prune(self) -> None:
+        if len(self._state) <= 512:
+            return
+        now = time.monotonic()
+        for key in [k for k, (_f, until) in self._state.items() if until and until < now]:
+            self._state.pop(key, None)
+
+
 def create_app(ctx: AppContext) -> FastAPI:
     app = FastAPI(
         title="Tela Desktop Local API",
@@ -674,6 +774,11 @@ def create_app(ctx: AppContext) -> FastAPI:
     shared_secret = os.environ.get("TELA_SHARED_SECRET", "").strip()
     access_cookie = "tela_access"
     access_digest = hashlib.sha256(shared_secret.encode("utf-8")).hexdigest() if shared_secret else ""
+    throttle = AccessThrottle(
+        max_failures=_env_number("TELA_ACCESS_MAX_FAILURES", ACCESS_MAX_FAILURES),
+        lockout=_env_number("TELA_ACCESS_LOCKOUT", ACCESS_LOCKOUT_SECONDS),
+        delay=_env_number("TELA_ACCESS_DELAY", ACCESS_FAILURE_DELAY),
+    )
 
     @app.on_event("startup")
     async def _bind_event_loop() -> None:
@@ -709,35 +814,85 @@ def create_app(ctx: AppContext) -> FastAPI:
     async def guard(request: Request, call_next):
         path = request.url.path
         origin = request.headers.get("origin")
+        is_api = path.startswith("/api")
         if request.method == "OPTIONS":
-            return Response(status_code=204)
+            return _apply_security_headers(Response(status_code=204), path)
 
         granted_by_query = False
         if shared_secret:
-            given = request.query_params.get("k", "")
+            client_key = request.client.host if request.client else ""
+            # 探活接口不参与锁定：它不校验口令，被同一个来源的失败尝试连坐会让
+            # 外部监控误判「服务挂了」。
+            locked = throttle.locked_for(client_key) if path != "/api/health" else 0.0
+            if locked > 0:
+                retry_after = str(int(locked) + 1)
+                return _apply_security_headers(
+                    JSONResponse(
+                        _error_payload(
+                            "ACCESS_LOCKED",
+                            "口令尝试过于频繁，请稍后再试",
+                            f"{retry_after}s 后重试",
+                        ),
+                        status_code=429,
+                        headers={"Retry-After": retry_after},
+                    ),
+                    path,
+                )
+
+            # ?k= 只对页面生效：API 路径上的 query 会进访问日志、代理日志和
+            # Referer，而且只有页面会把它换成 cookie，放在 API 上只会得到一次性、
+            # 与其他客户端不一致的授权。脚本用 X-Tela-Access 头，浏览器用 cookie。
+            given = "" if is_api else request.query_params.get("k", "")
+            access_header = request.headers.get("x-tela-access", "") if is_api else ""
             granted_by_query = bool(given) and hmac.compare_digest(
                 given.encode("utf-8"), shared_secret.encode("utf-8")
             )
+            granted_by_header = bool(access_header) and hmac.compare_digest(
+                access_header.encode("utf-8"), shared_secret.encode("utf-8")
+            )
             cookie_granted = request.cookies.get(access_cookie) == access_digest
-            if not granted_by_query and not cookie_granted:
-                if path.startswith("/api") and path != "/api/health":
-                    return JSONResponse(
-                        _error_payload("ACCESS_DENIED", "缺少局域网访问口令", None), status_code=401
+            if not (granted_by_query or granted_by_header or cookie_granted):
+                # 只有真的递了口令才算一次尝试：空手打开页面不该计入失败。
+                if given or access_header:
+                    throttle.record_failure(client_key)
+                    if throttle.delay:
+                        await asyncio.sleep(throttle.delay)
+                if is_api and path != "/api/health":
+                    return _apply_security_headers(
+                        JSONResponse(
+                            _error_payload(
+                                "ACCESS_DENIED",
+                                "缺少局域网访问口令",
+                                "API 不接受 ?k=：请先访问首页换取 cookie，或带 X-Tela-Access 头",
+                            ),
+                            status_code=401,
+                        ),
+                        path,
                     )
-                if not path.startswith("/api"):
-                    return HTMLResponse(_access_page(), status_code=401)
+                if not is_api:
+                    return _apply_security_headers(
+                        HTMLResponse(_access_page(), status_code=401), path, html=True
+                    )
+            elif given or access_header:
+                throttle.reset(client_key)
 
         if origin and origin not in allowed_origins:
             if not (ctx.dev and origin.startswith("http://localhost:")):
-                return JSONResponse(_error_payload("CSRF_ORIGIN", "请求来源不被允许", origin), status_code=403)
+                return _apply_security_headers(
+                    JSONResponse(_error_payload("CSRF_ORIGIN", "请求来源不被允许", origin), status_code=403),
+                    path,
+                )
 
         if not ctx.dev and path.startswith("/api") and path != "/api/health":
             cookie = request.cookies.get(COOKIE_NAME)
             header = request.headers.get("x-tela-token")
             if cookie != ctx.token and header != ctx.token:
-                return JSONResponse(
-                    _error_payload("AUTH_REQUIRED", "缺少会话凭证，请从应用内访问"),
-                    status_code=403,
+                return _apply_security_headers(
+                    JSONResponse(
+                        _error_payload("AUTH_REQUIRED", "缺少会话凭证，请从应用内访问"),
+                        status_code=403,
+                    ),
+                    path,
                 )
 
         response = await call_next(request)
@@ -750,9 +905,9 @@ def create_app(ctx: AppContext) -> FastAPI:
                 redirect.set_cookie(access_cookie, access_digest, httponly=True, samesite="lax", path="/")
                 if not ctx.dev:
                     redirect.set_cookie(COOKIE_NAME, ctx.token, httponly=True, samesite="strict", path="/")
-                return redirect
+                return _apply_security_headers(redirect, path, html=True)
 
-        if not path.startswith("/api") or path in {"/", "/index.html"}:
+        if not is_api or path in {"/", "/index.html"}:
             response.set_cookie(
                 COOKIE_NAME,
                 ctx.token,
@@ -760,23 +915,7 @@ def create_app(ctx: AppContext) -> FastAPI:
                 samesite="strict",
                 path="/",
             )
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault(
-            "Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()"
-        )
-        if path == "/" or path.endswith(".html"):
-            response.headers.setdefault(
-                "Content-Security-Policy",
-                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                "img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; "
-                "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-            )
-            response.headers.setdefault("Cache-Control", "no-store")
-        elif path.startswith("/assets/"):
-            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
-        return response
+        return _apply_security_headers(response, path)
 
     @app.exception_handler(EngineError)
     async def engine_error_handler(_request: Request, exc: EngineError):

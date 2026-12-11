@@ -68,3 +68,69 @@ def test_shared_secret_gates_every_entry(tmp_path, monkeypatch):
 def test_without_secret_nothing_changes(tmp_path):
     with _client(tmp_path) as client:
         assert client.get("/").status_code == 200
+
+
+def test_denied_payload_keeps_detail_a_string(tmp_path, monkeypatch):
+    monkeypatch.setenv("TELA_SHARED_SECRET", "let-me-in")
+    with _client(tmp_path) as client:
+        denied = client.get("/api/settings")
+        assert denied.status_code == 401
+        body = denied.json()["error"]
+        assert body["code"] == "ACCESS_DENIED"
+        # 信封契约（AGENTS.md §6.1）：detail 永远是字符串，前端按 "" 兜底
+        assert isinstance(body["detail"], str)
+
+
+def test_gate_page_and_redirect_carry_security_headers(tmp_path, monkeypatch):
+    secret = "let-me-in"
+    monkeypatch.setenv("TELA_SHARED_SECRET", secret)
+    with _client(tmp_path) as client:
+        page = client.get("/")
+        assert page.status_code == 401
+        # 口令页是一个完整 HTML 文档，必须自己挡住 iframe 嵌套与脚本
+        assert page.headers["x-frame-options"] == "DENY"
+        assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+        assert page.headers["referrer-policy"] == "no-referrer"
+        assert page.headers["x-content-type-options"] == "nosniff"
+        assert page.headers["cache-control"] == "no-store"
+        assert page.headers["permissions-policy"].startswith("camera=()")
+
+        redirect = client.get(f"/?k={secret}", follow_redirects=False)
+        assert redirect.status_code == 303
+        # 303 的存在意义就是让 ?k= 不进历史记录，别再让它从 Referer 漏出去
+        assert redirect.headers["referrer-policy"] == "no-referrer"
+        assert redirect.headers["x-frame-options"] == "DENY"
+        assert redirect.headers["cache-control"] == "no-store"
+
+
+def test_query_secret_is_page_only(tmp_path, monkeypatch):
+    secret = "let-me-in"
+    monkeypatch.setenv("TELA_SHARED_SECRET", secret)
+    with _client(tmp_path) as client:
+        # API 路径上的 ?k= 不授权：否则口令会进访问日志、代理日志和 Referer
+        assert client.get(f"/api/settings?k={secret}").status_code == 401
+        # 脚本走请求头；会话校验照旧生效
+        allowed = client.get(
+            "/api/settings", headers={"X-Tela-Access": secret, "X-Tela-Token": TOKEN}
+        )
+        assert allowed.status_code == 200
+        wrong = client.get("/api/settings", headers={"X-Tela-Access": "nope", "X-Tela-Token": TOKEN})
+        assert wrong.status_code == 401
+        assert wrong.json()["error"]["code"] == "ACCESS_DENIED"
+
+
+def test_repeated_failures_get_locked(tmp_path, monkeypatch):
+    monkeypatch.setenv("TELA_SHARED_SECRET", "let-me-in")
+    monkeypatch.setenv("TELA_ACCESS_MAX_FAILURES", "3")
+    monkeypatch.setenv("TELA_ACCESS_LOCKOUT", "60")
+    monkeypatch.setenv("TELA_ACCESS_DELAY", "0")
+    with _client(tmp_path) as client:
+        for _ in range(3):
+            assert client.get("/?k=wrong").status_code == 401
+        locked = client.get("/?k=wrong")
+        assert locked.status_code == 429
+        assert locked.json()["error"]["code"] == "ACCESS_LOCKED"
+        assert int(locked.headers["retry-after"]) >= 1
+        # 锁定期间正确口令也不行，但探活不参与锁定
+        assert client.get("/?k=let-me-in").status_code == 429
+        assert client.get("/api/health").status_code == 200
